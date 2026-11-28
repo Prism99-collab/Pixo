@@ -1,0 +1,91 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+    <AssemblyName>Pixo</AssemblyName>
+    <RootNamespace>DynamicNotch</RootNamespace>
+    <RootNamespace>DynamicNotch</RootNamespace>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+
+    <!-- What Windows shows in the exe's Properties > Details and in Settings > Apps -->
+    <Version>1.0.0</Version>
+    <Product>Pixo</Product>
+    <AssemblyTitle>Pixo</AssemblyTitle>
+    <Description>A smooth animated notch and control center for Windows.</Description>
+    <Company>Prism</Company>
+    <Copyright>Copyright (c) 2026 Prism. Pixo and its logo are owned by Prism.</Copyright>
+
+    <!-- Workstation GC with background collections: full collections run beside the UI thread instead of
+         pausing it mid-animation (a blocking GC was a source of random micro-stutters). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- memory freed by a cleanup is kept ready instead of handed back and asked for again (fewer page faults) -->
+    <RetainVMGarbageCollection>true</RetainVMGarbageCollection>
+    <!-- no profile-guided re-compiling: it costs CPU right at start for little gain in a UI app -->
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
+  <!-- Release builds for distribution: one self-contained .exe, no .NET install needed on the target PC -->
+  <PropertyGroup Condition="'$(PublishSingleFile)' == 'true'">
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- no single-file compression: the installer's LZMA compresses the raw exe far better -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WinForms is only used for the tray icon; don't let its namespaces leak into WPF code. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- gentle memory conservation (0-9); the heavy lifting is the idle compaction in NotchWindow -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
+    <PackageReference Include="PdfPig" Version="0.1.11" />
+    <PackageReference Include="System.Management" Version="10.0.0" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\logo.png" />
+    <!-- the Coffee theme's type (SIL Open Font License, see Assets/Fonts/OFL-*.txt) -->
+    <Resource Include="Assets\Fonts\*.ttf" />
+    <!-- wireless device batteries (Pinitor): BatteryHub, GPL-3.0, unmodified, run as its own program -->
+    <None Update="Tools\BatteryHub\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- the alert sounds (made for Pixo): one is picked in Preferences → Alerts -->
+    <EmbeddedResource Include="Assets\Alerts\*.wav" LogicalName="DynamicNotch.Alerts.%(Filename)%(Extension)" />
+    <!-- the interface sounds (Kenney's Interface Sounds, CC0): loaded into memory once, played from there -->
+    <EmbeddedResource Include="Assets\Sounds\*.wav" LogicalName="DynamicNotch.Sounds.%(Filename)%(Extension)" />
+    <!-- the Neon theme's default page backgrounds (a picture in the user's Backgrounds folder wins) -->
+    <EmbeddedResource Include="Assets\Backgrounds\page*.*" LogicalName="DynamicNotch.Backgrounds.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the optional browser extension (every playing tab in the notch), ready to load next to the app:
+         extension\chromium for Chrome, Edge, Brave, Opera, Vivaldi; extension\firefox for Firefox -->
+    <None Include="..\..\browser-extension\shared\*" Link="extension\chromium\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\browser-extension\chromium\manifest.json" Link="extension\chromium\manifest.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\browser-extension\shared\*" Link="extension\firefox\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\browser-extension\firefox\manifest.json" Link="extension\firefox\manifest.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

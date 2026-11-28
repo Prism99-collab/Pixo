@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Pixo Media",
+  "version": "1.1.0",
+  "description": "Shows every tab that plays (videos, music, streams) in Pixo, with play, pause, next and previous, and lets the notch's AI read the page you ask it about. Stays on this PC.",
+  "icons": { "128": "icon128.png" },
+  "permissions": ["alarms"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}
