@@ -134,7 +134,7 @@ public partial class NotchWindow
             var (free, freeError) = await FreePicture(prompt, cancel);
             if (free != null) return SavePictures(new List<byte[]> { free }, "a free picture model");
             if (key == null) return fromAttached
-                ? "Error: changing a picture needs an OpenRouter key with a little credit (Preferences → AI chat); a new picture from a description works for free."
+                ? "Error: changing a picture needs an OpenRouter key with a little credit (Settings → AI chat); a new picture from a description works for free."
                 : "Error: the free picture service didn't answer (" + freeError + "). Try again in a minute.";
         }
         var models = await OpenRouter.ImageModels();

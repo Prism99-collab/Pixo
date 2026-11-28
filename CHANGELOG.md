@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.0.1] — 2026-11-28
+
+- A new Settings window: calm rows with each control on the right, a search, and a Themes section. It can follow
+  the notch's theme, Windows, or stay dark or light.
+- Moving between pages is smoother: the page you pick is ready before it shows and fades in cleanly.
+- The Converter has a new look: one card with two lines, unit and currency names, a currency search, copy, and the
+  mouse wheel to step a number. Currency rates now come every day and include more currencies, like the Moroccan
+  dirham.
+- The timer on the Tools page is quieter: a thin ring that takes the colour of its mode once you start it (Focus
+  uses your accent).
+- Music: a softer, cleaner cover behind the words, with its blur and strength in Settings → Appearance. The player
+  buttons are better aligned.
+- Hints on hover can be turned off in Settings → General.
+- Many small design fixes across the pages, and the page edges fade in under the top bar.
+
 ## [1.0.0] — 2026-11-28
 
 The first release of Pixo: a notch for Windows that's quick, calm and yours to shape.

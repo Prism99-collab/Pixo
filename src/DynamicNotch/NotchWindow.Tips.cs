@@ -80,7 +80,7 @@ public partial class NotchWindow
     /// <summary>The pointer moved onto something: a hint once it rests there (at once if one was just showing).</summary>
     void TipPointerMoved()
     {
-        if (_mode != Mode.Expanded) return;
+        if (_mode != Mode.Expanded || !_settings.HoverHints) return;
         bool warm = _tipOwner != null || (DateTime.UtcNow - _tipGoneAt).TotalMilliseconds < 600;
         _tipRest.Stop();
         _tipRest.Interval = TimeSpan.FromMilliseconds(warm ? 40 : 260);
@@ -135,7 +135,7 @@ public partial class NotchWindow
     /// <summary>Shows a hint for <paramref name="el"/> now (it hides when the pointer leaves it).</summary>
     void ShowTip(FrameworkElement el, string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || _mode != Mode.Expanded || _tipHost == null) return;
+        if (string.IsNullOrWhiteSpace(text) || _mode != Mode.Expanded || _tipHost == null || !_settings.HoverHints) return;
         bool wasShowing = _tipOwner != null && _tipHost.Visibility == Visibility.Visible && _tipHost.Opacity > 0.4;
         var oldAt = new Point(_tipHost.Margin.Left + _tipHostShift.X, _tipHost.Margin.Top + _tipHostShift.Y);
         if (_tipOwner != el)
@@ -264,6 +264,9 @@ public partial class NotchWindow
 
     void OnTipOwnerLeave(object sender, MouseEventArgs e) => HideTip();
     void OnTipOwnerGone(object sender, DependencyPropertyChangedEventArgs e) { if (e.NewValue is false) HideTip(); }
+
+    /// <summary>Settings turned the hints off: the one showing goes too.</summary>
+    internal void PrefHideTip() => HideTip();
 
     void HideTip()
     {

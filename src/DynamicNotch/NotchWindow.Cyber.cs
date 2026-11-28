@@ -98,6 +98,7 @@ public partial class NotchWindow
                     ShowGameStats(new Services.StrainService.Reading(32, 97, 50, 71, 64));
                     return;
                 }
+                if (open.StartsWith("settings-shots:")) { PreferencesWindow.Shots(this, open[15..]); return; }
                 if (open.StartsWith("prefs")) { PreferencesWindow.ShowFor(this, int.TryParse(open[5..], out int sec) ? sec : 0); return; }
                 if (open.StartsWith("pal")) { PalDevShow(open); return; }
                 if (open.StartsWith("wheeltest:"))
@@ -609,6 +610,40 @@ public partial class NotchWindow
                     _expandedAt = DateTime.UtcNow.AddSeconds(25);
                     GoToPage(SearchPage, instant: true);
                     SearchTab(2, animate: false);
+                    return;
+                }
+                if (open.StartsWith("page-shots:"))
+                {
+                    // every page as it is, drawn to a picture each (DYNAMICNOTCH_OPEN=page-shots:<folder>), for a look at the
+                    // whole notch's design; nothing changes, nothing leaves this PC
+                    string dir = open[11..];
+                    System.IO.Directory.CreateDirectory(dir);
+                    void Render(string name)
+                    {
+                        try
+                        {
+                            Root.UpdateLayout();
+                            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(Root.ActualWidth * 2), (int)(Root.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
+                            rtb.Render(Root);
+                            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                            using var f = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png"));
+                            enc.Save(f);
+                        }
+                        catch (Exception ex) { Services.AppLog.Write("page shots: " + ex.Message); }
+                    }
+                    After(2500, () => Render("00-closed"));
+                    After(2700, () => { Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(120); });
+                    int t = 3800;
+                    var pages = PageOrder.Where(x => !PageHidden(x)).ToList();
+                    for (int k = 0; k < pages.Count; k++)
+                    {
+                        int shotPage = pages[k], n = k + 1;
+                        After(t, () => GoToPage(shotPage, instant: true));
+                        After(t + 2200, () => Render($"{n:00}-{PageNames[shotPage].Replace(' ', '-').Replace("&", "and")}".TrimEnd('-') + (shotPage == 0 ? "Home" : "")));
+                        t += 2600;
+                    }
+                    After(t, () => { GoToPage(0, instant: true); Collapse(); Services.AppLog.Write("page shots done"); });
                     return;
                 }
                 if (open.StartsWith("readme-shots:"))

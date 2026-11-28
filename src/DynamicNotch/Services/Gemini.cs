@@ -511,7 +511,7 @@ public static partial class OpenRouter
         if (Regex.IsMatch(message, @"API key not valid|API_KEY_INVALID|API key expired|API key was reported as leaked|API key not found|invalid api key|Please pass a valid API key", RegexOptions.IgnoreCase))
             return "Google didn't accept the key. Type /key to enter it again.";
         if (Regex.IsMatch(message, @"User location is not supported|not available in your (?:country|region)", RegexOptions.IgnoreCase))
-            return "region Google's AI isn't offered in your region for this key. Switch to OpenRouter in Preferences → AI chat.";
+            return "region Google's AI isn't offered in your region for this key. Switch to OpenRouter in Settings → AI chat.";
         if (Regex.IsMatch(message, @"thought.?signature", RegexOptions.IgnoreCase))
             return "signature " + message;
         if (code is 400 or 403 or 404 or 410 && Regex.IsMatch(message, @"no longer available|not available to new users|has been (?:deprecated|retired|shut down|discontinued)|is deprecated|update your code to use", RegexOptions.IgnoreCase))

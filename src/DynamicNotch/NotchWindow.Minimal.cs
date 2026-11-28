@@ -45,7 +45,7 @@ public partial class NotchWindow
         Clock = MonoInk, Fps = MonoInk,
         TileC = MonoStep, DimC = MonoSoft,
         LookTile = F(MonoStep), LookEdge = F(MonoLine), LookSheen = F(Colors.Transparent), LookLabel = F(MonoSoft),
-        LookSwitchOff = F(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)), LookSwitchOn = F(MonoInk),
+        LookSwitchOff = F(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)), LookSwitchOn = F(MonoInk), LookKnobOn = F(Colors.Black),
         Map = MonoMap, Quiet = true,
         Signature = Colors.White,
     };
@@ -85,7 +85,7 @@ public partial class NotchWindow
         LookEdge = F(MinLine),
         LookSheen = F(Colors.Transparent),
         LookLabel = F(MinSoft),
-        LookSwitchOff = F(Color.FromArgb(0x24, 0xEC, 0xEB, 0xE8)), LookSwitchOn = F(MinInk), // (on dark: the "on" is the off-white, not a colour)
+        LookSwitchOff = F(Color.FromArgb(0x24, 0xEC, 0xEB, 0xE8)), LookSwitchOn = F(MinInk), LookKnobOn = F(Color.FromRgb(0x0E, 0x0E, 0x0F)), // (on dark: the "on" is the off-white, the knob dark on it)
         Map = MinimalMap, Quiet = true,
         Signature = Color.FromRgb(0xD6, 0xD5, 0xD2),
     };

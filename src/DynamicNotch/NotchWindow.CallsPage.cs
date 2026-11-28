@@ -453,8 +453,8 @@ public partial class NotchWindow
         t.Plate.Tag = on ? "on" : null;
         var plateTo = on ? A(tint, 0x30) : look.Plate;
         var edgeTo = on ? A(tint, 0xA0) : look.Edge;
-        var iconTo = on ? tint : A(tint, 0x2C);
-        var glyphTo = on ? (_cyber ? Colors.Black : Colors.White) : tint;
+        var iconTo = on ? tint : _cyber ? A(tint, 0x2C) : Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF);
+        var glyphTo = on ? (_cyber ? Colors.Black : Colors.White) : _cyber ? tint : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF);
         var span = TimeSpan.FromMilliseconds(animate ? 220 : 0);
         ((SolidColorBrush)t.Plate.Background).BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(plateTo, span));
         ((SolidColorBrush)t.Plate.BorderBrush).BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(edgeTo, span));
@@ -555,8 +555,9 @@ public partial class NotchWindow
             fade.Completed += (_, _) => _cBadges.Children.Remove(b);
             b.BeginAnimation(OpacityProperty, fade);
         }
-        foreach (var (key, text, c) in want)
+        foreach (var (key, said, c) in want)
         {
+            string text = look.Neon ? said : Sentence(said); // ("Talked 75%", not shouted; Neon keeps its capitals)
             if (_badges.TryGetValue(key, out var have)) { ((TextBlock)have.Child).Text = text; continue; }
             var b = Own(new Border
             {
@@ -1131,7 +1132,7 @@ public partial class NotchWindow
         bar.Margin = new Thickness(0, 4, 0, 6);
         Grid.SetRow(bar, 1);
         _sheetBody.Children.Add(bar);
-        var edit = Own(new TextBlock { Text = Loc.T("Edit"), FontSize = 11, Foreground = Frozen(look.Accent), HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand, FontFamily = look.Font, ToolTip = "Preferences → Calls" });
+        var edit = Own(new TextBlock { Text = Loc.T("Edit"), FontSize = 11, Foreground = Frozen(look.Accent), HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand, FontFamily = look.Font, ToolTip = "Settings → Calls" });
         edit.MouseLeftButtonUp += (_, e) => { e.Handled = true; CloseCallSheet(instant: true); Collapse(); PreferencesWindow.ShowFor(this, 8); };
         head.Children.Add(edit);
         _sheetBody.Children.Add(head);
@@ -1151,7 +1152,7 @@ public partial class NotchWindow
             b.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { BeginTime = TimeSpan.FromMilliseconds(25 * i++) });
             grid.Children.Add(b);
         }
-        if (i == 0) grid.Children.Add(Own(new TextBlock { Text = Loc.T("No replies yet: add some in Preferences → Calls"), Foreground = Frozen(look.Label), FontSize = 11, TextWrapping = TextWrapping.Wrap }));
+        if (i == 0) grid.Children.Add(Own(new TextBlock { Text = Loc.T("No replies yet: add some in Settings → Calls"), Foreground = Frozen(look.Label), FontSize = 11, TextWrapping = TextWrapping.Wrap }));
         _sheetBody.Children.Add(grid);
     }
 
@@ -1294,4 +1295,7 @@ public partial class NotchWindow
         Services.SafeFile.DeleteBackup(HistoryFile);
         UpdateCallsPage();
     }
+
+    /// <summary>"TALKED 75%" → "Talked 75%" (a word in capitals, said calmly).</summary>
+    static string Sentence(string s) => s.Length == 0 ? s : char.ToUpper(s[0], System.Globalization.CultureInfo.CurrentCulture) + s[1..].ToLower(System.Globalization.CultureInfo.CurrentCulture);
 }

@@ -217,7 +217,7 @@ public partial class NotchWindow
         if (!RegisterHotKey(_hwnd, LauncherHotkeyId, mods | MOD_NOREPEAT, vk))
         {
             LauncherKeyTaken = true;
-            AppLog.Write($"{name} is taken by another app: pick another key in Preferences → Search, or use the magnifier");
+            AppLog.Write($"{name} is taken by another app: pick another key in Settings → Search, or use the magnifier");
         }
     }
 
@@ -667,7 +667,7 @@ public partial class NotchWindow
             ("Lock the PC", "lock pc computer away", "", "Back to the sign-in screen", () => { CloseLauncher(false); LockWorkStation(); }),
             ("Sleep", "sleep suspend pc computer", "", "Put the PC to sleep now", () => { CloseLauncher(false); After(500, () => SetSuspendState(false, false, false)); }),
             ("Empty the Recycle Bin", "empty recycle bin trash delete", "", "Frees the space for good", () => { SHEmptyRecycleBin(IntPtr.Zero, null, 0x7); CloseLauncher(true); }),
-            ("Notch preferences", "preferences settings notch options", "", "Everything about the notch", () => { CloseLauncher(false); PreferencesWindow.ShowFor(this); }),
+            ("Notch settings", "settings preferences notch options", "", "Everything about the notch", () => { CloseLauncher(false); PreferencesWindow.ShowFor(this); }),
         };
         foreach (var c in all)
             if (c.Name.ToLowerInvariant().StartsWith(s) || s.Length >= 3 && c.Words.Split(' ').Any(w => w.StartsWith(s)))

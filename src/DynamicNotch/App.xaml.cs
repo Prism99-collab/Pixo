@@ -154,7 +154,7 @@ public partial class App : Application
         void Texts()
         {
             open.Text = Loc.T("Open control center") + "    Win+Alt+N";
-            prefs.Text = Loc.T("Preferences…");
+            prefs.Text = Loc.T("Settings…");
             lockItem.Text = Loc.T("Lock the notch (shows things, won't react)");
             exit.Text = Loc.T("Exit");
         }

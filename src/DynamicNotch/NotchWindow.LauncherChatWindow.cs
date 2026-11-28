@@ -180,7 +180,7 @@ public partial class NotchWindow
         if (_mode == Mode.Expanded) Collapse();
 
         _pop = new ChatPopWindow(this, _launch, ChatAccent, _cyber, _settings.AiPopBounds, _settings.AiPopTopmost, Eco);
-        foreach (var key in new[] { "LookTile", "LookEdge", "LookSheen", "LookLabel", "LookSwitchOff", "LookSwitchOn" })
+        foreach (var key in new[] { "LookTile", "LookEdge", "LookSheen", "LookLabel", "LookSwitchOff", "LookSwitchOn", "LookKnobOn" })
             if (Resources.Contains(key)) _pop.Resources[key] = Resources[key];
         _pop.WantsBack += PopIn;
         _pop.Activated += (_, _) => { _launchBox?.Focus(); Keyboard.Focus(_launchBox); };

@@ -15,7 +15,7 @@ using DynamicNotch.Services;
 namespace DynamicNotch;
 
 /// <summary>
-/// Preferences (right-click the tray icon): every setting of the notch in one calm window.
+/// Settings (right-click the tray icon): every setting of the notch in one calm window.
 ///  • a sidebar with the sections and a search box that finds any switch, choice or group by name or description,
 ///    whatever section it lives in (a group found takes you to it);
 ///  • drawn with one kit (PreferencesWindow.Kit): a graphite ramp, the theme's accent, and controls that all work
@@ -53,7 +53,7 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
@@ -61,6 +61,7 @@ public sealed partial class PreferencesWindow : Window
     {
         (Sec.General, "", "General", "Language, start-up and power"),
         (Sec.Appearance, "", "Appearance", "Theme, colours and how the notch looks"),
+        (Sec.Themes, "\uE771", "Themes", "The notch's theme and colours, and this window's look"),
         (Sec.Behaviour, "", "Behaviour", "How the notch reacts to you"),
         (Sec.Search, "\uE721", "Search", "What it finds, how it opens, what it remembers"),
         (Sec.Ai, "\uE8BD", "AI chat", "The assistant in the search: key, model, how it answers, what it may do"),
@@ -77,9 +78,8 @@ public sealed partial class PreferencesWindow : Window
     readonly Settings _s;
     Sec _sec = Sec.General;
     string _query = "";
-    bool _mica;
     readonly StackPanel _nav = new();
-    readonly StackPanel _content = new() { Margin = new Thickness(40, 32, 40, 72), MaxWidth = 820 };
+    readonly StackPanel _content = new() { Margin = new Thickness(0, 0, 18, 48), MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left };
     readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, PanningMode = PanningMode.VerticalOnly };
     TextBox _search = null!;
     int _paint;
@@ -91,13 +91,12 @@ public sealed partial class PreferencesWindow : Window
         "crystal" => Color.FromRgb(0xB9, 0x8C, 0xFF), "abyss" => Color.FromRgb(0x2E, 0xE6, 0xD6), "g6" => Color.FromRgb(0xFF, 0x4F, 0x9A), "coffee" => Color.FromRgb(0xDD, 0xA5, 0x6B),
         _ => Color.FromRgb(0x0A, 0x84, 0xFF),
     };
-    Brush Accent => Frozen(AccentColor);
 
     PreferencesWindow(NotchWindow notch)
     {
         _notch = notch;
         _s = notch.PrefSettings;
-        Title = "Pixo · " + Loc.T("Preferences");
+        Title = Loc.T("Settings");
         Width = 940;
         Height = 660;
         MinWidth = 760;
@@ -109,8 +108,16 @@ public sealed partial class PreferencesWindow : Window
         FontSize = 13;
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
-        SourceInitialized += (_, _) => { Chrome(); Build(); }; // (built once, on its material)
+        // its own title bar, drawn in its look (Windows keeps the edges, the snapping and the shadow)
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 46, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false,
+        });
+        StateChanged += (_, _) => { if (Content is Grid g) g.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0); }; // (maximized, the frame spills past the screen)
+        SourceInitialized += (_, _) => { Chrome(); Build(); };
         _scroll.PreviewMouseWheel += SmoothWheel;
+        // every section as wide as the window allows (up to a comfortable line), whatever it holds
+        _scroll.SizeChanged += (_, e) => _content.Width = Math.Clamp(e.NewSize.Width - _content.Margin.Left - _content.Margin.Right, 320, 860);
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -128,22 +135,81 @@ public sealed partial class PreferencesWindow : Window
         Closing += (_, _) => Keyboard.ClearFocus();
     }
 
-    // ───────────── window chrome: dark title bar, rounded corners, Mica on Windows 11 ─────────────
+    /// <summary>
+    /// For a look at the design (DYNAMICNOTCH_OPEN=settings-shots:<folder>): the window drawn far off the screen, never
+    /// shown in the taskbar, each section in each look saved as a picture; the look is put back after.
+    /// </summary>
+    public static async void Shots(NotchWindow notch, string dir)
+    {
+        System.IO.Directory.CreateDirectory(dir);
+        var w = new PreferencesWindow(notch) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+        string before = w._s.SettingsLook;
+        w.Show();
+        await Task.Delay(1200);
+        try
+        {
+            foreach (var look in new[] { "notch", "light" })
+            {
+                w._s.SettingsLook = look;
+                foreach (var (sec, _, name, _) in Sections)
+                {
+                    w._sec = sec;
+                    w.Build();
+                    await Task.Delay(700);
+                    if (w.Content is not FrameworkElement root) continue;
+                    root.UpdateLayout();
+                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(root.ActualWidth * 1.5), (int)(root.ActualHeight * 1.5), 144, 144, PixelFormats.Pbgra32);
+                    rtb.Render(root);
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                    using var f = System.IO.File.Create(System.IO.Path.Combine(dir, $"{look}-{(int)sec:00}-{name.Replace(' ', '-')}.png"));
+                    enc.Save(f);
+                }
+            }
+        }
+        catch (Exception ex) { AppLog.Write("settings shots: " + ex.Message); }
+        w._s.SettingsLook = before;
+        w.Close();
+        AppLog.Write("settings shots done");
+    }
+
+    // ───────────── window chrome: rounded corners, a title bar and an edge in the window's look ─────────────
 
     void Chrome()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
-        int on = 1, round = 2;
-        DwmSetWindowAttribute(hwnd, 20, ref on, 4);      // dark title bar
-        DwmSetWindowAttribute(hwnd, 33, ref round, 4);   // rounded corners
-        if (Environment.OSVersion.Version.Build < 22621) return;
-        int mica = 2;
-        if (DwmSetWindowAttribute(hwnd, 38, ref mica, 4) != 0) return;
-        var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        DwmExtendFrameIntoClientArea(hwnd, ref m);
-        if (HwndSource.FromHwnd(hwnd) is { } src) src.CompositionTarget.BackgroundColor = Colors.Transparent;
-        Background = Brushes.Transparent;
-        _mica = true;
+        int round = 2;
+        DwmSetWindowAttribute(hwnd, 33, ref round, 4);   // rounded corners (Windows 11)
+    }
+
+    /// <summary>Windows' own parts (the edge, a snapped title) take the look too: dark or light, a quiet hairline.</summary>
+    void Darken()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        int dark = P.Light ? 0 : 1;
+        DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
+        var c = P.Light ? Mix(P.Window, Colors.Black, 0.14) : Mix(P.Window, P.Ink, 0.14);
+        int edge = c.R | c.G << 8 | c.B << 16;
+        DwmSetWindowAttribute(hwnd, 34, ref edge, 4);    // the border's colour (Windows 11; ignored before)
+    }
+
+    /// <summary>Which palette: the one picked under Themes → Window (by default the notch theme's own colours).</summary>
+    Pal PickPalette()
+    {
+        string look = _s.SettingsLook ?? "notch";
+        if (look == "system") look = WindowsUsesLight() ? "light" : "dark";
+        if (look == "light") return Pal.White();
+        if (look == "dark") return Pal.Dark();
+        // following the notch: the quiet themes (Mono, Minimal, Original) are the dark look; the others lend their night and accent
+        if (_s.Theme is "mono" or "minimal" or "original" || !ThemeInks.TryGetValue(_s.Theme, out var t)) return Pal.Dark();
+        return Pal.Themed(t.Bg, t.Ink, AccentColor);
+    }
+
+    static bool WindowsUsesLight()
+    {
+        try { return Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 0) is int v && v == 1; }
+        catch { return false; }
     }
 
     [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int Left, Right, Top, Bottom; }
@@ -154,60 +220,100 @@ public sealed partial class PreferencesWindow : Window
 
     void Build()
     {
-        // rebuilt on a language / theme change: the long-lived parts leave their old places first
+        // rebuilt on a language / theme / look change: the long-lived parts leave their old places first
         if (_scroll.Parent is Panel oldRight) oldRight.Children.Remove(_scroll);
         if (_nav.Parent is ScrollViewer oldNav) oldNav.Content = null;
         double keep = _scroll.VerticalOffset;
+        P = PickPalette();
         Kit();
+        Background = WindowBrush;
+        Foreground = Text;
+        Darken();
         FlowDirection = Loc.Rtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-        Title = "Pixo · " + Loc.T("Preferences");
-        var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252) });
-        root.ColumnDefinitions.Add(new ColumnDefinition());
+        Title = Loc.T("Settings");
+        var root = new Grid { Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0), Background = WindowBrush };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+        root.RowDefinitions.Add(new RowDefinition());
 
-        // sidebar: the name, the search, the sections, and the way to the notch itself
-        var side = new Grid { Background = SideBrush };
-        side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // the title bar: its name, and the window's two buttons (the rest of it drags the window)
+        var bar = new Grid();
+        bar.Children.Add(new TextBlock { Text = Loc.T("Settings"), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 2, 0, 0) });
+        var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 10, 0) };
+        caption.Children.Add(CaptionButton("\uE921", Loc.T("Minimize"), () => WindowState = WindowState.Minimized));
+        caption.Children.Add(CaptionButton("\uE8BB", Loc.T("Close"), Close));
+        bar.Children.Add(caption);
+        root.Children.Add(bar);
+
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
+        body.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetRow(body, 1);
+        root.Children.Add(body);
+
+        // the sidebar: the search, the sections, and the way to the notch itself
+        var side = new Grid { Margin = new Thickness(14, 0, 10, 12) };
         side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         side.RowDefinitions.Add(new RowDefinition());
         side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        side.Children.Add(Brand());
         _search = new TextBox
         {
-            Margin = new Thickness(12, 2, 12, 14), Height = 34, Padding = new Thickness(0), Background = Frozen(Color.FromArgb(0x59, 0x00, 0x00, 0x00)),
-            BorderBrush = Edge, BorderThickness = new Thickness(1), FontSize = 13, Text = _query, VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 12), Height = 32, Padding = new Thickness(0), Background = P.GroupB,
+            BorderBrush = P.GroupEdgeB, BorderThickness = new Thickness(1), FontSize = 13, Text = _query, VerticalContentAlignment = VerticalAlignment.Center,
         };
         _search.Template = SearchTemplate();
         AutomationName(_search, Loc.T("Search settings"));
         _search.TextChanged += (_, _) => { _query = _search.Text.Trim(); RenderContent(); RenderNav(); };
-        Grid.SetRow(_search, 1);
         side.Children.Add(_search);
         var navScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _nav, Focusable = false };
-        Grid.SetRow(navScroll, 2);
+        Grid.SetRow(navScroll, 1);
         side.Children.Add(navScroll);
-        var foot = new StackPanel { Margin = new Thickness(12, 10, 12, 16) };
-        var open = PillButton("\uE8A7", Loc.T("Open the control center"), () => { if (_notch.IsLocked) _notch.SetLocked(false); _notch.Expand(byHotkey: true); }, primary: false);
-        open.HorizontalAlignment = HorizontalAlignment.Stretch;
-        foot.Children.Add(open);
-        foot.Children.Add(new TextBlock { Text = Loc.T("Version") + " " + Version, FontSize = 11.5, Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) });
-        Grid.SetRow(foot, 3);
+        var foot = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        foot.Children.Add(NavButton("\uE8A7", Loc.T("Open the control center"), false, () => { if (_notch.IsLocked) _notch.SetLocked(false); _notch.Expand(byHotkey: true); }));
+        foot.Children.Add(new TextBlock { Text = "Pixo " + Version, FontSize = 11, Foreground = Muted, Margin = new Thickness(10, 8, 0, 0) });
+        Grid.SetRow(foot, 2);
         side.Children.Add(foot);
-        var seam = new Border { Width = 1, Background = Edge, HorizontalAlignment = HorizontalAlignment.Right };
-        Grid.SetRowSpan(seam, 4);
-        side.Children.Add(seam);
-        root.Children.Add(side);
+        body.Children.Add(side);
 
-        // content, and "Saved" rising at its foot
+        // the content, and "Saved" rising at its foot
         _scroll.Content = _content;
-        var right = new Grid();
+        var right = new Grid { Margin = new Thickness(4, 0, 6, 0) };
         right.Children.Add(_scroll);
         right.Children.Add(Toast());
         Grid.SetColumn(right, 1);
-        root.Children.Add(right);
+        body.Children.Add(right);
 
         Content = root;
         RenderNav();
         RenderContent(keepAt: keep);
+    }
+
+    /// <summary>A button of the title bar (minimize, close): an icon, lit under the pointer.</summary>
+    Button CaptionButton(string glyph, string tip, Action act)
+    {
+        var icon = Glyph(glyph, 10, Dim);
+        var b = new Button { Content = icon, Width = 34, Height = 30, Style = _ghost, ToolTip = tip, FocusVisualStyle = Ring(8) };
+        AutomationName(b, tip);
+        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+        b.MouseEnter += (_, _) => icon.Foreground = Text;
+        b.MouseLeave += (_, _) => icon.Foreground = Dim;
+        b.Click += (_, _) => act();
+        return b;
+    }
+
+    /// <summary>A line of the sidebar: its icon and name; the section you're in sits on a filled step.</summary>
+    Button NavButton(string glyph, string name, bool on, Action go)
+    {
+        var icon = Glyph(glyph, 14, on ? Text : Dim);
+        icon.Width = 18;
+        var label = new TextBlock { Text = name, FontSize = 13, FontWeight = on ? FontWeights.Medium : FontWeights.Normal, Foreground = on ? Text : Dim, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 8, 0), Children = { icon, label } };
+        var plate = new Border { CornerRadius = new CornerRadius(8), Background = on ? P.NavB : Brushes.Transparent, Child = row, Height = 34 };
+        var b = new Button { Content = plate, Style = _bare, Margin = new Thickness(0, 1, 0, 1), HorizontalContentAlignment = HorizontalAlignment.Stretch, FocusVisualStyle = Ring(8) };
+        AutomationName(b, name);
+        b.MouseEnter += (_, _) => { if (on) return; plate.Background = Faint; label.Foreground = icon.Foreground = Text; };
+        b.MouseLeave += (_, _) => { if (on) return; plate.Background = Brushes.Transparent; label.Foreground = icon.Foreground = Dim; };
+        b.Click += (_, _) => go();
+        return b;
     }
 
     /// <summary>Pixo's logo, at a size.</summary>
@@ -217,17 +323,6 @@ public sealed partial class PreferencesWindow : Window
         try { img.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/logo.png")); } catch { }
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
         return img;
-    }
-
-    FrameworkElement Brand()
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 22, 16, 18) };
-        panel.Children.Add(PixoLogo(30));
-        var names = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        names.Children.Add(new TextBlock { Text = "Pixo", FontSize = 15, FontWeight = FontWeights.SemiBold, FontFamily = DisplayFont });
-        names.Children.Add(new TextBlock { Text = Loc.T("Preferences"), FontSize = 12, Foreground = Muted });
-        panel.Children.Add(names);
-        return panel;
     }
 
     static string Version => typeof(App).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "";
@@ -266,27 +361,14 @@ public sealed partial class PreferencesWindow : Window
         _nav.Children.Clear();
         foreach (var (sec, glyph, name, _) in Sections)
         {
-            // three groups: the notch itself, what it does for you, and the reference
-            if (sec is Sec.Search or Sec.Shortcuts) _nav.Children.Add(new Border { Height = 1, Background = Edge, Margin = new Thickness(20, 8, 20, 8) });
-            bool on = _query.Length == 0 && sec == _sec;
-            var inner = new Grid { Height = 36 };
-            inner.Children.Add(new Border { CornerRadius = new CornerRadius(8), Background = on ? Frozen(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)) : Brushes.Transparent });
-            inner.Children.Add(new Border { Width = 3, Height = 16, CornerRadius = new CornerRadius(1.5), Background = Accent, HorizontalAlignment = HorizontalAlignment.Left, Opacity = on ? 1 : 0 });
-            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 10, 0) };
-            var icon = Glyph(glyph, 15, on ? Text : Dim);
-            icon.Width = 20;
-            row.Children.Add(icon);
-            row.Children.Add(new TextBlock { Text = Loc.T(name), FontSize = 13.5, Margin = new Thickness(12, 0, 0, 0), Foreground = on ? Text : Frozen(Color.FromRgb(0xD4, 0xD4, 0xD9)), VerticalAlignment = VerticalAlignment.Center });
-            inner.Children.Add(row);
-            var b = new Button { Content = inner, Style = _ghost, Height = 36, Margin = new Thickness(8, 1, 8, 1), HorizontalContentAlignment = HorizontalAlignment.Stretch, FocusVisualStyle = Ring(8) };
-            AutomationName(b, Loc.T(name));
+            // three groups (the notch itself, what it does for you, the reference), a little air between them
+            if (sec is Sec.Search or Sec.Shortcuts) _nav.Children.Add(new Border { Height = 10 });
             var s = sec;
-            b.Click += (_, _) =>
+            _nav.Children.Add(NavButton(glyph, Loc.T(name), _query.Length == 0 && sec == _sec, () =>
             {
                 _sec = s;
                 if (_query.Length > 0) _search.Text = ""; else { RenderNav(); RenderContent(); }
-            };
-            _nav.Children.Add(b);
+            }));
         }
     }
 
@@ -302,6 +384,7 @@ public sealed partial class PreferencesWindow : Window
         {
             case Sec.General: General(); break;
             case Sec.Appearance: Appearance(); break;
+            case Sec.Themes: ThemesSection(); break;
             case Sec.Behaviour: Behaviour(); break;
             case Sec.Alerts: Alerts(); break;
             case Sec.Pages: Pages(); break;
@@ -332,10 +415,10 @@ public sealed partial class PreferencesWindow : Window
 
     string? _jump;
 
-    /// <summary>A group found by the search: the page glides to it and its title glows once in the accent.</summary>
+    /// <summary>A group found by the search: the page glides to it and its title glows once.</summary>
     void JumpTo(string title)
     {
-        var t = _content.Children.OfType<FrameworkElement>().FirstOrDefault(e => e.Tag as string == title);
+        var t = FindTagged(_content, title);
         if (t == null) return;
         double y = t.TranslatePoint(new Point(0, 0), _content).Y + _content.Margin.Top - 16;
         _scrollTarget = Math.Clamp(y, 0, _scroll.ScrollableHeight);
@@ -343,11 +426,32 @@ public sealed partial class PreferencesWindow : Window
         glide.Completed += (_, _) => _scrollAnimating = false;
         _scrollAnimating = true;
         BeginAnimation(SmoothOffsetProperty, glide);
-        var label = t as TextBlock ?? (t as Panel)?.Children.OfType<TextBlock>().FirstOrDefault();
+        var label = t as TextBlock ?? FirstText(t);
         if (label == null) return;
-        var ink = new SolidColorBrush(AccentColor);
+        var rest = label.Foreground is SolidColorBrush sb ? sb.Color : P.Ink;
+        var ink = new SolidColorBrush(P.On);
         label.Foreground = ink;
-        ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(((SolidColorBrush)Text).Color, TimeSpan.FromMilliseconds(1400)) { BeginTime = TimeSpan.FromMilliseconds(500) });
+        ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(rest, TimeSpan.FromMilliseconds(1400)) { BeginTime = TimeSpan.FromMilliseconds(500) });
+    }
+
+    static FrameworkElement? FindTagged(DependencyObject root, string tag)
+    {
+        foreach (var c in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            if (c is FrameworkElement fe && fe.Tag as string == tag) return fe;
+            if (FindTagged(c, tag) is { } found) return found;
+        }
+        return null;
+    }
+
+    static TextBlock? FirstText(DependencyObject root)
+    {
+        foreach (var c in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            if (c is TextBlock t) return t;
+            if (FirstText(c) is { } found) return found;
+        }
+        return null;
     }
 
     /// <summary>A section slides in.</summary>
@@ -369,6 +473,7 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.General, "", "Always keep running", "Comes back after a crash, a sleep or a lock", () => _s.KeepRunning, v => { _s.KeepRunning = v; KeepAlive.Sync(_s); }),
         new(Sec.General, "\uE7B3", "Hide from screen sharing", "Pixo stays on your screen but out of calls, recordings and screenshots (Teams, Zoom, Discord, OBS)", () => _s.HideFromCapture, v => { _s.HideFromCapture = v; CaptureGuard.Set(v); }),
         new(Sec.General, "\uE756", "Notices from scripts", "Your scripts and builds can show a notice: Pixo.exe --notify \"Build done\" --icon ok (or fail, warn, info)", () => _s.ScriptNotices, v => _notch.SetScriptNotices(v)),
+        new(Sec.General, "\uE82F", "Hints on hover", "A short line about a button when the pointer rests on it in the open notch", () => _s.HoverHints, v => { _s.HoverHints = v; if (!v) _notch.PrefHideTip(); }),
         new(Sec.General, "", "Battery mode", "Lighter animations while Windows battery saver is on, fewer checks when unplugged", () => _s.EcoOnBattery, v => _s.EcoOnBattery = v),
 
         new(Sec.Appearance, "", "Companion", "Now and then, Pixo's face comes down from the notch for a little moment. It sleeps there when you're away, and you can poke it", () => _s.FaceCompanion, v => _s.FaceCompanion = v),
@@ -505,8 +610,9 @@ public sealed partial class PreferencesWindow : Window
     static readonly (Sec Sec, string Title, string Words)[] Places =
     {
         (Sec.General, "Language", "english french arabic français العربية langue"),
-        (Sec.Appearance, "Theme", "themes look mono minimal original neon liquid glass crystal abyss dusk coffee"),
-        (Sec.Appearance, "Colours", "color colour accent wheel paint palette preset shuffle"),
+        (Sec.Themes, "Window", "window settings light dark white black mode look system follow"),
+        (Sec.Themes, "Theme", "themes look mono minimal original neon liquid glass crystal abyss dusk coffee"),
+        (Sec.Themes, "Colours", "color colour accent wheel paint palette preset shuffle"),
         (Sec.Appearance, "Font", "font type typeface text letters"),
         (Sec.Appearance, "Sharpness", "sharp crisp soft smooth blurry text clear"),
         (Sec.Appearance, "Closed", "closed notch capsule line size width height position distance edge resize"),
@@ -542,11 +648,11 @@ public sealed partial class PreferencesWindow : Window
     void General()
     {
         Label(Loc.T("Language"));
-        var langs = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -8, 0) };
+        var langs = new UniformGrid { Columns = 3 };
         foreach (var (code, name, sample) in new[] { ("en", "English", "Hello"), ("fr", "Français", "Bonjour"), ("ar", "العربية", "مرحبا") })
         {
             bool on = Loc.Lang == code;
-            var stage = new Grid { Height = 64, Background = Frozen(Color.FromRgb(0x1F, 0x1F, 0x23)) };
+            var stage = new Grid { Height = 64, Background = P.FieldB };
             stage.Children.Add(new TextBlock { Text = sample, FontSize = 20, FontFamily = DisplayFont, Foreground = on ? Text : Dim, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             string c = code;
             langs.Children.Add(PickCard(Stage(stage), name, on, () =>
@@ -559,7 +665,7 @@ public sealed partial class PreferencesWindow : Window
                 Saved();
             }));
         }
-        _content.Children.Add(langs);
+        Tiles(langs);
         Note(Loc.T("The notch's pages and this window follow the language; a few alerts stay in English."), top: 2);
 
         Label(Loc.T("Start-up and power"));
@@ -568,25 +674,27 @@ public sealed partial class PreferencesWindow : Window
 
     void Appearance()
     {
-        Label(Loc.T("Theme"));
-        var themes = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -8, 0) };
-        foreach (var key in ThemeKeys) themes.Children.Add(ThemeCard(key));
-        _content.Children.Add(themes);
-
-        Label(Loc.T("Colours"));
-        _content.Children.Add(Mixer());
-
-        Choice(Loc.T("Font"), NotchWindow.FontChoices(), () => _s.NotchFont, v => _notch.PrefSetFont(v));
-        Note(Loc.T("The notch's text. Icons keep theirs, and Neon and Coffee keep their own type."), top: -2);
+        Label(Loc.T("Text"));
+        Choice(Loc.T("Font"), NotchWindow.FontChoices(), () => _s.NotchFont, v => _notch.PrefSetFont(v), desc: Loc.T("The notch's text. Icons keep theirs, and Neon and Coffee keep their own type."));
         Choice(Loc.T("Sharpness"), new[] { ("soft", Loc.T("Soft")), ("standard", Loc.T("Standard")), ("sharp", Loc.T("Sharp")), ("crisp", Loc.T("Crisp")) },
-            () => _s.TextSharpness, v => _notch.PrefSetSharpness(v));
-        Note(Loc.T("Soft smooths the letters; Sharp fits them to the screen's pixels; Crisp draws them with no smoothing at all."), top: -2);
+            () => _s.TextSharpness, v => _notch.PrefSetSharpness(v), desc: Loc.T("Soft smooths the letters; Sharp fits them to the screen's pixels; Crisp draws them with no smoothing at all."));
 
         ClosedSection();
         PanelSizeSection();
+        Label(Loc.T("Style"));
         Choice(Loc.T("Background"), NotchWindow.BodyOpacities.Select(n => (n.Key, Loc.T(n.Name))).ToArray(), () => _s.BodyOpacity.ToString(), v => _notch.SetBodyOpacity(v));
         Choice(Loc.T("Island style"), NotchWindow.IslandStyles.Select(w => (w.Key, Loc.T(w.Name))).ToArray(), () => _s.IslandStyle, v => _notch.SetIslandStyle(v));
         Choice(Loc.T("Music style"), NotchWindow.WaveStyles.Select(w => (w.Key, Loc.T(w.Name))).ToArray(), () => _s.MusicWave, v => _notch.SetWaveStyle(v));
+
+        Label(Loc.T("Music cover background"));
+        var cover = new StackPanel();
+        cover.Children.Add(RowView(new Row(Sec.Appearance, "\uE8B9", "Cover behind the Music page", "The song's cover, blurred, behind its words",
+            () => _s.MusicCoverBg, v => { _s.MusicCoverBg = v; _notch.PrefMusicBgChanged(); })));
+        cover.Children.Add(Divider());
+        cover.Children.Add(PercentSlider(Loc.T("Blur"), 0, 100, _s.MusicBgBlur, n => { _s.MusicBgBlur = n; _notch.PrefMusicBgChanged(); }));
+        cover.Children.Add(Divider());
+        cover.Children.Add(PercentSlider(Loc.T("Clearness"), 10, 100, _s.MusicBgClear, n => { _s.MusicBgClear = n; _notch.PrefMusicBgChanged(); }));
+        _content.Children.Add(CardOf(cover));
 
         Label(Loc.T("Look"));
         Card(Rows().Where(r => r.Sec == Sec.Appearance));
@@ -616,170 +724,119 @@ public sealed partial class PreferencesWindow : Window
         ["mono"] = "Mono", ["original"] = "Original", ["minimal"] = "Minimal", ["neon"] = "Neon", ["liquid"] = "Prism", ["crystal"] = "Crystal", ["abyss"] = "Abyss", ["g6"] = "Dusk", ["coffee"] = "Coffee",
     };
 
-    /// <summary>A theme, as a little picture of the notch in it.</summary>
+    /// <summary>Each theme's colours: its night, its text, its accent and two of its lights (the cards, and this window).</summary>
+    static readonly Dictionary<string, (Color Bg, Color Ink, Color Accent, Color D1, Color D2)> ThemeInks = new()
+    {
+        ["mono"] = (Hex6("000000"), Hex6("FFFFFF"), Hex6("FFFFFF"), Hex6("8E8E93"), Hex6("FFFFFF")),
+        ["original"] = (Hex6("0B0B0F"), Hex6("F2F2F7"), Hex6("0A84FF"), Hex6("FF9F0A"), Hex6("FF453A")),
+        ["minimal"] = (Hex6("0E0E0F"), Hex6("ECEBE8"), Hex6("ECEBE8"), Hex6("8A8A8E"), Hex6("5A5A5E")),
+        ["neon"] = (Hex6("00060E"), Hex6("E9F6FF"), Hex6("FEE801"), Hex6("00F0FF"), Hex6("FF2A6D")),
+        ["liquid"] = (Hex6("0A1220"), Hex6("EAF4FF"), Hex6("7FE7D9"), Hex6("9B7BFF"), Hex6("3FE0C5")),
+        ["crystal"] = (Hex6("0B0614"), Hex6("F1EAFF"), Hex6("B98CFF"), Hex6("FF9CD8"), Hex6("8FA8FF")),
+        ["abyss"] = (Hex6("010610"), Hex6("DDFBFF"), Hex6("2EE6D6"), Hex6("7CF5FF"), Hex6("2EE6D6")),
+        ["g6"] = (Hex6("140A1E"), Hex6("FFE3CF"), Hex6("FF4F9A"), Hex6("FFC857"), Hex6("22E1D1")),
+        ["coffee"] = (Hex6("140D08"), Hex6("F3DFC3"), Hex6("DDA56B"), Hex6("D89E62"), Hex6("A66A3C")),
+    };
+
+    /// <summary>A theme as a swatch of its own colours: its accent's dot, two lines of its text, two of its lights.</summary>
     FrameworkElement ThemeCard(string key)
     {
         bool on = _s.Theme == key;
-        var stage = new Grid { Height = 92, ClipToBounds = true };
-        const double w = 124, h = 32;
-        TextBlock Clock() => new() { Text = "12:07", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        Border Glass(Brush body, Brush rim, params Brush[] lights)
-        {
-            var g = new Grid();
-            var corner = new CornerRadius(0, 0, h / 2, h / 2);
-            g.Children.Add(new Border { CornerRadius = corner, Background = body });
-            foreach (var l in lights) g.Children.Add(new Border { CornerRadius = corner, Background = l });
-            g.Children.Add(new Border { CornerRadius = corner, BorderBrush = rim, BorderThickness = new Thickness(1.2, 0, 1.2, 1.2) });
-            g.Children.Add(Clock());
-            return new Border { Width = w, Height = h, VerticalAlignment = VerticalAlignment.Top, Child = g };
-        }
-        RadialGradientBrush Light(Color c, double x, double y) => new()
-        {
-            Center = new Point(x, y), GradientOrigin = new Point(x, y), RadiusX = 0.6, RadiusY = 1.1,
-            GradientStops = { new GradientStop(c, 0), new GradientStop(Colors.Transparent, 1) },
-        };
-        LinearGradientBrush V(params (string C, double At)[] stops)
-        {
-            var g = new LinearGradientBrush { StartPoint = new Point(0.5, 0), EndPoint = new Point(0.5, 1) };
-            foreach (var (c, at) in stops) g.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(c), at));
-            return g;
-        }
-        switch (key)
-        {
-            case "neon":
-                stage.Background = new LinearGradientBrush(Color.FromRgb(0x00, 0x06, 0x0E), Color.FromRgb(0x06, 0x1E, 0x2A), 90);
-                stage.Children.Add(new Path
-                {
-                    Data = Geometry.Parse(FormattableString.Invariant($"M0,0 L{w},0 L{w},{h - 10} L{w - 10},{h} L{w * 0.62 + 4},{h} L{w * 0.62},{h + 4} L6,{h + 4} L0,{h - 2} Z")),
-                    Fill = Frozen(Color.FromRgb(0x00, 0x06, 0x0E)), Stroke = Frozen(Color.FromRgb(0xFE, 0xE8, 0x01)), StrokeThickness = 1.5,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-                });
-                stage.Children.Add(new TextBlock { Text = "12:07", FontFamily = new FontFamily("Bahnschrift"), FontStretch = FontStretches.SemiCondensed, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Color.FromRgb(0xFE, 0xE8, 0x01)), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 9, 0, 0) });
-                break;
-            case "liquid":
-                stage.Background = new LinearGradientBrush(Color.FromRgb(0x1C, 0x4A, 0x6E), Color.FromRgb(0x4A, 0x2A, 0x6A), 35);
-                stage.Children.Add(Glass(V(("#F2080B13", 0), ("#DC101725", 0.5), ("#C41A253A", 1)), V(("#00FFFFFF", 0), ("#90FFFFFF", 1)),
-                    Light(Color.FromArgb(0x60, 0x3F, 0xE0, 0xC5), 0.15, 1), Light(Color.FromArgb(0x55, 0x9B, 0x7B, 0xFF), 0.88, 0.95)));
-                break;
-            case "crystal":
-            {
-                // inside a geode: violet night, amethyst points growing from the corners, the notch cut like a gem
-                stage.Background = V(("#0B0614", 0), ("#24123D", 0.6), ("#4A2A7A", 1));
-                var gem = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-                foreach (var (c, at) in new[] { ("#E0FF9CD8", 0.0), ("#E0B98CFF", 0.3), ("#E08FA8FF", 0.62), ("#E0C8F0FF", 0.85), ("#E0F1EAFF", 1.0) })
-                    gem.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(c), at));
-                foreach (var (x, len, tilt) in new[] { (8.0, 40.0, 14.0), (18.0, 28.0, 30.0), (150.0, 44.0, -16.0), (138.0, 30.0, -32.0), (160.0, 26.0, -6.0) })
-                {
-                    var shard = new Path
-                    {
-                        Data = Geometry.Parse(FormattableString.Invariant($"M-5,0 L-5,-{len - 8} L0,-{len} L5,-{len - 8} L5,0 Z")),
-                        Fill = new LinearGradientBrush(Color.FromArgb(0xC0, 0xD9, 0xC4, 0xFF), Color.FromArgb(0x70, 0x8A, 0x5C, 0xF0), 0),
-                        Stroke = Frozen(Color.FromArgb(0x90, 0xF1, 0xEA, 0xFF)), StrokeThickness = 0.7,
-                        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(x, 96, 0, 0),
-                        RenderTransform = new RotateTransform(tilt),
-                    };
-                    stage.Children.Add(shard);
-                }
-                stage.Children.Add(Glass(V(("#FC0A0612", 0), ("#F8160C27", 0.5), ("#F4261342", 1)), gem,
-                    Light(Color.FromArgb(0x60, 0xB9, 0x8C, 0xFF), 0.5, 1.15), V(("#30F1EAFF", 0), ("#00F1EAFF", 0.5))));
-                break;
-            }
-            case "abyss":
-                stage.Background = new LinearGradientBrush(Color.FromRgb(0x01, 0x06, 0x10), Color.FromRgb(0x03, 0x16, 0x2E), 90);
-                stage.Children.Add(Glass(V(("#000000", 0), ("#020B1A", 0.5), ("#041E38", 1)), V(("#002EE6D6", 0), ("#702EE6D6", 1)),
-                    Light(Color.FromArgb(0x60, 0x2E, 0xE6, 0xD6), 0.5, 1.1)));
-                var rnd = new Random(3);
-                for (int i = 0; i < 9; i++)
-                    stage.Children.Add(new Ellipse
-                    {
-                        Width = 3, Height = 3, Fill = Frozen(i % 3 == 0 ? Color.FromRgb(0x7C, 0xF5, 0xFF) : Color.FromRgb(0x2E, 0xE6, 0xD6)), Opacity = 0.4 + rnd.NextDouble() * 0.5,
-                        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10 + rnd.NextDouble() * 150, 42 + rnd.NextDouble() * 44, 0, 0),
-                    });
-                break;
-            case "g6":
-            {
-                // a coastal sunset behind it: violet night above, flamingo pink, gold low
-                stage.Background = V(("#2A1240", 0), ("#7A1E5C", 0.5), ("#FF6B5A", 0.86), ("#FFC857", 1));
-                var line = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-                foreach (var (c, at) in new[] { ("#00FFC857", 0.0), ("#D0FFC857", 0.22), ("#E0FF4F9A", 0.5), ("#C022E1D1", 0.8), ("#0022E1D1", 1.0) })
-                    line.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(c), at));
-                var duskCard = Glass(V(("#FC0C0613", 0), ("#F81C0A26", 0.5), ("#F4340C30", 1)), V(("#00FF4F9A", 0), ("#80FF9A3C", 1)),
-                    Light(Color.FromArgb(0x60, 0xFF, 0xC8, 0x57), 0.5, 1.15), Light(Color.FromArgb(0x40, 0xFF, 0x4F, 0x9A), 0.88, 0.1));
-                if (duskCard.Child is Grid cg)
-                {
-                    cg.Children.Add(new Border { Height = 1.2, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(14, 0, 14, 1.5), Background = line });
-                    if (cg.Children.OfType<TextBlock>().LastOrDefault() is TextBlock clock) { clock.FontFamily = new FontFamily("Bahnschrift"); clock.FontStretch = FontStretches.SemiCondensed; clock.Foreground = Frozen(Color.FromRgb(0xFF, 0xE3, 0xCF)); }
-                }
-                stage.Children.Add(duskCard);
-                break;
-            }
-            case "coffee":
-            {
-                // a café counter: warm wood and lamplight, the notch a cup of dark roast with its crema, steam rising
-                stage.Background = V(("#2A1A10", 0), ("#5A3620", 0.62), ("#A66A3C", 1));
-                var crema = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-                foreach (var (c, at) in new[] { ("#00D89E62", 0.0), ("#C0D89E62", 0.2), ("#E0F3DFC3", 0.5), ("#C0D89E62", 0.8), ("#00D89E62", 1.0) })
-                    crema.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(c), at));
-                var cup = Glass(V(("#FC130B07", 0), ("#FA23150D", 0.5), ("#F83A2314", 1)), V(("#00D89E62", 0), ("#90D89E62", 1)),
-                    Light(Color.FromArgb(0x58, 0xD8, 0x9E, 0x62), 0.5, 1.15));
-                if (cup.Child is Grid cg)
-                {
-                    cg.Children.Add(new Border { Height = 1.4, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 1.5), Background = crema });
-                    if (cg.Children.OfType<TextBlock>().LastOrDefault() is TextBlock clock)
-                    {
-                        clock.FontFamily = NotchWindow.CoffeeDisplay; // (the same one: the theme's font swap knows to leave it)
-                        clock.FontWeight = FontWeights.Normal;
-                        clock.Foreground = Frozen(Color.FromRgb(0xF3, 0xDF, 0xC3));
-                    }
-                }
-                stage.Children.Add(cup);
-                // steam curling up from the counter, and a little rosetta of latte art in the foam of a second cup
-                foreach (var (x, bend) in new[] { (70.0, 6.0), (84.0, -5.0) })
-                    stage.Children.Add(new Path
-                    {
-                        Data = Geometry.Parse(FormattableString.Invariant($"M{x},90 C{x - bend},80 {x + bend * 1.6},70 {x},60 S{x - bend},48 {x + bend * 0.6},40")),
-                        Stroke = new LinearGradientBrush(Color.FromArgb(0x00, 0xF3, 0xDF, 0xC3), Color.FromArgb(0x90, 0xF3, 0xDF, 0xC3), 90) { MappingMode = BrushMappingMode.RelativeToBoundingBox },
-                        StrokeThickness = 2.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                    });
-                break;
-            }
-            case "mono":
-            {
-                // white on black, nothing else
-                stage.Background = Frozen(Color.FromRgb(0x1C, 0x1C, 0x1C));
-                var mono = Glass(Brushes.Black, Frozen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)));
-                if (mono.Child is Grid mg && mg.Children.OfType<TextBlock>().LastOrDefault() is TextBlock mclock) mclock.FontWeight = FontWeights.Medium;
-                stage.Children.Add(mono);
-                break;
-            }
-            case "minimal":
-            {
-                // a plain desk: one graphite body, a hairline, the clock in off-white; nothing else
-                stage.Background = Frozen(Color.FromRgb(0x1A, 0x1A, 0x1B));
-                var flat = Glass(Frozen(Color.FromRgb(0x0E, 0x0E, 0x0F)), Frozen(Color.FromArgb(0x26, 0xEC, 0xEB, 0xE8)));
-                if (flat.Child is Grid fg && fg.Children.OfType<TextBlock>().LastOrDefault() is TextBlock clock)
-                {
-                    clock.FontWeight = FontWeights.Medium;
-                    clock.Foreground = Frozen(Color.FromRgb(0xEC, 0xEB, 0xE8));
-                }
-                stage.Children.Add(flat);
-                break;
-            }
-            default:
-                stage.Background = new LinearGradientBrush(Color.FromRgb(0x1E, 0x26, 0x3E), Color.FromRgb(0x12, 0x17, 0x2A), 30);
-                stage.Children.Add(new Border
-                {
-                    Width = w, Height = h, CornerRadius = new CornerRadius(0, 0, h / 2, h / 2), Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Top,
-                    BorderBrush = Frozen(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1, 0, 1, 1), Child = Clock(),
-                });
-                break;
-        }
+        var (bg, ink, accent, d1, d2) = ThemeInks[key];
+        var stage = new Grid { Height = 40, Background = Frozen(bg), FlowDirection = FlowDirection.LeftToRight };
+        stage.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        stage.ColumnDefinitions.Add(new ColumnDefinition());
+        stage.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        stage.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = Frozen(accent), Margin = new Thickness(11, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center });
+        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        lines.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Frozen(Color.FromArgb(0xE6, ink.R, ink.G, ink.B)), Margin = new Thickness(0, 0, 18, 0) });
+        lines.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Frozen(Color.FromArgb(0x66, ink.R, ink.G, ink.B)), Margin = new Thickness(0, 4, 44, 0) });
+        Grid.SetColumn(lines, 1);
+        stage.Children.Add(lines);
+        var dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        dots.Children.Add(new Ellipse { Width = 5, Height = 5, Fill = Frozen(d1), Margin = new Thickness(0, 0, 5, 0) });
+        dots.Children.Add(new Ellipse { Width = 5, Height = 5, Fill = Frozen(d2) });
+        Grid.SetColumn(dots, 2);
+        stage.Children.Add(dots);
         return PickCard(Stage(stage), Loc.T(ThemeTitles[key]), on, () =>
         {
             _notch.SetTheme(key);
-            Build(); // (the accent follows the theme)
+            Build(); // (the accent, and a window that follows the notch, change with it)
             Saved();
         });
+    }
+
+    /// <summary>The look of this window, as a little window in it.</summary>
+    FrameworkElement LookCard(string key, string name, string sub)
+    {
+        bool on = (_s.SettingsLook ?? "notch") == key;
+        Pal Of(string k) => k switch
+        {
+            "light" => Pal.White(),
+            "dark" => Pal.Dark(),
+            _ => _s.Theme is "mono" or "minimal" or "original" || !ThemeInks.TryGetValue(_s.Theme, out var t) ? Pal.Dark() : Pal.Themed(t.Bg, t.Ink, AccentColor),
+        };
+        FrameworkElement Mini(Pal p)
+        {
+            var w = new Grid { Background = p.WindowB };
+            w.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+            w.ColumnDefinitions.Add(new ColumnDefinition());
+            var nav = new StackPanel { Margin = new Thickness(7, 9, 5, 0) };
+            nav.Children.Add(new Border { Height = 6, CornerRadius = new CornerRadius(2), Background = p.NavB, Margin = new Thickness(0, 0, 0, 4) });
+            nav.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = p.FadedB, Margin = new Thickness(2, 0, 4, 4) });
+            nav.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = p.FadedB, Margin = new Thickness(2, 0, 6, 0) });
+            w.Children.Add(nav);
+            var group = new Grid { Margin = new Thickness(0, 8, 8, 8) };
+            group.Children.Add(new Border { CornerRadius = new CornerRadius(4), Background = p.GroupB, BorderBrush = p.GroupEdgeB, BorderThickness = new Thickness(1) });
+            var rowLine = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 30, 0) };
+            rowLine.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = p.InkB, Margin = new Thickness(0, 0, 0, 4) });
+            rowLine.Children.Add(new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = p.FadedB, Margin = new Thickness(0, 0, 14, 0) });
+            group.Children.Add(rowLine);
+            var track = new Border { Width = 16, Height = 9, CornerRadius = new CornerRadius(4.5), Background = Frozen(p.On), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+            track.Child = new Ellipse { Width = 7, Height = 7, Fill = Frozen(p.KnobOn), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 1, 0) };
+            group.Children.Add(track);
+            Grid.SetColumn(group, 1);
+            w.Children.Add(group);
+            return w;
+        }
+        var stage = new Grid { Height = 60, FlowDirection = FlowDirection.LeftToRight };
+        if (key == "system")
+        {
+            // half and half: Windows decides
+            stage.ColumnDefinitions.Add(new ColumnDefinition());
+            stage.ColumnDefinitions.Add(new ColumnDefinition());
+            var dark = Mini(Pal.Dark());
+            var light = new Border { Child = Mini(Pal.White()), ClipToBounds = true };
+            stage.Children.Add(new Border { Child = dark, ClipToBounds = true });
+            Grid.SetColumn(light, 1);
+            stage.Children.Add(light);
+        }
+        else stage.Children.Add(Mini(Of(key)));
+        return PickCard(Stage(stage), name, on, () =>
+        {
+            _s.SettingsLook = key;
+            _s.Save();
+            Build();
+            Saved();
+        }, sub);
+    }
+
+    /// <summary>Themes: this window's look, the notch's theme, and its colours.</summary>
+    void ThemesSection()
+    {
+        Label(Loc.T("Window"));
+        var looks = new UniformGrid { Columns = 4 };
+        foreach (var (key, name, sub) in new[] { ("notch", "Like the notch", "Its theme's colours"), ("system", "System", "Like Windows"), ("dark", "Dark", "Black and graphite"), ("light", "Light", "White and soft grey") })
+            looks.Children.Add(LookCard(key, Loc.T(name), Loc.T(sub)));
+        Tiles(looks);
+
+        Label(Loc.T("Theme"));
+        var themes = new UniformGrid { Columns = 3 };
+        foreach (var key in ThemeKeys) themes.Children.Add(ThemeCard(key));
+        Tiles(themes);
+
+        Label(Loc.T("Colours"));
+        _content.Children.Add(Mixer());
     }
 
     /// <summary>The colour mixer: the same one as the notch's Colors page, bigger, painting the notch live.</summary>
@@ -791,7 +848,7 @@ public sealed partial class PreferencesWindow : Window
 
         var left = new StackPanel { Margin = new Thickness(18, 18, 0, 18) };
         var wheel = new ColorWheel { Width = 150, Height = 150, FlowDirection = FlowDirection.LeftToRight };
-        var bright = new PillSlider { Height = 20, Margin = new Thickness(4, 12, 4, 0), TrackHeight = 7, FlowDirection = FlowDirection.LeftToRight };
+        var bright = new PillSlider { TrackBrush = Frozen(P.Off), Height = 20, Margin = new Thickness(4, 12, 4, 0), TrackHeight = 7, FlowDirection = FlowDirection.LeftToRight };
         left.Children.Add(wheel);
         left.Children.Add(bright);
         grid.Children.Add(left);
@@ -1124,7 +1181,7 @@ public sealed partial class PreferencesWindow : Window
             line.ColumnDefinitions.Add(new ColumnDefinition());
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             if (rows.TryGetValue(page, out var r)) line.Children.Add(RowView(r));
-            else line.Children.Add(new TextBlock { Text = Loc.T(NotchWindow.PageName(page)), Margin = new Thickness(56, 18, 16, 18), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+            else line.Children.Add(new TextBlock { Text = Loc.T(NotchWindow.PageName(page)), Margin = new Thickness(44, 14, 16, 14), FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
             line.Children.Add(OrderArrows(k, order.Count, d => { _notch.PrefMovePage(page, d); Redraw(); Saved(); }));
             if (k > 0) list.Children.Add(Divider(56));
             list.Children.Add(line);
@@ -1611,12 +1668,12 @@ public sealed partial class PreferencesWindow : Window
     void PanelSizeSection()
     {
         Label(Loc.T("Open panel"));
-        var cards = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, -8, 0) };
+        var cards = new UniformGrid { Columns = 4 };
         string now = NotchWindow.PanelSizes.Any(p => p.Key == _s.PanelSize) ? _s.PanelSize : "standard";
         foreach (var (key, name, k) in NotchWindow.PanelSizes)
         {
             bool on = key == now;
-            var stage = new Grid { Height = 64, Background = Frozen(Color.FromRgb(0x1F, 0x1F, 0x23)), ClipToBounds = true };
+            var stage = new Grid { Height = 64, Background = P.FieldB, ClipToBounds = true };
             // the panel at this size (as on a screen: wider is bigger), with a few rows inside it
             double w = Math.Round(66 * k), h = Math.Round(41 * k);
             var rows = new StackPanel { Margin = new Thickness(Math.Round(7 * k), Math.Round(9 * k), Math.Round(7 * k), 0) };
@@ -1626,7 +1683,7 @@ public sealed partial class PreferencesWindow : Window
             string kk = key;
             cards.Children.Add(PickCard(Stage(stage), Loc.T(name), on, () => { _notch.PrefSetPanelSize(kk); Redraw(); Saved(); }));
         }
-        _content.Children.Add(cards);
+        Tiles(cards);
         Note(Loc.T("Everything in the open notch grows or shrinks together. The closed notch keeps its own size"), top: 2);
     }
 
@@ -1636,33 +1693,33 @@ public sealed partial class PreferencesWindow : Window
     /// </summary>
     void ClosedSection()
     {
-        var head = new Grid { Margin = new Thickness(2, 24, 0, 10), Tag = Loc.T("Closed") };
-        head.Children.Add(new TextBlock { Text = Loc.T("Closed"), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Text, VerticalAlignment = VerticalAlignment.Center });
+        var head = new Grid { Margin = new Thickness(4, 16, 0, 6), Tag = Loc.T("Closed") };
+        head.Children.Add(new TextBlock { Text = Loc.T("Closed"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Muted, VerticalAlignment = VerticalAlignment.Center });
         var reset = PillButton("\uE777", Loc.T("Reset"), () => { _notch.ResetShape(); Redraw(); Saved(); }, primary: false);
-        reset.Height = 28;
+        reset.Height = 26;
         reset.Padding = new Thickness(10, 0, 10, 0);
         reset.HorizontalAlignment = HorizontalAlignment.Right;
         head.Children.Add(reset);
         _content.Children.Add(head);
 
         string style = _notch.ClosedStyleNow;
-        var cards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -8, 0) };
+        var cards = new UniformGrid { Columns = 3 };
         foreach (var (key, name) in new[] { ("notch", "Notch"), ("capsule", "Capsule"), ("line", "Line") })
         {
             bool on = style == key;
-            var stage = new Grid { Height = 56, Background = Frozen(Color.FromRgb(0x1F, 0x1F, 0x23)), ClipToBounds = true };
+            var stage = new Grid { Height = 56, Background = P.FieldB, ClipToBounds = true };
             FrameworkElement shape = key switch
             {
                 "notch" => new Border { Width = 70, Height = 18, CornerRadius = new CornerRadius(0, 0, 9, 9), Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Top },
                 "capsule" => new Border { Width = 70, Height = 16, CornerRadius = new CornerRadius(8), Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0) },
-                _ => new Border { Width = 70, Height = 3, CornerRadius = new CornerRadius(1.5), Background = Frozen(Color.FromRgb(0xE8, 0xE8, 0xEA)), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) },
+                _ => new Border { Width = 70, Height = 3, CornerRadius = new CornerRadius(1.5), Background = Text, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) },
             };
             shape.HorizontalAlignment = HorizontalAlignment.Center;
             stage.Children.Add(shape);
             string k = key;
             cards.Children.Add(PickCard(Stage(stage), Loc.T(name), on, () => { _notch.SetClosedStyle(k); Redraw(); Saved(); }));
         }
-        _content.Children.Add(cards);
+        Tiles(cards);
 
         // the sizes of the style in use, each a slider that moves the notch live
         var rows = new StackPanel();
@@ -1672,14 +1729,14 @@ public sealed partial class PreferencesWindow : Window
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(176) });
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
-            g.Children.Add(new TextBlock { Text = Loc.T(label), FontSize = 13.5, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+            g.Children.Add(new TextBlock { Text = Loc.T(label), FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
             var shown = new TextBlock { FontSize = 12.5, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             System.Windows.Documents.Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
             string Fmt(double v) => key == "x"
                 ? (Math.Abs(v) < 0.005 ? Loc.T("Centre") : string.Format(Loc.T(v < 0 ? "{0:0}% left" : "{0:0}% right"), Math.Abs(v) * 100))
                 : (step < 1 ? v.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) : v.ToString("0", System.Globalization.CultureInfo.CurrentCulture)) + " " + unit;
             shown.Text = Fmt(value);
-            var slider = new PillSlider { Height = 20, TrackHeight = 5, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 0, 12, 0), FillBrush = Accent };
+            var slider = new PillSlider { TrackBrush = Frozen(P.Off), Height = 20, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 0, 12, 0), FillBrush = Text };
             slider.Value = (value - range.Min) / (range.Max - range.Min);
             double At(double f) { double v = range.Min + Math.Clamp(f, 0, 1) * (range.Max - range.Min); return Math.Round(v / step) * step; }
             slider.ValueChanged += f => { double v = At(f); shown.Text = Fmt(v); _notch.SetShapeValue(key, v, save: false); };
@@ -1773,6 +1830,32 @@ public sealed partial class PreferencesWindow : Window
         _content.Children.Add(CardOf(list));
     }
 
+    /// <summary>A row with a slider in percent: it changes the notch live while you drag, and is saved when you let go.</summary>
+    FrameworkElement PercentSlider(string label, int min, int max, int value, Action<int> set)
+    {
+        var g = new Grid { Height = 48, Margin = new Thickness(16, 0, 16, 0) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(176) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        g.Children.Add(new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        var shown = new TextBlock { FontSize = 12.5, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, FlowDirection = FlowDirection.LeftToRight };
+        System.Windows.Documents.Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
+        int At(double f) => (int)Math.Round(min + Math.Clamp(f, 0, 1) * (max - min));
+        value = Math.Clamp(value, min, max);
+        shown.Text = value + " %";
+        var slider = new PillSlider { TrackBrush = Frozen(P.Off), Height = 20, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 0, 12, 0), FillBrush = Text };
+        slider.Value = (value - min) / (double)(max - min);
+        int last = value;
+        slider.ValueChanged += f => { int n = At(f); shown.Text = n + " %"; if (n != last) { last = n; set(n); } };
+        slider.ValueCommitted += f => { int n = At(f); last = n; set(n); _s.Save(); Saved(); };
+        AutomationName(slider, label);
+        Grid.SetColumn(slider, 1);
+        g.Children.Add(slider);
+        Grid.SetColumn(shown, 2);
+        g.Children.Add(shown);
+        return g;
+    }
+
     /// <summary>Up and down for a row in an ordered list (the first can't go up, the last can't go down).</summary>
     FrameworkElement OrderArrows(int index, int count, Action<int> move)
     {
@@ -1786,7 +1869,7 @@ public sealed partial class PreferencesWindow : Window
     static FrameworkElement Keycap(string text) => new Border
     {
         MinWidth = 26, Height = 26, Padding = new Thickness(8, 0, 8, 1), CornerRadius = new CornerRadius(6),
-        Background = Frozen(Color.FromRgb(0x2A, 0x2A, 0x2F)), BorderBrush = Frozen(Color.FromRgb(0x0C, 0x0C, 0x0E)), BorderThickness = new Thickness(1, 1, 1, 2),
+        Background = Raised, BorderBrush = Edge, BorderThickness = new Thickness(1, 1, 1, 2),
         Child = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center },
     };
 
@@ -1804,13 +1887,13 @@ public sealed partial class PreferencesWindow : Window
         var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         actions.Children.Add(PillButton("", Loc.T("Open the settings folder"), () => Launch(Settings.Folder), primary: false));
         actions.Children.Add(PillButton("", Loc.T("Releases on GitHub"), () => Launch("https://github.com/Prism99-collab/Pixo/releases"), primary: false));
-        var reset = PillButton("", Loc.T("Reset all preferences"), () =>
+        var reset = PillButton("", Loc.T("Reset all settings"), () =>
         {
-            if (MessageBox.Show(this, Loc.T("Every preference goes back to how it was at install, and the notch restarts."), Loc.T("Reset all preferences"),
+            if (MessageBox.Show(this, Loc.T("Every setting goes back to how it was at install, and the notch restarts."), Loc.T("Reset all settings"),
                     MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
             var fresh = new Settings { Welcomed = true };
             fresh.SaveAndSeal(); // (written now, and nothing from this session lands over it as the notch restarts)
-            AppLog.Write("preferences reset by user");
+            AppLog.Write("settings reset by user");
             ((App)Application.Current).Restart();
         }, primary: false);
         reset.Foreground = Danger;
@@ -1832,8 +1915,7 @@ public sealed partial class PreferencesWindow : Window
     /// </summary>
     Style ScrollStyle()
     {
-        var a = AccentColor;
-        string accent = $"#{a.R:X2}{a.G:X2}{a.B:X2}";
+        string rest = X(P.Ink, 0x30), lit = X(P.Ink, 0x70), accent = X(P.Ink, 0xA0);
         string xaml = $@"
 <Style TargetType='ScrollBar' xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
   <Setter Property='Width' Value='12' />
@@ -1847,12 +1929,12 @@ public sealed partial class PreferencesWindow : Window
               <Thumb>
                 <Thumb.Template>
                   <ControlTemplate TargetType='Thumb'>
-                    <Border x:Name='T' Width='4' CornerRadius='2' Margin='0,6,3,6' HorizontalAlignment='Right' Background='#38FFFFFF' />
+                    <Border x:Name='T' Width='4' CornerRadius='2' Margin='0,6,3,6' HorizontalAlignment='Right' Background='{rest}' />
                     <ControlTemplate.Triggers>
                       <Trigger Property='IsMouseOver' Value='True'>
                         <Setter TargetName='T' Property='Width' Value='7' />
                         <Setter TargetName='T' Property='CornerRadius' Value='3.5' />
-                        <Setter TargetName='T' Property='Background' Value='#80FFFFFF' />
+                        <Setter TargetName='T' Property='Background' Value='{lit}' />
                       </Trigger>
                       <Trigger Property='IsDragging' Value='True'>
                         <Setter TargetName='T' Property='Width' Value='7' />
@@ -1921,7 +2003,7 @@ public sealed partial class PreferencesWindow : Window
         icon.SetValue(FlowDirectionProperty, FlowDirection.LeftToRight);
         grid.AppendChild(icon);
         var hint = new FrameworkElementFactory(typeof(TextBlock), "Hint");
-        hint.SetValue(TextBlock.TextProperty, Loc.T("Search settings"));
+        hint.SetValue(TextBlock.TextProperty, Loc.T("Search"));
         hint.SetValue(TextBlock.ForegroundProperty, Muted);
         hint.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         hint.SetValue(MarginProperty, new Thickness(32, 0, 0, 0));
@@ -1955,7 +2037,7 @@ public sealed partial class PreferencesWindow : Window
         hover.Setters.Add(new Setter(Border.BorderBrushProperty, EdgeHover, "Bd"));
         t.Triggers.Add(hover);
         var focused = new Trigger { Property = TextBox.IsKeyboardFocusedProperty, Value = true };
-        focused.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "Bd"));
+        focused.Setters.Add(new Setter(Border.BorderBrushProperty, Frozen(Mix(P.Line, P.Ink, 0.35)), "Bd"));
         focused.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed, "Key"));
         t.Triggers.Add(focused);
         return t;

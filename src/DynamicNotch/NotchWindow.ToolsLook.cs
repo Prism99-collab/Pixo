@@ -42,7 +42,7 @@ public partial class NotchWindow
         // focus or break
         // the highlight is a quiet step (the timer's colour lives on the ring alone; Neon keeps its colours), the picked word in full ink
         bool onFocus = !_stopwatch && !_timerBreak, onBreak = !_stopwatch && _timerBreak;
-        if (!_cyber) accent = Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF);
+        if (!_cyber) accent = Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF);
         var picked0 = _cyber ? Brushes.Black : Brushes.White;
         FocusTab.FontWeight = onFocus ? FontWeights.SemiBold : FontWeights.Normal;
         BreakTab.FontWeight = onBreak ? FontWeights.SemiBold : FontWeights.Normal;
@@ -106,7 +106,7 @@ public partial class NotchWindow
             fill.Freeze();
             TimerGlow.Fill = fill;
         }
-        double glow = _timerRunning ? 0.8 : 0.3;
+        double glow = !_cyber ? 0 : _timerRunning ? 0.8 : 0.3; // (the quiet themes: no glow at all)
         if (glow != _glowTo)
         {
             _glowTo = glow;

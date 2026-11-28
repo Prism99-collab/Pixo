@@ -429,6 +429,12 @@ public partial class NotchWindow
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
             if (a.Path != null && _hwIcons.TryGetValue(a.Path, out var icon) && icon != null) g.Children.Add(new Image { Source = icon, Width = 13, Height = 13, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+            else g.Children.Add(new Border
+            {
+                Width = 13, Height = 13, CornerRadius = new CornerRadius(6.5), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                Background = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
+                Child = new TextBlock { Text = a.Display.Length > 0 ? a.Display[..1].ToUpperInvariant() : "·", FontSize = 8, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText },
+            });
             bool armed = _hwArmed == a.Name;
             var name = HwText(armed ? string.Format(Loc.T("End {0}?"), a.Display) : a.Display, 11, armed ? HwHot : HwInk);
             Grid.SetColumn(name, 1);

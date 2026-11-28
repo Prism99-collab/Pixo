@@ -23,6 +23,12 @@ public sealed class RingGauge : FrameworkElement
         nameof(Soft), typeof(bool), typeof(RingGauge), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
     public bool Soft { get => (bool)GetValue(SoftProperty); set => SetValue(SoftProperty, value); }
 
+    /// <summary>With Soft: a hairline (2 px) on a barely-there track, no halo, a small bead (the timer's quiet look).</summary>
+    public static readonly DependencyProperty FineProperty = DependencyProperty.Register(
+        nameof(Fine), typeof(bool), typeof(RingGauge), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+    public bool Fine { get => (bool)GetValue(FineProperty); set => SetValue(FineProperty, value); }
+    static readonly Pen FineTrack = MakePen(new SolidColorBrush(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)), 2);
+
     static readonly Pen SoftTrack = MakePen(new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF)), 4);
     static readonly Brush Bead = MakeBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
     static Brush MakeBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
@@ -96,12 +102,13 @@ public sealed class RingGauge : FrameworkElement
     /// <summary>The refined ring: faint track, halo, slim arc, bead at its end.</summary>
     void RenderSoft(DrawingContext dc)
     {
-        const double w = 4, halo = 9;
+        bool fine = Fine;
+        double w = fine ? 2 : 4, halo = fine ? 4 : 9;
         double size = Math.Min(ActualWidth, ActualHeight);
         if (size <= halo) return;
         double r = (size - halo) / 2;
         var c = new Point(ActualWidth / 2, ActualHeight / 2);
-        dc.DrawEllipse(null, SoftTrack, c, r, r);
+        dc.DrawEllipse(null, fine ? FineTrack : SoftTrack, c, r, r);
         double v = Math.Clamp(Value, 0, 1);
         if (v <= 0.002) return;
         var color = RingBrush is SolidColorBrush sb ? sb.Color : Colors.White;
@@ -119,8 +126,8 @@ public sealed class RingGauge : FrameworkElement
             ctx.ArcTo(end, new Size(r, r), 0, v > 0.5, SweepDirection.Clockwise, true, false);
         }
         g.Freeze();
-        dc.DrawGeometry(null, haloPen, g);
+        if (!fine) dc.DrawGeometry(null, haloPen, g);
         dc.DrawGeometry(null, pen, g);
-        dc.DrawEllipse(Bead, null, end, w * 0.34, w * 0.34); // the bead of light where the time has got to
+        dc.DrawEllipse(Bead, null, end, fine ? 2.2 : w * 0.34, fine ? 2.2 : w * 0.34); // the bead of light where the time has got to
     }
 }

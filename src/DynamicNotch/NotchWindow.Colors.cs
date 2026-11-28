@@ -102,6 +102,10 @@ public partial class NotchWindow
         double lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255;
         // a very light colour is deepened so white words stay readable on it
         var deep = lum > 0.62 ? Color.FromRgb((byte)(c.R * .62), (byte)(c.G * .62), (byte)(c.B * .62)) : c;
+        // the picked tab of every tab group: a quiet step of white (an accent gradient there outshone the page); Neon: its colour
+        var tabs = Application.Current.Resources;
+        if (_cyber) { if (tabs.Contains("AccentFill")) tabs["TabThumb"] = tabs["AccentFill"]; }
+        else if (tabs["TabThumb"] is not SolidColorBrush { Color.A: 0x2E }) tabs["TabThumb"] = TabThumbQuiet;
         // the same colour as last time: nothing to swap (each swap makes WPF look through every page for who uses it)
         if (_buttonsFor == c) return;
         _buttonsFor = c;
@@ -112,7 +116,10 @@ public partial class NotchWindow
         res["AccentRim"] = rim;
         res["AccentGlow"] = glow;
         res["AccentFill"] = fill;
+        if (_cyber) res["TabThumb"] = fill;
     }
+
+    static readonly Brush TabThumbQuiet = Frozen(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF));
 
     Color? _buttonsFor; // the colour the shared button brushes wear now
 

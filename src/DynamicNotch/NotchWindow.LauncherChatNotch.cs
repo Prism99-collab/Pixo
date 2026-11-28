@@ -67,7 +67,7 @@ public partial class NotchWindow
 
         if (Want("call"))
         {
-            sb.AppendLine("CALLS (newest first; recorded when they last 10 s or more" + (_settings.CallHistory ? "" : "; call history is OFF in Preferences") + "):");
+            sb.AppendLine("CALLS (newest first; recorded when they last 10 s or more" + (_settings.CallHistory ? "" : "; call history is OFF in Settings") + "):");
             if (_call is { } now) sb.AppendLine($"- NOW: on a call in {now.Name}{(_callWith != null ? " with " + _callWith : "")}, for {Long((int)(DateTime.UtcNow - now.Started).TotalSeconds)}");
             var calls = _history.Where(c => (Match(c.Name) || Match(c.With)) && OnDay(c.Start.ToLocalTime())).Take(all ? 5 : 30).ToList();
             if (calls.Count == 0 && filter.Length > 0 && _history.Count > 0)

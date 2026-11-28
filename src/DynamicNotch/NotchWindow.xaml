@@ -288,8 +288,18 @@
                             </StackPanel>
                         </Grid>
 
-                        <Grid x:Name="Pager" Grid.Row="1" ClipToBounds="True" Background="Transparent">
-                            <Canvas>
+                        <!-- the pages reach 8 px up under the status line and fade in there, so nothing ends on a hard edge
+                             (the Home disc's ring and glow, a cover background); the strip itself still starts at the line -->
+                        <Grid x:Name="Pager" Grid.Row="1" ClipToBounds="True" Background="Transparent" Margin="0,-8,0,0">
+                            <Grid.OpacityMask>
+                                <LinearGradientBrush MappingMode="Absolute" StartPoint="0,0" EndPoint="0,12">
+                                    <GradientStop Color="#00000000" Offset="0" />
+                                    <GradientStop Color="#40000000" Offset="0.35" />
+                                    <GradientStop Color="#C0000000" Offset="0.7" />
+                                    <GradientStop Color="#FF000000" Offset="1" />
+                                </LinearGradientBrush>
+                            </Grid.OpacityMask>
+                            <Canvas Margin="0,8,0,0">
                                 <StackPanel x:Name="PagesStrip" Orientation="Horizontal">
                                     <StackPanel.RenderTransform>
                                         <TranslateTransform x:Name="PagesShift" />
@@ -546,14 +556,7 @@
                                                  the top, and the timer's colour glowing softly behind the ring (brighter while it runs). -->
                                             <Border x:Name="TimerCard" CornerRadius="20" Background="#EB17171B" BorderBrush="#1CFFFFFF" BorderThickness="1" Margin="0,2,0,6">
                                                 <Grid>
-                                                    <Border CornerRadius="19" IsHitTestVisible="False">
-                                                        <Border.Background>
-                                                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                                <GradientStop Color="#12FFFFFF" Offset="0" />
-                                                                <GradientStop Color="#00FFFFFF" Offset="0.42" />
-                                                            </LinearGradientBrush>
-                                                        </Border.Background>
-                                                    </Border>
+                                                    <Border CornerRadius="19" IsHitTestVisible="False" />
                                                     <Ellipse x:Name="TimerGlow" Width="150" Height="150" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,-8,0,0" Visibility="Collapsed"
                                                              IsHitTestVisible="False" Opacity="0.3">
                                                         <Ellipse.Fill>
@@ -573,7 +576,7 @@
                                                     <!-- focus, break or the stopwatch: one track, the highlight slides to the one that's on -->
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                         <Grid Height="24">
-                                                            <Border CornerRadius="12" Background="#12FFFFFF" BorderBrush="#10FFFFFF" BorderThickness="1" />
+                                                            <Border CornerRadius="12" Background="#0AFFFFFF" />
                                                             <Border x:Name="ModeThumb" CornerRadius="10" Margin="2" Width="44" HorizontalAlignment="Left" Background="#FF9F0A">
                                                                 <Border.RenderTransform>
                                                                     <TranslateTransform x:Name="ModeThumbShift" />
@@ -594,9 +597,9 @@
                                                           ToolTip="Click to start or pause · Scroll to set the minutes (the timer)">
                                                         <!-- a watch's bezel round it: the time still ahead lit in the timer's colour (the stopwatch: its seconds going round) -->
                                                         <c:TickBezel x:Name="TimerBezel" />
-                                                        <c:RingGauge x:Name="TimerRing" RingBrush="#FF9F0A" Soft="True" Margin="7" />
+                                                        <c:RingGauge x:Name="TimerRing" RingBrush="#E6FFFFFF" Soft="True" Fine="True" Margin="4" />
                                                         <StackPanel VerticalAlignment="Center">
-                                                            <TextBlock x:Name="TimerText" Text="25:00" FontSize="26" FontWeight="Light" HorizontalAlignment="Center"
+                                                            <TextBlock x:Name="TimerText" Text="25:00" FontSize="27" FontWeight="Light" HorizontalAlignment="Center"
                                                                        FontFamily="Segoe UI Variable Display, Segoe UI" Typography.NumeralAlignment="Tabular" />
                                                             <TextBlock x:Name="TimerHint" Text="Focus" FontSize="10" Foreground="{StaticResource Dim}" HorizontalAlignment="Center" Margin="0,-2,0,0" />
                                                             <!-- completed focus rounds (4 make a set), under the time: the tabs need the row -->
@@ -607,7 +610,7 @@
 
                                                     <!-- the minutes: one track, the highlight slides to the length picked (and fades while it runs) -->
                                                     <Grid Grid.Row="2" Height="24" Margin="0,0,0,8">
-                                                        <Border CornerRadius="12" Background="#10FFFFFF" BorderBrush="#0EFFFFFF" BorderThickness="1" />
+                                                        <Border CornerRadius="12" Background="#0AFFFFFF" />
                                                         <Border x:Name="ChipThumb" CornerRadius="10" Margin="2" HorizontalAlignment="Left" Background="#FF9F0A" Opacity="0">
                                                             <Border.RenderTransform>
                                                                 <TranslateTransform x:Name="ChipThumbShift" />
@@ -627,7 +630,7 @@
                                                             <ColumnDefinition Width="6" />
                                                             <ColumnDefinition Width="30" />
                                                         </Grid.ColumnDefinitions>
-                                                        <Button x:Name="TimerStart" Style="{StaticResource Capsule}" Background="#FF9F0A" Foreground="Black" Height="30" FontWeight="SemiBold">
+                                                        <Button x:Name="TimerStart" Style="{StaticResource Capsule}" Background="#1FFFFFFF" Foreground="White" Height="30" FontWeight="Medium">
                                                             <StackPanel Orientation="Horizontal">
                                                                 <TextBlock x:Name="TimerStartGlyph" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" />
                                                                 <TextBlock x:Name="TimerStartText" Text="Start" VerticalAlignment="Center" />

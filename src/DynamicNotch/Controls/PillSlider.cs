@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -47,6 +47,8 @@ public sealed class PillSlider : Grid
     public bool IsDragging { get; private set; }
 
     /// <summary>Raised continuously while the user drags.</summary>
+    /// <summary>The bar under the fill (white and faint unless a window of another colour asks for its own).</summary>
+    public Brush TrackBrush { get => _track.Background; set => _track.Background = value; }
     public event Action<double>? ValueChanged;
     /// <summary>Raised when the user releases (or scrolls).</summary>
     public event Action<double>? ValueCommitted;

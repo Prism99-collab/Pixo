@@ -288,7 +288,7 @@ public partial class NotchWindow
             if (model == null) { Heard("", "no model can hear speech right now"); return; }
             var (text, error) = await OpenRouter.Transcribe(key, model, wav, CancellationToken.None);
             if (error != null && error.Contains("credits", StringComparison.OrdinalIgnoreCase))
-                error = OpenRouter.IsGemini ? error : "OpenRouter needs at least $0.50 of credit to hear audio. Switch voice to Windows or Gemini in Preferences → AI chat.";
+                error = OpenRouter.IsGemini ? error : "OpenRouter needs at least $0.50 of credit to hear audio. Switch voice to Windows or Gemini in Settings → AI chat.";
             Heard(text, error);
         }
         finally { _transcribing = false; PaintMic(); }

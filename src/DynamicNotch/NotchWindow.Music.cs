@@ -120,9 +120,22 @@ public partial class NotchWindow
         _muArtKey = "\0"; // (so the first sync draws the cover, or its music note when nothing plays)
 
         // the cover as the page's background (an option): the art, a few pixels wide, stretched soft, darkened
-        _muBgImg = new Image { Stretch = Stretch.UniformToFill, Opacity = 0.5 };
-        RenderOptions.SetBitmapScalingMode(_muBgImg, BitmapScalingMode.Linear);
-        _muBg = new Grid { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        _muBgImg = new Image { Stretch = Stretch.UniformToFill, Opacity = Math.Clamp(_settings.MusicBgClear, 10, 100) / 100.0 };
+        RenderOptions.SetBitmapScalingMode(_muBgImg, BitmapScalingMode.HighQuality);
+        _muBg = new Grid
+        {
+            IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+            OpacityMask = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0), EndPoint = new Point(0, 1),
+                // (eased, not straight: a straight ramp leaves a faint line where it starts, under the status line)
+                GradientStops =
+                {
+                    new GradientStop(Colors.Transparent, 0), new GradientStop(Color.FromArgb(0x14, 0, 0, 0), 0.08), new GradientStop(Color.FromArgb(0x50, 0, 0, 0), 0.17),
+                    new GradientStop(Color.FromArgb(0xB0, 0, 0, 0), 0.27), new GradientStop(Colors.Black, 0.36), new GradientStop(Colors.Black, 0.78), new GradientStop(Colors.Transparent, 1),
+                },
+            },
+        };
         _muBg.Children.Add(_muBgImg);
         _muBg.Children.Add(new Border { Background = new LinearGradientBrush(Color.FromArgb(0x70, 0, 0, 0), Color.FromArgb(0xD8, 0, 0, 0), 90) });
         page.Children.Add(_muBg);
@@ -178,7 +191,7 @@ public partial class NotchWindow
         _muLyricsHost.OpacityMask = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0), EndPoint = new Point(0, 1),
-            GradientStops = { new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, 0.16), new GradientStop(Colors.Black, 0.8), new GradientStop(Colors.Transparent, 1) },
+            GradientStops = { new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, 0.26), new GradientStop(Colors.Black, 0.78), new GradientStop(Colors.Transparent, 1) },
         };
         // (on a canvas: in a plain grid the column was laid out only as tall as the view, and clipped there, so lines past
         // the first screenful were cut away when it glided up)
@@ -298,7 +311,7 @@ public partial class NotchWindow
         _muVol = new PillSlider { Width = 74, Height = 18, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, FillBrush = Frozen(MuInk), Margin = new Thickness(2, 0, 0, 0) };
         _muVol.ValueChanged += v => MuSetVolume(v, commit: false);
         _muVol.ToolTip = Loc.T("The volume of the app that's playing");
-        _muVolRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Children = { volBtn, _muVol } };
+        _muVolRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Children = { volBtn, _muVol }, Margin = new Thickness(-7, 0, 0, 0) }; // (the speaker lines up with the time above it)
         controls.Children.Add(_muVolRow);
 
         var mid = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -314,17 +327,22 @@ public partial class NotchWindow
         _muRepeatG = Glyph("", 13, Frozen(MuSoft));
         _muRepeatOne = new TextBlock { Text = "1", FontSize = 7.5, FontWeight = FontWeights.Bold, Foreground = Frozen(MuAccent), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 5, 0), Visibility = Visibility.Collapsed };
         _muRepeat = MuButton(new Grid { Children = { _muRepeatG.Also(g => g.HorizontalAlignment = HorizontalAlignment.Center), _muRepeatOne } }, 30, Loc.T("Repeat"), () => _ = _media.CycleRepeatAsync());
+        // a little air between the circles, so one's hover never touches the next
+        _muShuffle.Margin = new Thickness(0, 0, 6, 0);
+        _muRepeat.Margin = new Thickness(6, 0, 0, 0);
+        _muPlay.Margin = new Thickness(8, 0, 8, 0);
         foreach (var b in new[] { _muShuffle, _muPrev, _muPlay, _muNext, _muRepeat }) mid.Children.Add(b);
         Grid.SetColumn(mid, 1);
         controls.Children.Add(mid);
 
-        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -8, 0) }; // (⋯ ends where the time above ends)
         _muViewG = Glyph(MuViewGlyph(MuView), 13, Frozen(MuSoft));
         _muMicG = Glyph(_settings.LyricsOnline ? "\uE720" : "\uEC54", 13, Frozen(_settings.LyricsOnline ? MuInk : MuSoft));
         _muMicG.HorizontalAlignment = HorizontalAlignment.Center;
         right.Children.Add(MuButton(_muMicG, 28, Loc.T("Lyrics on or off"), MuLyricsToggle));
         right.Children.Add(MuButton(_muViewG, 28, Loc.T("Lyrics, Stage or Cover"), () => MuSetView(MuView switch { "lyrics" => "stage", "stage" => "cover", _ => "lyrics" })));
         right.Children.Add(MuButton(Glyph("", 13, Frozen(MuSoft)), 28, Loc.T("More"), () => MuSheet(_muSheet.Visibility != Visibility.Visible)));
+        foreach (FrameworkElement b in right.Children) b.Margin = new Thickness(2, 0, 2, 0);
         Grid.SetColumn(right, 2);
         controls.Children.Add(right);
         Grid.SetRow(controls, 2);
@@ -369,6 +387,9 @@ public partial class NotchWindow
             ToolTip = tip, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = scale,
         };
         System.Windows.Automation.AutomationProperties.SetName(b, tip);
+        // the icon sits in the middle of its circle (a plain glyph would hug the left edge, and the hover circle looks off)
+        if (content is FrameworkElement fe) { fe.HorizontalAlignment = HorizontalAlignment.Center; fe.VerticalAlignment = VerticalAlignment.Center; }
+        if (content is TextBlock tb) tb.TextAlignment = TextAlignment.Center;
         Brush? rest = null;
         b.MouseEnter += (_, _) => { if (!b.IsEnabled) return; rest = b.Background; if (ReferenceEquals(b.Background, Brushes.Transparent)) b.Background = Frozen(Color.FromArgb(0x1A, MuInk.R, MuInk.G, MuInk.B)); else b.Opacity = 0.88; };
         b.MouseLeave += (_, _) => { if (rest != null) b.Background = rest; b.Opacity = b.IsEnabled ? 1 : 0.3; };
@@ -427,7 +448,7 @@ public partial class NotchWindow
             _muArtKey = artKey;
             _muCover.Source = _media.Art;
             _muCoverHost.Child = _media.Art != null ? _muCover : Glyph("", 26, Frozen(Color.FromArgb(0x66, MuInk.R, MuInk.G, MuInk.B))).Also(g => g.HorizontalAlignment = HorizontalAlignment.Center);
-            _muBgImg.Source = SoftArt(_media.Art);
+            _muBgImg.Source = SoftArt(_media.Art, _settings.MusicBgBlur);
             if (!Eco && _media.Art != null) _muCover.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(260)));
         }
         _muBg.Visibility = _settings.MusicCoverBg && _muBgImg.Source != null ? Visibility.Visible : Visibility.Collapsed;
@@ -493,16 +514,81 @@ public partial class NotchWindow
     }
 
     /// <summary>The cover a few pixels wide: stretched over the page it's a soft, blurred light that costs nothing to draw.</summary>
-    static ImageSource? SoftArt(ImageSource? art)
+    /// <summary>Settings changed the cover background (on or off, its blur, how clearly it shows): drawn again now.</summary>
+    internal void PrefMusicBgChanged()
     {
-        if (art is not BitmapSource b || b.PixelWidth < 4) return null;
+        if (_muBgImg == null || _muBg == null) return;
+        _muBgImg.Source = SoftArt(_media.Art, _settings.MusicBgBlur);
+        _muBgImg.Opacity = Math.Clamp(_settings.MusicBgClear, 10, 100) / 100.0;
+        _muBg.BeginAnimation(OpacityProperty, null);
+        _muBg.Opacity = 1;
+        _muBg.Visibility = _settings.MusicCoverBg && _muBgImg.Source != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// The cover as a soft background: brought down to 96 px across (smoothly, from twice that), then blurred like a
+    /// lens out of focus (three box passes make a gaussian) as much as Settings asks (0 %: only softened by the
+    /// stretch; 100 %: a wash of its colours), so over the page it's smooth, with no blocks or bands. Made once per
+    /// song (or per change in Settings), in about a millisecond.
+    /// </summary>
+    static ImageSource? SoftArt(ImageSource? art, int blurPercent)
+    {
+        if (art is not BitmapSource b || b.PixelWidth < 4 || b.PixelHeight < 4) return null;
         try
         {
-            var small = new TransformedBitmap(b, new ScaleTransform(18.0 / b.PixelWidth, 18.0 / b.PixelWidth));
-            small.Freeze();
-            return small;
+            const int W = 96;
+            int R = (int)Math.Round(Math.Clamp(blurPercent, 0, 100) / 100.0 * 7); // (each pass's reach, in pixels of the small picture)
+            int h = Math.Max(4, (int)Math.Round(W * (double)b.PixelHeight / b.PixelWidth));
+            // twice the size first, then each 2×2 averaged: a clean shrink however big the cover is
+            var twice = new TransformedBitmap(b, new ScaleTransform(2.0 * W / b.PixelWidth, 2.0 * h / b.PixelHeight));
+            var bgra = new FormatConvertedBitmap(twice, PixelFormats.Bgra32, null, 0);
+            int tw = bgra.PixelWidth, th = bgra.PixelHeight;
+            var big = new byte[tw * th * 4];
+            bgra.CopyPixels(big, tw * 4, 0);
+            int w = Math.Min(W, tw / 2); h = Math.Min(h, th / 2);
+            if (w < 2 || h < 2) return null;
+            var px = new float[w * h * 3];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    for (int c = 0; c < 3; c++)
+                    {
+                        int a = ((2 * y) * tw + 2 * x) * 4 + c, d = ((2 * y + 1) * tw + 2 * x) * 4 + c;
+                        px[(y * w + x) * 3 + c] = (big[a] + big[a + 4] + big[d] + big[d + 4]) / 4f;
+                    }
+            var tmp = new float[px.Length];
+            if (R > 0) for (int pass = 0; pass < 3; pass++) { BoxBlur(px, tmp, w, h, R, horizontal: true); BoxBlur(tmp, px, w, h, R, horizontal: false); }
+            var outPx = new byte[w * h * 4];
+            for (int i = 0; i < w * h; i++)
+            {
+                outPx[i * 4] = (byte)Math.Clamp(px[i * 3] + 0.5f, 0, 255);
+                outPx[i * 4 + 1] = (byte)Math.Clamp(px[i * 3 + 1] + 0.5f, 0, 255);
+                outPx[i * 4 + 2] = (byte)Math.Clamp(px[i * 3 + 2] + 0.5f, 0, 255);
+                outPx[i * 4 + 3] = 255;
+            }
+            var soft = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, outPx, w * 4);
+            soft.Freeze();
+            return soft;
         }
         catch { return null; }
+    }
+
+    /// <summary>One pass of a box blur along rows or columns (the edges repeat their last pixel).</summary>
+    static void BoxBlur(float[] src, float[] dst, int w, int h, int r, bool horizontal)
+    {
+        int n = horizontal ? w : h, lines = horizontal ? h : w;
+        float k = 1f / (2 * r + 1);
+        for (int l = 0; l < lines; l++)
+            for (int c = 0; c < 3; c++)
+            {
+                int At(int i) => (horizontal ? l * w + Math.Clamp(i, 0, n - 1) : Math.Clamp(i, 0, n - 1) * w + l) * 3 + c;
+                float sum = 0;
+                for (int i = -r; i <= r; i++) sum += src[At(i)];
+                for (int i = 0; i < n; i++)
+                {
+                    dst[At(i)] = sum * k;
+                    sum += src[At(i + r + 1)] - src[At(i - r)];
+                }
+            }
     }
 
     void MuSeek(TimeSpan to)

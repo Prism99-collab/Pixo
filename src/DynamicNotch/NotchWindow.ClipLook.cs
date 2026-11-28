@@ -54,21 +54,7 @@ public partial class NotchWindow
         return line;
     }
 
-    static Color TagColor(string tag) => tag switch
-    {
-        "PDF" => Color.FromRgb(0xFF, 0x5A, 0x4F),
-        "PNG" or "JPG" or "JPEG" or "GIF" or "WEBP" or "HEIC" or "BMP" => Color.FromRgb(0x30, 0xD1, 0x58),
-        "MP4" or "MOV" or "MKV" or "AVI" or "WEBM" => Color.FromRgb(0xBF, 0x5A, 0xF2),
-        "MP3" or "WAV" or "FLAC" or "M4A" or "OGG" => Color.FromRgb(0xFF, 0x37, 0x5F),
-        "ZIP" or "RAR" or "7Z" or "TAR" or "GZ" => Color.FromRgb(0xFF, 0x9F, 0x0A),
-        "DOC" or "DOCX" or "TXT" or "RTF" or "MD" => Color.FromRgb(0x0A, 0x84, 0xFF),
-        "XLS" or "XLSX" or "CSV" => Color.FromRgb(0x32, 0xD7, 0x4B),
-        "PPT" or "PPTX" => Color.FromRgb(0xFF, 0x6B, 0x2C),
-        "EXE" or "MSI" => Color.FromRgb(0x8E, 0x8E, 0x93),
-        "LINK" => Color.FromRgb(0x64, 0xD2, 0xFF),
-        _ => Color.FromRgb(0x8E, 0x8E, 0x93),
-    };
-
+    static Color TagColor(string tag) => Color.FromRgb(0xA0, 0xA0, 0xA6); // (one quiet grey: the letters say the type)
     /// <summary>One line: lead (picture or icon), the name, a type tag, and on the right the time (or the actions under the pointer).</summary>
     Grid ClipLine(FrameworkElement lead, string title, string? tag, string right, params FrameworkElement[] actions)
     {

@@ -618,7 +618,7 @@ public partial class NotchWindow
             Content = new TextBlock { Text = "\uE713", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11 } };
         more.Style = (Style)FindResource("Capsule");
         more.Click += (_, _) => { Collapse(); PreferencesWindow.ShowFor(this); };
-        more.MouseEnter += (_, _) => ShowTip(more, Loc.T("Preferences…"));
+        more.MouseEnter += (_, _) => ShowTip(more, Loc.T("Settings…"));
         SettingsTabs.Children.Add(more);
         SelectSettingsTab(0, animate: false);
     }

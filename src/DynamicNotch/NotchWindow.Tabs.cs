@@ -51,7 +51,7 @@ public partial class NotchWindow
             return;
         }
         // not on screen yet: the old look for now, and the track as soon as the row shows
-        if (on) tab.SetResourceReference(BackgroundProperty, "AccentFill"); // Pixo's colour, and it follows it
+        if (on) tab.SetResourceReference(BackgroundProperty, "TabThumb"); // (the picked tab's quiet step; Neon's colour)
         else tab.Background = (Brush)FindResource("Tile");
         tab.Foreground = Brushes.White;
         tab.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
@@ -93,7 +93,7 @@ public partial class NotchWindow
         var layer = new Canvas { IsHitTestVisible = false };
         var track = new Border { BorderThickness = new Thickness(1), Background = Frozen(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)), BorderBrush = Frozen(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF)), Opacity = 0 };
         var thumb = new Border { Opacity = 0 };
-        thumb.SetResourceReference(Border.BackgroundProperty, "AccentFill");
+        thumb.SetResourceReference(Border.BackgroundProperty, "TabThumb");
         layer.Children.Add(track);
         layer.Children.Add(thumb);
         host.Children.Add(layer);

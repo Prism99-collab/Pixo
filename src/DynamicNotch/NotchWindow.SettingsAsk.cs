@@ -282,7 +282,7 @@ public partial class NotchWindow
         var sb = new StringBuilder();
         sb.AppendLine("You are Pixo's help, inside its Settings page. Pixo is a notch app at the top of the Windows screen. Answer how to do what the user asks, in the user's language.");
         sb.AppendLine("The user is ON the Settings page already: never tell them to open Settings. When a setting does it, its switch is shown right under your answer, so just say what it does and that they can flip it below (e.g. \"Turn on Companion below: a little character drops by on a swing.\").");
-        sb.AppendLine("Rules: one or two short sentences, 30 words at most, plain words, no lists, no markdown, no greeting. Use ONLY the facts below. If a setting below does it, name it exactly and end with [[setting:<its exact name>]]. If it isn't in the facts, say it's not something Pixo has, or point to Preferences (the gear on this page) if it may be there. Never invent buttons, keys or settings.");
+        sb.AppendLine("Rules: one or two short sentences, 30 words at most, plain words, no lists, no markdown, no greeting. Use ONLY the facts below. If a setting below does it, name it exactly and end with [[setting:<its exact name>]]. If it isn't in the facts, say it's not something Pixo has, or point to Settings (the gear on this page) if it may be there. Never invent buttons, keys or preferences.");
         sb.AppendLine();
         sb.AppendLine("SETTINGS (name: on/off · tab · what it does):");
         foreach (var e in _settingIndex)
@@ -293,11 +293,11 @@ public partial class NotchWindow
         sb.AppendLine("HOW PIXO WORKS:");
         sb.AppendLine("- Open the notch: move the mouse to the top edge over it (if Open at top edge is on), or press Win+Alt+N.");
         sb.AppendLine("- Pages (open notch): Home, Work, Calls, System, Tools, Clipboard & Files, Colors, Settings. Change page by dragging sideways, swiping the touchpad, or the dots at the bottom.");
-        sb.AppendLine("- Search: Alt+Space (the key can be changed in Preferences). In the search, Tab opens the AI chat; Ctrl+N starts a new chat.");
+        sb.AppendLine("- Search: Alt+Space (the key can be changed in Settings). In the search, Tab opens the AI chat; Ctrl+N starts a new chat.");
         sb.AppendLine("- Files: drop a file on the notch to keep it on the shelf (Clipboard & Files page); drag it out to use it.");
-        sb.AppendLine("- The face in the notch: click it to poke it, right-click it for another hat. Its hat can also be chosen in Preferences.");
+        sb.AppendLine("- The face in the notch: click it to poke it, right-click it for another hat. Its hat can also be chosen in Settings.");
         sb.AppendLine("- The buttons at the top right of the open notch: desktop icons on/off, the theme, and the lock (a locked notch ignores the mouse).");
-        sb.AppendLine("- Preferences (the gear on this page, or the tray icon's menu): language, colours, which pages show, shortcuts, the face's hat, the companion's size, the AI's key and provider.");
+        sb.AppendLine("- Settings (the gear on this page, or the tray icon's menu): language, colours, which pages show, shortcuts, the face's hat, the companion's size, the AI's key and provider.");
         sb.AppendLine("- Quit Pixo: the tray icon's menu, Exit.");
         return sb.ToString();
     }

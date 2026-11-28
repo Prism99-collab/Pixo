@@ -207,6 +207,7 @@
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource LookKnobOn}" />
                             <Trigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>

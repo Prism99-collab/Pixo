@@ -574,7 +574,7 @@ public partial class NotchWindow
         {
             _chatHistList.Children.Add(new TextBlock
             {
-                Text = !_settings.AiHistory ? "Keeping chats is off (Preferences → AI chat)." : _launchBox?.Text.Length > 0 ? "No chat mentions that." : "No chats yet. They're kept here as you go.",
+                Text = !_settings.AiHistory ? "Keeping chats is off (Settings → AI chat)." : _launchBox?.Text.Length > 0 ? "No chat mentions that." : "No chats yet. They're kept here as you go.",
                 FontSize = 11.5, Foreground = DimBrush, Margin = new Thickness(4, 10, 0, 0), TextWrapping = TextWrapping.Wrap,
             });
             return;

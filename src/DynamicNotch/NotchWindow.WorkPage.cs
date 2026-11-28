@@ -121,7 +121,7 @@ public partial class NotchWindow
             int i = WorkOrder[pos];
             int idx = i;
             var glyph = new TextBlock { Text = tabs[i].Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
-            var label = new TextBlock { Text = Cap(tabs[i].Name), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 10, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) };
+            var label = new TextBlock { Text = Cap(tabs[i].Name), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 9.5, FontWeight = _cyber ? FontWeights.SemiBold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) }; // (9.5: "Projects" fits its tile)
             var line = new Border { Width = 0, Opacity = 0 }; // (the pill's bar shows the tab you're on now)
             var cell = new Grid();
             cell.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { glyph, label } });
@@ -384,7 +384,7 @@ public partial class NotchWindow
     /// <summary>A small badge for what something is (DOC, XLS, PDF, WEB, CODE).</summary>
     FrameworkElement KindBadge(string kind)
     {
-        (string text, Color color) = kind switch
+        var (text, color) = kind switch
         {
             "doc" => ("DOC", Color.FromRgb(0x5B, 0x9B, 0xFF)),
             "sheet" => ("XLS", Color.FromRgb(0x4C, 0xC3, 0x7A)),
@@ -395,11 +395,12 @@ public partial class NotchWindow
             _ => ("APP", Color.FromRgb(0xB0, 0xB0, 0xB8)),
         };
         if (_cyber) color = kind == "tab" ? CyCyan : kind == "pdf" ? CyRed : kind == "doc" ? CyYellow : color;
+        else { color = Color.FromRgb(0xA8, 0xA8, 0xAE); text = text == "WEB" ? "Web" : text == "APP" ? "App" : text == "CODE" ? "Code" : text; } // (a word, not a colour)
         return new Border
         {
             Child = new TextBlock { Text = text, FontSize = _cyber ? 7.5 : 10, FontWeight = _cyber ? FontWeights.Bold : FontWeights.SemiBold, Foreground = Frozen(color), FontFamily = ThemeText },
-            BorderBrush = Frozen(A(color, 0x90)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(_cyber ? 0 : 3), Padding = new Thickness(3, 0, 3, 0),
-            VerticalAlignment = VerticalAlignment.Center, Background = Frozen(A(color, 0x18)),
+            BorderBrush = Frozen(A(color, _cyber ? (byte)0x90 : (byte)0x40)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(_cyber ? 0 : 4), Padding = new Thickness(4, 0, 4, 1),
+            VerticalAlignment = VerticalAlignment.Center, Background = Frozen(A(color, _cyber ? (byte)0x18 : (byte)0x10)),
         };
     }
 

@@ -50,7 +50,7 @@ open the control center, then swipe between its pages:
 | Colors | The notch's colour studio |
 | Settings | Every option |
 
-Pick which pages show and in what order in **Preferences → Pages**.
+Pick which pages show and in what order in **Settings → Pages**.
 
 <table>
   <tr>
@@ -91,7 +91,7 @@ Each instruction shows what it will do, and nothing happens until you press Ente
 except web searches and what you ask the AI chat.
 
 If you keep your desktop icons hidden, the search shows your desktop instead, so nothing gets lost.
-You can change the shortcut and what the search looks through in **Preferences → Search**.
+You can change the shortcut and what the search looks through in **Settings → Search**.
 
 ### AI chat
 

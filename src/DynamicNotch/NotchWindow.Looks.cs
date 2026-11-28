@@ -36,6 +36,7 @@ public partial class NotchWindow
         public bool TintAlways;                  // false: the glow follows the app you're on, when it has colour
         public Color TileC, DimC;
         public Brush LookTile = null!, LookEdge = null!, LookSheen = null!, LookLabel = null!, LookSwitchOff = null!, LookSwitchOn = null!;
+        public Brush? LookKnobOn;                // the switch's knob when on (white, unless the "on" itself is light)
         public Func<Color, Color> Map = c => c;
         public bool Glint, Prism, Aurora, Particles, Jelly;
         public bool Geode;                       // Crystal: the geode's light from below (NotchWindow.Crystal)
@@ -210,6 +211,7 @@ public partial class NotchWindow
         Resources["LookLabel"] = look.LookLabel;
         Resources["LookSwitchOff"] = look.LookSwitchOff;
         Resources["LookSwitchOn"] = look.LookSwitchOn;
+        Resources["LookKnobOn"] = look.LookKnobOn ?? Brushes.White;
 
         // the shell: ears, the side pills' bodies and necks share the glass's top colour
         var top = F(look.Top);

@@ -165,8 +165,8 @@ public partial class NotchWindow
     {
         if (_spLit == null || _spBar == null) return;
         var acc = _cyber ? CyCyan : _accent == Colors.White ? Color.FromRgb(0x8E, 0x8C, 0xFF) : _accent;
-        _spLit.Background = Frozen(Color.FromArgb(_cyber ? (byte)0x30 : (byte)0x3A, acc.R, acc.G, acc.B));
-        _spLit.BorderBrush = Frozen(Color.FromArgb(0x70, acc.R, acc.G, acc.B));
+        _spLit.Background = _cyber ? Frozen(Color.FromArgb(0x30, acc.R, acc.G, acc.B)) : TabThumbQuiet;
+        _spLit.BorderBrush = _cyber ? Frozen(Color.FromArgb(0x70, acc.R, acc.G, acc.B)) : Frozen(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         _spLit.BorderThickness = new Thickness(1);
         _spLit.CornerRadius = new CornerRadius(_cyber ? 0 : 13);
         if (_spLit.Parent is Grid seg && seg.Children.OfType<Border>().FirstOrDefault(b => Equals(b.Tag, "track")) is { } track)
@@ -306,7 +306,7 @@ public partial class NotchWindow
             }
             else stack.Children.Add(Hint(Loc.T("Type to find apps, files, settings and answers from the web. The apps you open most will wait here.")));
         }
-        else if (!_settings.AiChat) stack.Children.Add(Hint(Loc.T("The AI chat is off: turn it on in Preferences → AI chat.")));
+        else if (!_settings.AiChat) stack.Children.Add(Hint(Loc.T("The AI chat is off: turn it on in Settings → AI chat.")));
         else
         {
             var chats = _settings.AiHistory ? ChatStore.Recent(2) : new();

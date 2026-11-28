@@ -183,7 +183,7 @@ public partial class NotchWindow
         // tools
         _timerTick.Tick += (_, _) => TimerTick();
         foreach (var chip in TimerChips.Children.OfType<Button>())
-            chip.Click += (_, _) => { FeelSound(Services.Sfx.Cue.Tap); SetTimer(TimeSpan.FromMinutes(int.Parse(chip.Tag.ToString()!))); };
+            chip.Click += (_, _) => { FeelSound(Services.Sfx.Cue.Tap); _ringLit = true; SetTimer(TimeSpan.FromMinutes(int.Parse(chip.Tag.ToString()!))); };
         TimerStart.Click += (_, _) => ToggleTimer();
         TimerReset.Click += (_, _) => ResetTimer();
         FocusTab.Click += (_, _) => SetTimerMode(breakTime: false);
@@ -192,7 +192,7 @@ public partial class NotchWindow
         TimerFace.MouseLeftButtonUp += (_, e) => { ToggleTimer(); e.Handled = true; };
         TimerFace.MouseWheel += (_, e) => { e.Handled = true; foreach (int step in _timerWheel.Notches(e.Delta)) NudgeTimer(step); }; // one minute per notch (a touchpad's many small turns add up)
         for (int i = 0; i < 4; i++)
-            RoundDots.Children.Add(new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(2, 0, 2, 0) }); // even both sides: the row is centred
+            RoundDots.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(2, 0, 2, 0) }); // even both sides: the row is centred
         foreach (var tile in ActionsGrid.Children.OfType<QuickToggle>())
         {
             tile.Click += (_, _) => RunAction((string)tile.Tag, tile);
@@ -225,6 +225,7 @@ public partial class NotchWindow
         BusyWith($"page {_page} to {page}: leaving");
         if (PageHidden(page)) page = PageHidden(_page) ? 0 : _page; // switched off in Preferences
         bool changed = page != _page;
+        int from = _page;
         int dir = PagePos(page) > PagePos(_page) ? 1 : -1;
         if (changed) HideTip();
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
@@ -244,22 +245,31 @@ public partial class NotchWindow
         // (waking it laid out and drew a whole page nobody saw, in the first frame of the move)
         bool fadeInPlace = !instant && changed && velocity == 0 && !_scrubbing && !_settings.PageSlide;
         if (fadeInPlace) PageAwake(page); else PageAwake(page, passing);
+        // fading in place, and stopping here (not passing through): the page is brought up to date first, out of view,
+        // and the crossfade starts once it's laid out; it arrives complete, nothing in it moves into place afterwards
+        // (the refresh used to wait until the motion had settled, then redrew the page in view)
+        bool readyFirst = fadeInPlace && !quick;
+        if (readyFirst)
+        {
+            _pageShowSoon.Stop();
+            _showAfterMove = -1;
+            bool again = _pagesShownOnce.Contains(page);
+            _lateShow = again; // (a page seen before doesn't play its own entrance again: it fades in whole)
+            try { OnPageShown(page); } finally { _lateShow = false; }
+        }
         if (!instant && changed) { if (fadeInPlace) PageCache(true, page); else PageCache(true, passing, page); }
         if (instant) { _pageX.Snap(-PagePos(page) * PageWidth); PagesShift.X = _pageX.Value; PagesSleep(); }
+        else if (fadeInPlace)
+        {
+            int token = ++_fadeToken;
+            if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) CrossFade(page, from, dir); });
+            else CrossFade(page, from, dir);
+        }
         else
         {
             _pageX.Value = PagesShift.X;
             _pageX.Velocity = Math.Clamp(velocity, -5000, 5000);
             _pageX.Target = -PagePos(page) * PageWidth;
-            if (velocity == 0 && !_scrubbing && !_settings.PageSlide && changed)
-            {
-                // a click on the bar, a key, the wheel: the new page appears where you look (a short fade and a nudge
-                // from its side), nothing slides across the panel; only a swipe still moves the strip
-                _pageX.Configure(0.22, 1.0);
-                _pageX.Value = PagesShift.X = _pageX.Target + dir * 14;
-                _pageX.Velocity = 0;
-                if (!Eco) PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0.15, 1, TimeSpan.FromMilliseconds(190)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-            }
             // a far page (a click three icons away): no long trip across every page between, the strip blinks to
             // half a page short of it and glides the rest, like turning straight to it
             double at = -PagesShift.X / PageWidth, to = PagePos(page);
@@ -275,7 +285,7 @@ public partial class NotchWindow
         BusyWith($"page {page}: the bar");
         UpdateDots(animate: true);
         double tDots = sw?.Elapsed.TotalMilliseconds ?? 0;
-        if (changed && quick) ShowPageSoon(); else if (changed) { _pageShowSoon.Stop(); ShowPageNowOrLanded(page); }
+        if (changed && quick) ShowPageSoon(); else if (changed && !readyFirst) { _pageShowSoon.Stop(); ShowPageNowOrLanded(page); }
         double tShown = sw?.Elapsed.TotalMilliseconds ?? 0;
         BusyWith($"page {page}: arriving");
         // (the rows trailing in one after another: only with the slide; with the fade the page arrives whole, and fading
@@ -322,6 +332,47 @@ public partial class NotchWindow
         _pageX.Snap(-PagePos(_page) * PageWidth);
         PagesShift.X = _pageX.Value;
         PlaceBarLit(animate: false);
+    }
+
+    int _fadeToken;
+    System.Windows.Shapes.Rectangle? _xfade;
+
+    /// <summary>
+    /// A page appears where you look: the page you leave fades out on top (drawn live from itself, nothing copied) while
+    /// the new one fades in under it with a small glide from its side. Only opacity and one transform move, so it keeps
+    /// the screen's pace on any graphics card.
+    /// </summary>
+    void CrossFade(int page, int from, int dir)
+    {
+        _pageX.Configure(0.24, 1.0);
+        _pageX.Target = -PagePos(page) * PageWidth;
+        _pageX.Value = PagesShift.X = _pageX.Target + dir * 10;
+        _pageX.Velocity = 0;
+        _pageX.Active = true;
+        if (!Eco)
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var leaving = from >= 0 && from < _pageEls.Length ? (UIElement?)_pageCells[from] ?? _pageEls[from] : null;
+            if (leaving is { IsVisible: true } && Pager.Parent is Grid host)
+            {
+                if (_xfade == null)
+                {
+                    _xfade = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                    Grid.SetRow(_xfade, Grid.GetRow(Pager));
+                    host.Children.Insert(host.Children.IndexOf(Pager) + 1, _xfade);
+                }
+                _xfade.Width = PageWidth;
+                _xfade.Height = Pager.ActualHeight + Pager.Margin.Top;
+                _xfade.Fill = new VisualBrush(leaving) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, PageWidth, _xfade.Height) };
+                _xfade.Visibility = Visibility.Visible;
+                var outFade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
+                var shown = _xfade;
+                outFade.Completed += (_, _) => { if (shown.Opacity < 0.01) { shown.Fill = null; shown.Visibility = Visibility.Collapsed; } };
+                _xfade.BeginAnimation(OpacityProperty, outFade);
+            }
+            PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+        }
+        StartAnimating();
     }
 
     /// <summary>Wakes pages about to be seen (their content laid out and drawn again).</summary>
@@ -520,7 +571,16 @@ public partial class NotchWindow
     System.Windows.Threading.DispatcherTimer MakePageShowSoon()
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(170) };
-        t.Tick += (_, _) => { t.Stop(); if (!_scrubbing) { ShowPageNowOrLanded(_page); PageArrive(_page, _lastPageDir); } else t.Start(); };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (_scrubbing) { t.Start(); return; }
+            if (_settings.PageSlide) { ShowPageNowOrLanded(_page); PageArrive(_page, _lastPageDir); return; }
+            // fading: the fade is over by now; the page is brought up to date in place, without an entrance
+            _showAfterMove = -1;
+            _lateShow = _pagesShownOnce.Contains(_page);
+            try { OnPageShown(_page); } finally { _lateShow = false; }
+        };
         return t;
     }
 
@@ -845,6 +905,29 @@ public partial class NotchWindow
 
     static readonly Brush Faint = Frozen(Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF));
     static readonly Brush StartInk = Frozen(Color.FromRgb(0xF2, 0xF2, 0xF2));
+    // the timer's quiet look: its ring at rest, paused and running, its Start pill, a round still to do
+    static readonly Color RingRest = Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF);
+    bool _ringLit;
+    SolidColorBrush? _ringInk;
+    Color? _ringInkTo;
+
+    /// <summary>
+    /// The ring: white and quiet until you touch the timer (a length, the wheel, Start); then it fades into its mode's
+    /// colour: Focus in your accent from the Colors page (orange if you haven't picked one), Break green, the stopwatch
+    /// blue; full while it runs, a little softer when paused. Reset, a new mode or the end bring the white back.
+    /// </summary>
+    void PaintTimerRing(bool lit)
+    {
+        Color Of(Brush b) => SkinBrush(b) is SolidColorBrush s ? s.Color : Colors.White;
+        var mode = _stopwatch ? Of(StopwatchBlue) : _timerBreak ? Of(Green) : CustomAccent ?? Of(Orange);
+        var to = lit ? Color.FromArgb(_timerRunning ? (byte)0xFF : (byte)0xD0, mode.R, mode.G, mode.B) : RingRest;
+        _ringInk ??= new SolidColorBrush(to);
+        if (!ReferenceEquals(TimerRing.RingBrush, _ringInk)) TimerRing.RingBrush = _ringInk;
+        if (_ringInkTo == to) return;
+        _ringInkTo = to;
+        _ringInk.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(to, TimeSpan.FromMilliseconds(Eco ? 1 : 420)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+    static readonly Brush StartGlass = Frozen(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)), DotTodo = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
 
     // ───────────────────────────── page 3 · tools ─────────────────────────────
 
@@ -862,6 +945,7 @@ public partial class NotchWindow
 
     void StartTimer()
     {
+        _ringLit = true;
         if (_stopwatch)
         {
             _swStart = DateTime.UtcNow - _swElapsed;
@@ -901,7 +985,7 @@ public partial class NotchWindow
         RefreshBase();
     }
 
-    void ResetTimer() { if (_stopwatch) { LapOrReset(); return; } FeelSound(Services.Sfx.Cue.Reset); SetTimer(_timerTotal); }
+    void ResetTimer() { if (_stopwatch) { LapOrReset(); return; } FeelSound(Services.Sfx.Cue.Reset); _ringLit = false; SetTimer(_timerTotal); }
 
     /// <summary>The stopwatch's second button: a lap while it runs, back to zero once it's paused.</summary>
     void LapOrReset()
@@ -916,6 +1000,7 @@ public partial class NotchWindow
         else
         {
             FeelSound(Services.Sfx.Cue.Reset);
+            _ringLit = false;
             _swElapsed = TimeSpan.Zero;
             _laps.Clear();
         }
@@ -928,6 +1013,7 @@ public partial class NotchWindow
     {
         if (_stopwatch) return;
         _stopwatch = true;
+        _ringLit = false;
         _timerRunning = false;
         _timerTick.Stop();
         _swElapsed = TimeSpan.Zero;
@@ -957,6 +1043,7 @@ public partial class NotchWindow
         if (!_stopwatch && breakTime == _timerBreak && !_timerRunning) return;
         _stopwatch = false;
         _timerBreak = breakTime;
+        _ringLit = false;
         var presets = breakTime ? BreakPresets : FocusPresets;
         int i = 0;
         foreach (var chip in TimerChips.Children.OfType<Button>())
@@ -971,6 +1058,7 @@ public partial class NotchWindow
     void NudgeTimer(int minutes)
     {
         if (_stopwatch) return; // (the stopwatch has no length to set)
+        _ringLit = true;
         var step = TimeSpan.FromMinutes(minutes);
         if (_timerRunning)
         {
@@ -996,6 +1084,7 @@ public partial class NotchWindow
             _timerRunning = false;
             _timerTick.Stop();
             _timerLeft = _timerTotal;
+            _ringLit = false; // (done: white again, ready for the next one)
             Services.Sfx.Play(Services.Sfx.Cue.Timer, always: true); // a bright bell run (it used to be Windows' own ding)
             if (!_timerBreak)
             {
@@ -1049,9 +1138,14 @@ public partial class NotchWindow
         var accent = TimerBrush;
         var el = SwElapsed;
         SetDigits(TimerText, FormatTimer(_stopwatch ? el : left));
-        TimerText.Foreground = _timerRunning ? accent : Brushes.White;
-        // the ring drains as time runs out (the stopwatch: a full ring once it's going; its seconds go round the bezel)
-        TimerRing.RingBrush = accent;
+        bool started0 = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
+        // calm: white ink only, brighter as it runs (the mode's name says focus or break); Neon keeps its colours
+        TimerText.Foreground = _cyber && _timerRunning ? accent : Brushes.White;
+        TimerRing.Fine = !_cyber;
+        TimerBezel.Visibility = _cyber ? Visibility.Visible : Visibility.Collapsed;
+        // the ring drains as time runs out (the stopwatch: a full ring once it's going)
+        if (_cyber) TimerRing.RingBrush = accent;
+        else PaintTimerRing(_ringLit || _timerRunning || started0);
         TimerRing.AnimateTo(_stopwatch ? (el > TimeSpan.Zero ? 1 : 0) : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds));
         bool started = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
         // the bezel: once started, the ticks still ahead in the timer's colour, the ones gone faint
@@ -1061,13 +1155,13 @@ public partial class NotchWindow
         TimerBezel.Left = _stopwatch ? el.TotalSeconds % 60 / 60 : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds);
         TimerStartText.Text = _timerRunning ? "Pause" : started ? "Resume" : "Start";
         TimerStartGlyph.Text = _timerRunning ? "" : "";
-        // Start: the card's one button, off-white with dark words (Neon: in its colour)
-        TimerStart.Background = _cyber ? accent : StartInk;
-        TimerStart.Foreground = Brushes.Black;
+        // Start: a soft glass pill with white words (Neon: in its colour)
+        TimerStart.Background = _cyber ? accent : StartGlass;
+        TimerStart.Foreground = _cyber ? Brushes.Black : Brushes.White;
         TimerHint.Text = _stopwatch ? (_timerRunning ? (_laps.Count > 0 ? $"Lap {_laps.Count + 1}" : "Stopwatch") : started ? "Paused" : "Stopwatch") : _timerRunning ? $"ends {DateTime.Now + left:t}" : started ? "Paused" : _timerBreak ? (_focusRounds >= 4 ? "Long break" : "Break") : "Focus";
 
         for (int i = 0; i < RoundDots.Children.Count; i++)
-            ((Border)RoundDots.Children[i]).Background = i < _focusRounds ? (_cyber ? SkinBrush(Orange) : StartInk) : Faint;
+            ((Border)RoundDots.Children[i]).Background = i < _focusRounds ? (_cyber ? SkinBrush(Orange) : StartInk) : DotTodo;
         RoundDots.Visibility = _stopwatch ? Visibility.Hidden : Visibility.Visible; // (focus rounds: not the stopwatch's)
         // the stopwatch's second button: a flag for a lap while it runs, reset once paused
         bool lap = _stopwatch && _timerRunning;

@@ -40,6 +40,10 @@ public sealed class Settings
     public string MusicView { get; set; } = "lyrics";
     public string MusicSize { get; set; } = "m";
     public bool MusicCoverBg { get; set; }
+    /// <summary>How blurred that cover is, 0-100 (%).</summary>
+    public int MusicBgBlur { get; set; } = 65;
+    /// <summary>How clearly it shows through, 10-100 (%).</summary>
+    public int MusicBgClear { get; set; } = 58;
     public bool LyricsOnline { get; set; } = true;
     public bool MusicRemaining { get; set; } = true;
     /// <summary>What the closed notch shows beside the face, in this order (clock, date, battery, weather, cpu, claude); and the order of all of them in Preferences.</summary>
@@ -99,6 +103,10 @@ public sealed class Settings
     public bool LegacyNeon { get => false; set { if (value) Neon = true; } }
     /// <summary>"original", "neon", "liquid", "crystal", "abyss", "g6" (Dusk), "coffee", "minimal" or "mono" (the default).</summary>
     public string Theme { get; set; } = "mono";
+    /// <summary>The Settings window's look: "notch" (its theme's colours), "system", "dark" or "light".</summary>
+    public string SettingsLook { get; set; } = "notch";
+    /// <summary>The little hints under a button when the pointer rests on it, in the open notch.</summary>
+    public bool HoverHints { get; set; } = true;
     /// <summary>Strain warnings ("Overload risk" in Neon) and what they watch.</summary>
     public bool StrainWarnings { get; set; } = true;
     public bool StrainCpu { get; set; } = true;
@@ -272,7 +280,7 @@ public sealed class Settings
     /// <summary>The language last heard (offline voice): the first words of the next recording are written in it at once.</summary>
     public string AiVoiceLastLang { get; set; } = "";
     /// <summary>The language you speak ("auto": Windows' speech language), e.g. "fr-FR".</summary>
-    public string AiVoiceLanguage { get; set; } = "en-US"; // English unless you pick another (Preferences → AI chat → Voice); "auto" detects it among yours
+    public string AiVoiceLanguage { get; set; } = "en-US"; // English unless you pick another (Settings → AI chat → Voice); "auto" detects it among yours
     /// <summary>(Once: "auto", the old default, became English: the language is picked in Preferences.)</summary>
     public bool AiVoiceLangMoved { get; set; }
     /// <summary>What you say is sent as soon as you stop talking.</summary>
