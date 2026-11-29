@@ -11,6 +11,14 @@ $ProgressPreference = "SilentlyContinue"
 $headers = @{ "User-Agent" = "Pixo-build" }
 if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
 
+# a "latest" build can be replaced while it's fetched (its checksum then changes): try again a little later
+function Retry([scriptblock]$what) {
+    for ($i = 1; ; $i++) {
+        try { & $what; return }
+        catch { if ($i -ge 3) { throw }; Write-Host "retrying ($i): $($_.Exception.Message)"; Start-Sleep -Seconds (20 * $i) }
+    }
+}
+
 function Get-Checked([string]$url, [string]$file, [string]$sumsUrl, [string]$name) {
     Invoke-WebRequest $url -OutFile $file -Headers $headers -UseBasicParsing
     $sums = [Text.Encoding]::UTF8.GetString((Invoke-WebRequest $sumsUrl -Headers $headers -UseBasicParsing).RawContentStream.ToArray())
@@ -28,14 +36,14 @@ try {
     $rel = Invoke-RestMethod "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" -Headers $headers
     $exe = if ($Rid -eq "win-arm64") { "yt-dlp_arm64.exe" } else { "yt-dlp.exe" }
     $base = "https://github.com/yt-dlp/yt-dlp/releases/download/$($rel.tag_name)"
-    Get-Checked "$base/$exe" (Join-Path $tmp "yt-dlp.exe") "$base/SHA2-256SUMS" $exe
+    Retry { Get-Checked "$base/$exe" (Join-Path $tmp "yt-dlp.exe") "$base/SHA2-256SUMS" $exe }
 
     # ffmpeg (the build yt-dlp's team makes for it; ffplay, a player, is left out)
     $arch = if ($Rid -eq "win-arm64") { "winarm64" } else { "win64" }
     $zipName = "ffmpeg-master-latest-$arch-gpl-shared.zip"
     $fbase = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest"
     $zip = Join-Path $tmp $zipName
-    Get-Checked "$fbase/$zipName" $zip "$fbase/checksums.sha256" $zipName
+    Retry { Get-Checked "$fbase/$zipName" $zip "$fbase/checksums.sha256" $zipName }
     Expand-Archive $zip -DestinationPath (Join-Path $tmp "ff") -Force
     $root = Get-ChildItem (Join-Path $tmp "ff") -Directory | Select-Object -First 1
 
@@ -45,8 +53,10 @@ try {
     $qa = $qrel.assets | Where-Object name -eq "qjs-windows-x86_64.exe" | Select-Object -First 1
     if (-not $qa -or -not $qa.digest) { throw "no QuickJS build with a digest" }
     $qfile = Join-Path $tmp "qjs.exe"
-    Invoke-WebRequest $qa.browser_download_url -OutFile $qfile -Headers $headers -UseBasicParsing
-    if ((Get-FileHash $qfile -Algorithm SHA256).Hash -ne $qa.digest.Replace("sha256:", "").ToUpperInvariant()) { throw "QuickJS doesn't match its digest" }
+    Retry {
+        Invoke-WebRequest $qa.browser_download_url -OutFile $qfile -Headers $headers -UseBasicParsing
+        if ((Get-FileHash $qfile -Algorithm SHA256).Hash -ne $qa.digest.Replace("sha256:", "").ToUpperInvariant()) { throw "QuickJS doesn't match its digest" }
+    }
 
     $stage = Join-Path $tmp "out"
     New-Item -ItemType Directory -Force (Join-Path $stage "ffmpeg") | Out-Null

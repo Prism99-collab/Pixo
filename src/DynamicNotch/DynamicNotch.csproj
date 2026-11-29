@@ -100,7 +100,7 @@
     <None Remove="Tools\fetch-download-tools.ps1" />
   </ItemGroup>
   <Target Name="FetchDownloadTools" BeforeTargets="AssignTargetPaths" Condition="!Exists('$(DlCache)\yt-dlp.exe') Or !Exists('$(DlCache)\qjs.exe') Or !Exists('$(DlCache)\ffmpeg\ffmpeg.exe')">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\Tools\fetch-download-tools.ps1&quot; -Rid $(DlRid) -Out &quot;$(DlCache)&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\Tools\fetch-download-tools.ps1&quot; -Rid $(DlRid) -Out &quot;$(DlCache)&quot;" StandardOutputImportance="high" StandardErrorImportance="high" />
   </Target>
   <Target Name="IncludeDownloadTools" BeforeTargets="AssignTargetPaths" DependsOnTargets="FetchDownloadTools">
     <ItemGroup>

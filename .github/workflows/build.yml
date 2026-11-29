@@ -25,6 +25,16 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
 
+      - name: Fetch the Downloads page tools
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($rid in "win-x64", "win-arm64") {
+            powershell -NoProfile -ExecutionPolicy Bypass -File src/DynamicNotch/Tools/fetch-download-tools.ps1 -Rid $rid -Out "src/DynamicNotch/Tools/Downloads/$rid"
+            if ($LASTEXITCODE -ne 0) { throw "fetching the tools failed for $rid" }
+          }
+
       - name: Build installers
         shell: pwsh
         env:
