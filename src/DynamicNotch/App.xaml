@@ -293,6 +293,206 @@
             </Setter>
         </Style>
 
+        <!-- The Tools page's keys, in the page's glass (NotchWindow.StyleTimerCard sets the theme's plate and rim on them).
+             A large key: its icon in a well, the name, and whatever it holds (Snip: its keycaps; Keep awake: a switch and its state).
+             On: a white key in black ink. Pressed: it gives a little under the finger. -->
+        <Style x:Key="ToolHero" TargetType="{x:Type c:QuickToggle}">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="#14FFFFFF" />
+            <Setter Property="BorderBrush" Value="#22FFFFFF" />
+            <Setter Property="OnBrush" Value="#F2F2F2" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type c:QuickToggle}">
+                        <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform />
+                            </Grid.RenderTransform>
+                            <Border CornerRadius="16" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                            <Border x:Name="On" CornerRadius="16" Background="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Border x:Name="Hover" CornerRadius="16" Background="White" Opacity="0" IsHitTestVisible="False" />
+                            <Grid Margin="11,11,11,10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Border x:Name="Well" Width="28" Height="28" CornerRadius="9" Background="#16FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                    <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{TemplateBinding Foreground}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <!-- the switch (Keep awake) -->
+                                <Border x:Name="Track" Visibility="Collapsed" Width="26" Height="16" CornerRadius="8" Background="#2EFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,0,0">
+                                    <Ellipse x:Name="Knob" Width="12" Height="12" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                </Border>
+                                <TextBlock Grid.Row="2" Text="{TemplateBinding Label}" FontSize="12" FontWeight="Medium" Foreground="{TemplateBinding Foreground}" TextTrimming="CharacterEllipsis" />
+                                <ContentPresenter Grid.Row="3" Height="16" Margin="0,4,0,0" VerticalAlignment="Center" />
+                            </Grid>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="awake">
+                                <Setter TargetName="Track" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsOn" Value="True">
+                                <Setter TargetName="On" Property="Opacity" Value="1" />
+                                <Setter Property="Foreground" Value="Black" />
+                                <Setter TargetName="Well" Property="Background" Value="#12000000" />
+                                <Setter TargetName="Track" Property="Background" Value="Black" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="10" Duration="0:0:0.32">
+                                                <DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.3" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="0" Duration="0:0:0.28">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Hover" Property="Opacity" Value="0.05" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.97" Duration="0:0:0.1" />
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.97" Duration="0:0:0.1" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.3">
+                                                <DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.4" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.3">
+                                                <DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.4" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- A quiet key: its icon and name in one line (its shortcut in the name's place under the pointer); with no name, the icon alone -->
+        <Style x:Key="ToolKey" TargetType="{x:Type c:QuickToggle}">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="#14FFFFFF" />
+            <Setter Property="BorderBrush" Value="#22FFFFFF" />
+            <Setter Property="OnBrush" Value="#F2F2F2" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type c:QuickToggle}">
+                        <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform />
+                            </Grid.RenderTransform>
+                            <Border CornerRadius="11" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                            <Border x:Name="On" CornerRadius="11" Background="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Border x:Name="Hover" CornerRadius="11" Background="White" Opacity="0" IsHitTestVisible="False" />
+                            <Grid Margin="10,0,5,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="Icon" Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{TemplateBinding Foreground}"
+                                           Opacity="0.85" VerticalAlignment="Center" />
+                                <Grid x:Name="Words" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="10.5" Foreground="{TemplateBinding Foreground}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="KeysText" Text="{TemplateBinding Keys}" FontSize="10.5" Foreground="{TemplateBinding Foreground}" Opacity="0" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Label" Value="">
+                                <Setter TargetName="Words" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="Icon" Property="Grid.ColumnSpan" Value="2" />
+                                <Setter TargetName="Icon" Property="HorizontalAlignment" Value="Center" />
+                                <Setter TargetName="Icon" Property="Margin" Value="-5,0,0,0" />
+                            </Trigger>
+                            <Trigger Property="IsOn" Value="True">
+                                <Setter TargetName="On" Property="Opacity" Value="1" />
+                                <Setter Property="Foreground" Value="Black" />
+                                <Setter TargetName="Icon" Property="Opacity" Value="1" />
+                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Hover" Property="Opacity" Value="0.05" />
+                                <Setter TargetName="Icon" Property="Opacity" Value="1" />
+                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="HasKeys" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Caption" Property="Opacity" Value="0" />
+                                <Setter TargetName="KeysText" Property="Opacity" Value="0.9" />
+                            </MultiTrigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.96" Duration="0:0:0.1" />
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.96" Duration="0:0:0.1" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.3">
+                                                <DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.4" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.3">
+                                                <DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.4" /></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- A key's shortcut as a small keycap -->
+        <Style x:Key="Keycap" TargetType="Border">
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="#24FFFFFF" />
+            <Setter Property="Background" Value="#0DFFFFFF" />
+            <Setter Property="TextElement.FontSize" Value="9" />
+            <Setter Property="TextElement.Foreground" Value="#B3FFFFFF" />
+        </Style>
+
         <!-- A choice in a sliding track (the timer's Focus / Break and its minutes): no chrome of its own, the track's
              highlight slides under the one that's picked; under the pointer the words brighten. -->
         <Style x:Key="Segment" TargetType="Button">

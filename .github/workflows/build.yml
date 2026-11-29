@@ -27,6 +27,8 @@ jobs:
 
       - name: Build installers
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $version = if ($env:GITHUB_REF -like "refs/tags/v*") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "" }
           ./scripts/build.ps1 -Version $version

@@ -275,12 +275,12 @@ public partial class NotchWindow
             case LiveActivity.Download:
                 ActGlyph.Text = "";
                 ActGlyph.Foreground = ActText.Foreground = Blue;
-                string count = _files.ActiveDownloads > 1 ? $"{_files.ActiveDownloads} · " : "";
-                if (_files.Items.FirstOrDefault()?.Progress is { } share) count += $"{share * 100:0}% · ";
-                ActText.Text = _files.BytesPerSecond > 1024
-                    ? $"{count}{SystemMonitor.Bytes(_files.BytesPerSecond)}/s"
-                    : $"{count}{SystemMonitor.Bytes(_files.ActiveBytes)}";
-                CyberProgress(_files.Items.FirstOrDefault()?.Progress, CyCyan);
+                string count = DownloadsNow > 1 ? $"{DownloadsNow} · " : "";
+                if (DownloadShareNow is { } share) count += $"{share * 100:0}% · ";
+                ActText.Text = DownloadSpeedNow > 1024
+                    ? $"{count}{SystemMonitor.Bytes((long)DownloadSpeedNow)}/s"
+                    : $"{count}{SystemMonitor.Bytes((long)DownloadBytesNow)}";
+                CyberProgress(DownloadShareNow, CyCyan);
                 break;
         }
     }

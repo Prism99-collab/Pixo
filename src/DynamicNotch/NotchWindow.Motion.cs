@@ -349,7 +349,7 @@ public partial class NotchWindow
         if (OnCall) list.Add(LiveActivity.Call); // a call beats everything
         if (_timerRunning) list.Add(LiveActivity.Timer);
         if (_focus.IsOn) list.Add(LiveActivity.Focus);
-        if (_files.ActiveDownloads > 0) list.Add(LiveActivity.Download);
+        if (DownloadsNow > 0) list.Add(LiveActivity.Download); // (the browser's and the Downloads page's)
         // music counts while it plays, and while paused if you picked it (Home's card, the switcher): it stays yours
         if (_settings.ShowMediaActivity && (_media.IsPlaying || (MediaChosen && _media.HasSession))) list.Add(LiveActivity.Media);
         ApplyPin(list); // what you picked on Home goes first
@@ -506,10 +506,10 @@ public partial class NotchWindow
             case LiveActivity.Download:
                 SecondGlyph.Text = "";
                 SecondGlyph.Foreground = SecondText.Foreground = Blue;
-                var share = _files.Items.FirstOrDefault()?.Progress;
+                var share = DownloadShareNow;
                 SecondProgress(share);
                 SecondText.Text = share is { } sh ? $"{sh * 100:0}%"
-                    : _files.BytesPerSecond > 1024 ? $"{Services.SystemMonitor.Bytes(_files.BytesPerSecond)}/s" : Services.SystemMonitor.Bytes(_files.ActiveBytes);
+                    : DownloadSpeedNow > 1024 ? $"{Services.SystemMonitor.Bytes((long)DownloadSpeedNow)}/s" : Services.SystemMonitor.Bytes((long)DownloadBytesNow);
                 rim = ((SolidColorBrush)Blue).Color;
                 break;
             case LiveActivity.Call when _call is { } call:

@@ -17,9 +17,9 @@ namespace DynamicNotch;
 /// <summary>Swipeable pages: Home, Flow, Search, Calls, System, Tools, Terminal, Clipboard &amp; Files, Colors and Settings.</summary>
 public partial class NotchWindow
 {
-    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music" };
+    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads" };
     /// <summary>The order pages come in by default, left to right (each keeps its own number: Calls is 6, shown fourth).</summary>
-    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 6, 1, 12, 11, 2, 9, 10, 3, 4, 5 };
+    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 6, 1, 12, 11, 2, 9, 10, 14, 3, 4, 5 };
     int[]? _pageOrder;
     /// <summary>The order you chose in Preferences (Home always first; pages new since then take their usual place).</summary>
     int[] PageOrder => _pageOrder ??= MakePageOrder();
@@ -99,7 +99,8 @@ public partial class NotchWindow
         _pageEls[WeatherPage] = BuildWeatherPage();     // the forecast (NotchWindow.Weather)
         _pageEls[AiUsagePage] = BuildAiUsagePage();     // your AI limits and what they cost (NotchWindow.AiUsage)
         _pageEls[MusicPage] = BuildMusicPage();         // the song and its lyrics (NotchWindow.Music), second in the order
-        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage }) PagesStrip.Children.Add(_pageEls[p]);
+        _pageEls[DownloadsPage] = BuildDownloadsPage(); // any link to a file (NotchWindow.Downloads)
+        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage, DownloadsPage }) PagesStrip.Children.Add(_pageEls[p]);
         // every page in a slot of its own width: out of view, its content sleeps (no layout, nothing drawn), the slot holds
         // its place in the strip (thirteen pages laid out on every pass made the first opening and big layouts slow)
         for (int p = 0; p < _pageEls.Length; p++)
@@ -229,7 +230,7 @@ public partial class NotchWindow
         int dir = PagePos(page) > PagePos(_page) ? 1 : -1;
         if (changed) HideTip();
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
-        if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
+        if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
         if (changed && _page == CallsPage && _call != null) _leftCallsPage = true; // you moved on: the next opening stays where you are
         // passing through (sliding over the bar, a fast wheel): only the page you stop on gets its refresh
         var nowAt = DateTime.UtcNow;
@@ -484,7 +485,7 @@ public partial class NotchWindow
     // ───────────── the page bar ─────────────
 
     /// <summary>One icon per page, by page number (Home, System, Tools, Clipboard &amp; Files, Colors, Settings, Calls, Work).</summary>
-    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6" };
+    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896" };
 
     Border? _barLit, _barPlate, _barTag;
     int _barShown = -1;
@@ -731,6 +732,7 @@ public partial class NotchWindow
         if (page == WeatherPage) OnWeatherShown();
         if (page == AiUsagePage) OnAiUsageShown();
         if (page == MusicPage) OnMusicShown(); else MusicHidden();
+        if (page == DownloadsPage) OnDownloadsShown();
         BusyWith(""); // done: a later freeze isn't this page's (the log names what was really running)
     }
 
@@ -1128,6 +1130,12 @@ public partial class NotchWindow
         double r = look.Neon ? 2 : 20;
         TimerCard.CornerRadius = new CornerRadius(r);
         if (TimerCard.Child is Grid g && g.Children.OfType<Border>().FirstOrDefault() is { } shine) shine.CornerRadius = new CornerRadius(Math.Max(0, r - 1));
+        // the tools' keys in the same glass
+        foreach (var toolKey in ActionsGrid.Children.OfType<QuickToggle>())
+        {
+            toolKey.Background = Frozen(look.Plate);
+            toolKey.BorderBrush = Frozen(look.Edge);
+        }
     }
 
     void UpdateTimerUi()
@@ -1154,10 +1162,11 @@ public partial class NotchWindow
         TimerBezel.Lit = started;
         TimerBezel.Left = _stopwatch ? el.TotalSeconds % 60 / 60 : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds);
         TimerStartText.Text = _timerRunning ? "Pause" : started ? "Resume" : "Start";
+        TimerStart.ToolTip = TimerStartText.Text;
         TimerStartGlyph.Text = _timerRunning ? "" : "";
-        // Start: a soft glass pill with white words (Neon: in its colour)
-        TimerStart.Background = _cyber ? accent : StartGlass;
-        TimerStart.Foreground = _cyber ? Brushes.Black : Brushes.White;
+        // Start: the one white button on the page, black ink (Neon: in its colour)
+        TimerStart.Background = _cyber ? accent : StartInk;
+        TimerStart.Foreground = Brushes.Black;
         TimerHint.Text = _stopwatch ? (_timerRunning ? (_laps.Count > 0 ? $"Lap {_laps.Count + 1}" : "Stopwatch") : started ? "Paused" : "Stopwatch") : _timerRunning ? $"ends {DateTime.Now + left:t}" : started ? "Paused" : _timerBreak ? (_focusRounds >= 4 ? "Long break" : "Break") : "Focus";
 
         for (int i = 0; i < RoundDots.Children.Count; i++)
@@ -1185,6 +1194,7 @@ public partial class NotchWindow
         SetThreadExecutionState(on ? 0x80000003u : 0x80000000u);
         AwakeTile.IsOn = on;
         AwakeTile.Label = on ? "Awake" : "Keep awake";
+        AwakeSub.Text = on ? Loc.T("Screen stays on") : Loc.T("Off");
     }
 
     static string FormatTimer(TimeSpan t) =>
@@ -1220,6 +1230,7 @@ public partial class NotchWindow
                     _sleepTile = tile;
                     tile.IsOn = true;
                     tile.Label = "Click again";
+                    SleepAsks(true);
                     _sleepConfirm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
                     _sleepConfirm.Tick += (_, _) => CancelSleepConfirm();
                     _sleepConfirm.Start();
@@ -1232,7 +1243,16 @@ public partial class NotchWindow
     {
         _sleepConfirm?.Stop();
         _sleepConfirm = null;
-        if (_sleepTile != null) { _sleepTile.IsOn = false; _sleepTile.Label = "Sleep"; }
+        if (_sleepTile != null) { _sleepTile.IsOn = false; _sleepTile.Label = ""; }
+        SleepAsks(false);
+    }
+
+    /// <summary>Sleep asks again: it takes Lock's place beside it, wide enough to say so; then the pair is back.</summary>
+    void SleepAsks(bool asking)
+    {
+        LockTile.Visibility = asking ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumn(SleepTile, asking ? 4 : 6);
+        Grid.SetColumnSpan(SleepTile, asking ? 3 : 1);
     }
 
     static void SendWinV()

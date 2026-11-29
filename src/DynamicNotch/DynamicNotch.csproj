@@ -18,7 +18,7 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
 
     <!-- What Windows shows in the exe's Properties > Details and in Settings > Apps -->
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Product>Pixo</Product>
     <AssemblyTitle>Pixo</AssemblyTitle>
     <Description>A smooth animated notch and control center for Windows.</Description>
@@ -88,4 +88,24 @@
     <None Include="..\..\browser-extension\firefox\manifest.json" Link="extension\firefox\manifest.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- the Downloads page's tools (yt-dlp, ffmpeg): fetched and checked when Pixo is built (Tools\fetch-download-tools.ps1),
+       for the processor being built for, and carried in the app's Tools\Downloads; never fetched by Pixo itself -->
+  <PropertyGroup>
+    <DlRid Condition="'$(RuntimeIdentifier)' == 'win-arm64'">win-arm64</DlRid>
+    <DlRid Condition="'$(DlRid)' == ''">win-x64</DlRid>
+    <DlCache>$(MSBuildProjectDirectory)\Tools\Downloads\$(DlRid)</DlCache>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="Tools\Downloads\**" />
+    <None Remove="Tools\fetch-download-tools.ps1" />
+  </ItemGroup>
+  <Target Name="FetchDownloadTools" BeforeTargets="AssignTargetPaths" Condition="!Exists('$(DlCache)\yt-dlp.exe') Or !Exists('$(DlCache)\qjs.exe') Or !Exists('$(DlCache)\ffmpeg\ffmpeg.exe')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\Tools\fetch-download-tools.ps1&quot; -Rid $(DlRid) -Out &quot;$(DlCache)&quot;" />
+  </Target>
+  <Target Name="IncludeDownloadTools" BeforeTargets="AssignTargetPaths" DependsOnTargets="FetchDownloadTools">
+    <ItemGroup>
+      <_DlTool Include="$(DlCache)\**\*" />
+      <None Include="@(_DlTool)" Link="Tools\Downloads\%(_DlTool.RecursiveDir)%(_DlTool.Filename)%(_DlTool.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

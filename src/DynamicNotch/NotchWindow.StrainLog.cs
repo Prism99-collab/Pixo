@@ -92,7 +92,7 @@ public partial class NotchWindow
         var content = new Grid();
         content.Children.Add(glyph);
         content.Children.Add(_logDot);
-        _logBtn = new Button { Style = (Style)FindResource("Capsule"), Height = 22, Width = 30, Padding = new Thickness(0), Content = content, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+        _logBtn = new Button { Style = (Style)FindResource("Capsule"), Height = 22, Width = 26, Padding = new Thickness(0), Content = content, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
         _logBtn.Click += (_, _) => OpenStrainLog();
         card.Children.Add(_logBtn);
         RefreshLogDot();

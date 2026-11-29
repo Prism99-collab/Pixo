@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.2] — 2026-11-29
+
+- A new Downloads page: paste a link and get the video, the music, every picture on the page, the page itself as a
+  PDF or HTML file, or any file. It works with YouTube, TikTok, Instagram, X and about 1,800 more sites, and
+  everything it needs comes with Pixo.
+- Each download shows a small picture, a clean name, its length and quality. Click one to open it, or drag it into
+  any app. You can pick the folder, clear the list, and follow the progress in the closed notch.
+- Its options are in Settings → Downloads: quality, MP3 or M4A, PDF or HTML, and how many download at once.
+- The Tools page has a new layout: larger Snip and Keep awake keys, the other tools in quiet rows, Lock and Sleep
+  side by side, and a bigger timer ring.
+
 ## [1.0.1] — 2026-11-28
 
 - A new Settings window: calm rows with each control on the right, a search, and a Themes section. It can follow

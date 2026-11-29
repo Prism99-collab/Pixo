@@ -213,7 +213,7 @@ public partial class NotchWindow
         LiveActivity.Timer => ("\uE916", FormatTimer(TimerShown), TimerBrush),
         LiveActivity.Call when _call is { } c => ("\uE717", FormatTimer(DateTime.UtcNow - c.Started), CallBrush),
         LiveActivity.Focus => ("\uE708", (int)_focus.Elapsed.TotalMinutes < 1 ? Services.Loc.T("Focus") : $"{(int)_focus.Elapsed.TotalMinutes}m", FocusPurple),
-        LiveActivity.Download => ("\uE896", _files.Items.FirstOrDefault()?.Progress is { } sh ? $"{sh * 100:0}%" : "…", Blue),
+        LiveActivity.Download => ("\uE896", DownloadShareNow is { } sh ? $"{sh * 100:0}%" : "…", Blue),
         _ => null,
     };
 

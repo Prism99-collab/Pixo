@@ -201,7 +201,7 @@ public partial class NotchWindow
                     int mins = (int)_focus.Elapsed.TotalMinutes;
                     list.Add(new(a, "", mins < 1 ? "Focus" : $"{mins}m", ((SolidColorBrush)FocusPurple).Color)); break;
                 case LiveActivity.Download:
-                    var share = _files.Items.FirstOrDefault()?.Progress;
+                    var share = DownloadShareNow;
                     list.Add(new(a, "", share is { } sh ? $"{sh * 100:0}%" : "…", ((SolidColorBrush)Blue).Color)); break;
             }
         if (list.Count > 3) list.RemoveRange(3, list.Count - 3);

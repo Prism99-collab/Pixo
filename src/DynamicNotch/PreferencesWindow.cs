@@ -53,7 +53,7 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
@@ -66,6 +66,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Search, "\uE721", "Search", "What it finds, how it opens, what it remembers"),
         (Sec.Ai, "\uE8BD", "AI chat", "The assistant in the search: key, model, how it answers, what it may do"),
         (Sec.Calls, "\uE717", "Calls", "The Calls page, and what happens when a call starts"),
+        (Sec.Downloads, "\uE896", "Downloads", "Where files go, and the videos' and music's quality"),
         (Sec.Alerts, "", "Alerts", "What the notch tells you, and the smart helpers"),
         (Sec.Pages, "", "Pages", "Choose the pages of the control center"),
         (Sec.Shortcuts, "", "Shortcuts", "Keys and gestures"),
@@ -392,6 +393,7 @@ public sealed partial class PreferencesWindow : Window
             case Sec.Search: SearchSection(); break;
             case Sec.Ai: AiSectionView(); break;
             case Sec.Calls: CallsSection(); break;
+            case Sec.Downloads: DownloadsSection(); break;
             case Sec.About: About(); break;
         }
         if (keepAt >= 0)
@@ -548,6 +550,7 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.Pages, "\uE8AB", "Converter", "Units and currencies, both ways at once, the rates kept for offline", () => !_s.HiddenPages.Contains(10), v => _notch.PrefSetPage(10, v), Page: 10),
         new(Sec.Pages, "\uE706", "Weather", "Now, the next hours and the week for a place you choose, asked only while the page is open", () => !_s.HiddenPages.Contains(11), v => _notch.PrefSetPage(11, v), Page: 11),
         new(Sec.Pages, "\uE8D6", "Music", "The song with its words in time, its cover and every control; the words come from LRCLIB, an open lyrics library", () => !_s.HiddenPages.Contains(13), v => _notch.PrefSetPage(13, v), Page: 13),
+        new(Sec.Pages, "\uE896", "Downloads", "Paste any link: videos and music from 1,800 sites, every picture on a page, a page as PDF, any file", () => !_s.HiddenPages.Contains(14), v => _notch.PrefSetPage(14, v), Page: 14),
         new(Sec.Pages, "\uE9D9", "AI usage", "Your Claude Code and ChatGPT limits, how fast you use them, and what Claude Code cost today and this week, read on this PC", () => !_s.HiddenPages.Contains(12), v => _notch.PrefSetPage(12, v), Page: 12),
         new(Sec.Pages, "", "Clipboard & Files", "Copy history, the shelf and recent files", () => !_s.HiddenPages.Contains(3), v => _notch.PrefSetPage(3, v), Page: 3),
         new(Sec.Pages, "", "Colors", "The colour studio of the notch", () => !_s.HiddenPages.Contains(4), v => _notch.PrefSetPage(4, v), Page: 4),
@@ -637,6 +640,9 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Ai, "What it remembers about you", "memory facts remember"),
         (Sec.Ai, "Your chats", "chats history delete folder"),
         (Sec.Calls, "Quick replies", "replies messages call chat"),
+        (Sec.Downloads, "Where", "folder downloads location save"),
+        (Sec.Downloads, "Videos and music", "quality 4k 1080p 720p resolution mp3 m4a audio video youtube tiktok instagram images pictures page pdf html file"),
+        (Sec.Downloads, "The tools", "yt-dlp ffmpeg quickjs version licence source"),
         (Sec.Pages, "Shown in the control center, in this order", "pages order hide show music lyrics"),
     };
 
@@ -1854,6 +1860,71 @@ public sealed partial class PreferencesWindow : Window
         Grid.SetColumn(shown, 2);
         g.Children.Add(shown);
         return g;
+    }
+
+    /// <summary>Downloads: where files go, how sharp videos are, what music is saved as, how many at once, and the tools that do it.</summary>
+    void DownloadsSection()
+    {
+        Label(Loc.T("Where"));
+        var where = new Grid { MinHeight = 52, Margin = new Thickness(16, 8, 12, 8) };
+        where.ColumnDefinitions.Add(new ColumnDefinition());
+        where.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(new TextBlock { Text = Loc.T("Folder"), FontSize = 13, FontWeight = FontWeights.Medium });
+        string Shown() => string.IsNullOrWhiteSpace(_s.DlFolder) ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") : _s.DlFolder;
+        var path = new TextBlock { Text = Shown(), FontSize = 11.5, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 12, 0), FlowDirection = FlowDirection.LeftToRight };
+        words.Children.Add(path);
+        where.Children.Add(words);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var change = PillButton(null, Loc.T("Change"), () =>
+        {
+            var dlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.T("Where should downloads go?"), InitialDirectory = System.IO.Directory.Exists(Shown()) ? Shown() : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+            if (dlg.ShowDialog(this) != true) return;
+            _s.DlFolder = dlg.FolderName;
+            _s.Save();
+            path.Text = Shown();
+            Saved();
+        }, primary: false);
+        change.Margin = new Thickness(0, 0, 8, 0);
+        buttons.Children.Add(change);
+        buttons.Children.Add(PillButton(null, Loc.T("Open"), () => { try { System.IO.Directory.CreateDirectory(Shown()); Launch(Shown()); } catch { } }, primary: false));
+        Grid.SetColumn(buttons, 1);
+        where.Children.Add(buttons);
+        var whereCard = new StackPanel();
+        whereCard.Children.Add(where);
+        whereCard.Children.Add(Divider());
+        whereCard.Children.Add(RowView(new Row(Sec.Downloads, "\uE7E7", "Tell me when one is done", "A notice in the notch; a click shows the file", () => _s.DlNotify, v => { _s.DlNotify = v; _s.Save(); })));
+        _content.Children.Add(CardOf(whereCard));
+
+        Label(Loc.T("Videos and music"));
+        Choice(Loc.T("A link is taken as"), new[] { ("auto", Loc.T("Auto (Pixo picks)")), ("video", Loc.T("Video")), ("audio", Loc.T("Audio")), ("images", Loc.T("Images")), ("page", Loc.T("Page")), ("file", Loc.T("File")) },
+            () => _s.DlKind, v => { _s.DlKind = v; _s.Save(); }, desc: Loc.T("Also on the page, under the link"));
+        Choice(Loc.T("Video quality"), new[] { ("best", Loc.T("Best quality")), ("2160", "4K"), ("1440", "1440p"), ("1080", "1080p"), ("720", "720p"), ("480", "480p") }, () => _s.DlQuality, v => { _s.DlQuality = v; _s.Save(); },
+            desc: Loc.T("The sharpest it may be; the file is an MP4 that plays everywhere"));
+        Choice(Loc.T("Music as"), new[] { ("mp3", "MP3"), ("m4a", "M4A") }, () => _s.DlAudio, v => { _s.DlAudio = v; _s.Save(); },
+            desc: Loc.T("At its best quality, with its cover and names"));
+        Choice(Loc.T("Pages as"), new[] { ("pdf", "PDF"), ("html", "HTML") }, () => _s.DlPage, v => { _s.DlPage = v; _s.Save(); },
+            desc: Loc.T("A page as it looks: drawn by Edge, scripts and all"));
+        Choice(Loc.T("Pictures"), new[] { ("large", Loc.T("Large only")), ("all", Loc.T("All sizes")) }, () => _s.DlLargeImages ? "large" : "all", v => { _s.DlLargeImages = v == "large"; _s.Save(); },
+            desc: Loc.T("Large only leaves out icons and buttons"));
+        Choice(Loc.T("At once"), new[] { ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4") }, () => _s.DlAtOnce.ToString(), v => { _s.DlAtOnce = int.Parse(v); _s.Save(); },
+            desc: Loc.T("The others wait their turn"));
+
+        Label(Loc.T("The tools"));
+        var box = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
+        box.Children.Add(new TextBlock
+        {
+            Text = Services.Grab.Ready ? Loc.T("Included with Pixo") : Loc.T("Missing: install Pixo again to put them back"),
+            FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Services.Grab.Ready ? Text : Warn,
+        });
+        box.Children.Add(new TextBlock { Text = Services.Grab.Versions.Replace("\n", "  ·  ").Replace("\r", ""), FontSize = 11.5, Foreground = Dim, Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap, FlowDirection = FlowDirection.LeftToRight });
+        box.Children.Add(new TextBlock
+        {
+            Text = Loc.T("yt-dlp (videos and music), ffmpeg (joins picture and sound, makes MP3s) and QuickJS are open-source tools that come with Pixo, unchanged. Files from other links are downloaded by Pixo itself."),
+            FontSize = 12, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), LineHeight = 17,
+        });
+        _content.Children.Add(CardOf(box));
+        Note(Loc.T("Download only what you have the right to keep. Protected streams (Netflix, Spotify and the like) can't be saved."), top: 0);
     }
 
     /// <summary>Up and down for a row in an ordered list (the first can't go up, the last can't go down).</summary>

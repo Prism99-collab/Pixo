@@ -89,7 +89,7 @@ public partial class NotchWindow
     // ───────────── optional pages ─────────────
 
 
-    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage) && _settings.HiddenPages.Contains(page);
+    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage || page == DownloadsPage) && _settings.HiddenPages.Contains(page);
 
     /// <summary>The pages after Home, in your order (Preferences → Pages).</summary>
     internal IReadOnlyList<int> PrefPageOrder => PageOrder.Skip(1).ToList();

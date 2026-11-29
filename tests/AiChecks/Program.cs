@@ -1,4 +1,4 @@
-// The AI's checks: how messages are read, the calendar, and reading documents. Exit code 1 when something fails.
+﻿// The AI's checks: how messages are read, the calendar, and reading documents. Exit code 1 when something fails.
 using System.IO;
 using System.Reflection;
 using DynamicNotch;
@@ -403,6 +403,10 @@ if (File.Exists(feedback))
     Check(Converter.Format(1234567.891) == "1234568" && Converter.Format(0.000123456789) == "0.000123457", $"six significant digits, no exponent in the usual range (got {Converter.Format(1234567.891)}, {Converter.Format(0.000123456789)})");
     var rates = new Fx.Rates("2026-11-27", new() { ["EUR"] = 1, ["USD"] = 1.05, ["MAD"] = 10.5 }, DateTime.UtcNow);
     Check(Fx.Convert(rates, "USD", "MAD", 1.05) is double m && Math.Abs(m - 10.5) < 1e-9 && Fx.Convert(rates, "USD", "XXX", 1) == null, "currencies convert through the euro; an unknown code gives no answer");
+    // the Downloads page: titles as a person would write them
+    Check(Grab.CleanTitle("262K views · 1.1K reactions | Royalty AMV") == "Royalty AMV", $"a social site's counts leave the front (got {Grab.CleanTitle("262K views · 1.1K reactions | Royalty AMV")})");
+    Check(Grab.CleanTitle("How 137 AI Agents Run a Company #shorts  #claude #ai") == "How 137 AI Agents Run a Company", $"trailing hashtags leave (got {Grab.CleanTitle("How 137 AI Agents Run a Company #shorts  #claude #ai")})");
+    Check(Grab.CleanTitle("Song #1 in the charts") == "Song #1 in the charts" && Grab.CleanTitle("#shorts") == "#shorts", "a hashtag inside a title, or a title that's only one, stays");
 }
 
 // ───────── the weather: codes, °F, Open-Meteo's answer ─────────

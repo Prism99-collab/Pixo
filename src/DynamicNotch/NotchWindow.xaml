@@ -544,20 +544,21 @@
                                     </Grid>
 
                                     <!-- ================= PAGE 3 · TOOLS ================= -->
+                                    <!-- A bench: the timer on the left (its ring the one thing in colour), the tools on the right as quiet keys in
+                                         the same glass, the two you reach for most (Snip, Keep awake) larger, Lock and Sleep side by side. -->
                                     <Grid Width="440" Height="216">
                                         <Grid Margin="22,0">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="178" />
-                                                <ColumnDefinition Width="14" />
+                                                <ColumnDefinition Width="170" />
+                                                <ColumnDefinition Width="10" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
 
-                                            <!-- Pomodoro focus card: ring + time, focus / break, rounds. Glass: a hairline rim, light from
-                                                 the top, and the timer's colour glowing softly behind the ring (brighter while it runs). -->
-                                            <Border x:Name="TimerCard" CornerRadius="20" Background="#EB17171B" BorderBrush="#1CFFFFFF" BorderThickness="1" Margin="0,2,0,6">
+                                            <!-- Pomodoro focus card: ring + time, focus / break, rounds; the minutes, start and reset in one row under it -->
+                                            <Border x:Name="TimerCard" CornerRadius="20" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" Margin="0,2,0,6">
                                                 <Grid>
                                                     <Border CornerRadius="19" IsHitTestVisible="False" />
-                                                    <Ellipse x:Name="TimerGlow" Width="150" Height="150" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,-8,0,0" Visibility="Collapsed"
+                                                    <Ellipse x:Name="TimerGlow" Width="168" Height="168" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="Collapsed"
                                                              IsHitTestVisible="False" Opacity="0.3">
                                                         <Ellipse.Fill>
                                                             <RadialGradientBrush>
@@ -571,21 +572,20 @@
                                                         <RowDefinition Height="24" />
                                                         <RowDefinition Height="*" />
                                                         <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
                                                     <!-- focus, break or the stopwatch: one track, the highlight slides to the one that's on -->
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                         <Grid Height="24">
                                                             <Border CornerRadius="12" Background="#0AFFFFFF" />
-                                                            <Border x:Name="ModeThumb" CornerRadius="10" Margin="2" Width="44" HorizontalAlignment="Left" Background="#FF9F0A">
+                                                            <Border x:Name="ModeThumb" CornerRadius="10" Margin="2" Width="40" HorizontalAlignment="Left" Background="#FF9F0A">
                                                                 <Border.RenderTransform>
                                                                     <TranslateTransform x:Name="ModeThumbShift" />
                                                                 </Border.RenderTransform>
                                                             </Border>
                                                             <StackPanel Orientation="Horizontal" Margin="2,0">
-                                                                <Button x:Name="FocusTab" Style="{StaticResource Segment}" Content="Focus" Width="44" />
-                                                                <Button x:Name="BreakTab" Style="{StaticResource Segment}" Content="Break" Width="44" />
-                                                                <Button x:Name="StopTab" Style="{StaticResource Segment}" Width="30" ToolTip="Stopwatch">
+                                                                <Button x:Name="FocusTab" Style="{StaticResource Segment}" Content="Focus" Width="40" />
+                                                                <Button x:Name="BreakTab" Style="{StaticResource Segment}" Content="Break" Width="40" />
+                                                                <Button x:Name="StopTab" Style="{StaticResource Segment}" Width="28" ToolTip="Stopwatch">
                                                                     <TextBlock Text="&#xE916;" FontFamily="{StaticResource IconFont}" FontSize="12" />
                                                                 </Button>
                                                             </StackPanel>
@@ -593,13 +593,13 @@
                                                     </StackPanel>
 
                                                     <!-- the ring: click to start / pause, scroll to change the minutes -->
-                                                    <Grid x:Name="TimerFace" Grid.Row="1" Width="100" Height="100" Background="Transparent" Cursor="Hand" Margin="0,0,0,0"
+                                                    <Grid x:Name="TimerFace" Grid.Row="1" Width="118" Height="118" Background="Transparent" Cursor="Hand"
                                                           ToolTip="Click to start or pause · Scroll to set the minutes (the timer)">
                                                         <!-- a watch's bezel round it: the time still ahead lit in the timer's colour (the stopwatch: its seconds going round) -->
                                                         <c:TickBezel x:Name="TimerBezel" />
                                                         <c:RingGauge x:Name="TimerRing" RingBrush="#E6FFFFFF" Soft="True" Fine="True" Margin="4" />
                                                         <StackPanel VerticalAlignment="Center">
-                                                            <TextBlock x:Name="TimerText" Text="25:00" FontSize="27" FontWeight="Light" HorizontalAlignment="Center"
+                                                            <TextBlock x:Name="TimerText" Text="25:00" FontSize="31" FontWeight="Light" HorizontalAlignment="Center"
                                                                        FontFamily="Segoe UI Variable Display, Segoe UI" Typography.NumeralAlignment="Tabular" />
                                                             <TextBlock x:Name="TimerHint" Text="Focus" FontSize="10" Foreground="{StaticResource Dim}" HorizontalAlignment="Center" Margin="0,-2,0,0" />
                                                             <!-- completed focus rounds (4 make a set), under the time: the tabs need the row -->
@@ -608,56 +608,86 @@
                                                         </StackPanel>
                                                     </Grid>
 
-                                                    <!-- the minutes: one track, the highlight slides to the length picked (and fades while it runs) -->
-                                                    <Grid Grid.Row="2" Height="24" Margin="0,0,0,8">
-                                                        <Border CornerRadius="12" Background="#0AFFFFFF" />
-                                                        <Border x:Name="ChipThumb" CornerRadius="10" Margin="2" HorizontalAlignment="Left" Background="#FF9F0A" Opacity="0">
-                                                            <Border.RenderTransform>
-                                                                <TranslateTransform x:Name="ChipThumbShift" />
-                                                            </Border.RenderTransform>
-                                                        </Border>
-                                                        <UniformGrid x:Name="TimerChips" Columns="4" Margin="2,0">
-                                                            <Button Style="{StaticResource Segment}" Tag="15" Content="15" />
-                                                            <Button Style="{StaticResource Segment}" Tag="25" Content="25" />
-                                                            <Button Style="{StaticResource Segment}" Tag="45" Content="45" />
-                                                            <Button Style="{StaticResource Segment}" Tag="60" Content="60" />
-                                                        </UniformGrid>
-                                                    </Grid>
-
-                                                    <Grid Grid.Row="3">
+                                                    <!-- the minutes (one track, the highlight slides to the length picked and fades while it runs), then start and reset -->
+                                                    <Grid Grid.Row="2" Height="26" Margin="0,6,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="6" />
-                                                            <ColumnDefinition Width="30" />
+                                                            <ColumnDefinition Width="26" />
+                                                            <ColumnDefinition Width="4" />
+                                                            <ColumnDefinition Width="26" />
                                                         </Grid.ColumnDefinitions>
-                                                        <Button x:Name="TimerStart" Style="{StaticResource Capsule}" Background="#1FFFFFFF" Foreground="White" Height="30" FontWeight="Medium">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock x:Name="TimerStartGlyph" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                                                <TextBlock x:Name="TimerStartText" Text="Start" VerticalAlignment="Center" />
-                                                            </StackPanel>
+                                                        <Grid Height="24">
+                                                            <Border CornerRadius="12" Background="#0AFFFFFF" />
+                                                            <Border x:Name="ChipThumb" CornerRadius="10" Margin="2" HorizontalAlignment="Left" Background="#FF9F0A" Opacity="0">
+                                                                <Border.RenderTransform>
+                                                                    <TranslateTransform x:Name="ChipThumbShift" />
+                                                                </Border.RenderTransform>
+                                                            </Border>
+                                                            <UniformGrid x:Name="TimerChips" Columns="4" Margin="2,0">
+                                                                <Button Style="{StaticResource Segment}" Tag="15" Content="15" />
+                                                                <Button Style="{StaticResource Segment}" Tag="25" Content="25" />
+                                                                <Button Style="{StaticResource Segment}" Tag="45" Content="45" />
+                                                                <Button Style="{StaticResource Segment}" Tag="60" Content="60" />
+                                                            </UniformGrid>
+                                                        </Grid>
+                                                        <Button x:Name="TimerStart" Grid.Column="2" Style="{StaticResource Capsule}" Background="#F2F2F2" Foreground="Black" Width="26" Height="26" Padding="0" ToolTip="Start">
+                                                            <Grid>
+                                                                <TextBlock x:Name="TimerStartGlyph" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1,0,0,0" />
+                                                                <TextBlock x:Name="TimerStartText" Text="Start" Visibility="Collapsed" />
+                                                            </Grid>
                                                         </Button>
-                                                        <Button x:Name="TimerReset" Grid.Column="2" Style="{StaticResource Capsule}" Height="30" Padding="0" ToolTip="Reset">
-                                                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="12" />
+                                                        <Button x:Name="TimerReset" Grid.Column="4" Style="{StaticResource Capsule}" Width="26" Height="26" Padding="0" ToolTip="Reset">
+                                                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="11" />
                                                         </Button>
                                                     </Grid>
                                                 </Grid>
                                                 </Grid>
                                             </Border>
 
-                                            <!-- the tools, as keys (one ink; Neon keeps its colours); right-click Clip history / Files for more -->
-                                            <UniformGrid x:Name="ActionsGrid" Grid.Column="2" Columns="3" Rows="3" Margin="0,0,0,4">
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="snip" Glyph="&#xE924;" Label="Snip" Keys="Win+Shift+S" TintBrush="#0A84FF" ToolTip="Screenshot (Win+Shift+S)" />
-                                                <c:QuickToggle x:Name="AwakeTile" Style="{StaticResource ActionTile}" Tag="awake" Glyph="&#xE7B3;" Label="Keep awake" TintBrush="#64D2FF"
-                                                               ToolTip="Keep the PC awake" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="clipboard" Glyph="&#xF0E3;" Label="Clip history" Keys="Win+V" TintBrush="#BF5AF2"
-                                                               ToolTip="Clipboard history (Win+V)" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="explorer" Glyph="&#xEC50;" Label="Files" Keys="Win+E" TintBrush="#FFD60A" ToolTip="File Explorer · right-click: Downloads" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="pick" Glyph="&#xEF3C;" Label="Pick colour" TintBrush="#FF6482" ToolTip="Pick a colour on the screen · right-click: Windows Terminal" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="taskmgr" Glyph="&#xE9D9;" Label="Task Manager" TintBrush="#30D158" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="calc" Glyph="&#xE8EF;" Label="Calculator" TintBrush="#FF9F0A" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="lock" Glyph="&#xE72E;" Label="Lock" Keys="Win+L" TintBrush="#5E5CE6" ToolTip="Lock (Win+L)" />
-                                                <c:QuickToggle Style="{StaticResource ActionTile}" Tag="sleep" Glyph="&#xE7E8;" Label="Sleep" TintBrush="#FF375F" ToolTip="Click twice to sleep" />
-                                            </UniformGrid>
+                                            <!-- the tools: two large keys, six quiet ones, Lock and Sleep as a pair (Sleep widens to ask again);
+                                                 right-click Clip history / Files / Pick colour for more -->
+                                            <Grid x:Name="ActionsGrid" Grid.Column="2" Margin="0,2,0,6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition />
+                                                    <ColumnDefinition Width="5" />
+                                                    <ColumnDefinition />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition />
+                                                    <ColumnDefinition Width="5" />
+                                                    <ColumnDefinition />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="88" />
+                                                    <RowDefinition Height="8" />
+                                                    <RowDefinition />
+                                                    <RowDefinition Height="5" />
+                                                    <RowDefinition />
+                                                    <RowDefinition Height="5" />
+                                                    <RowDefinition />
+                                                </Grid.RowDefinitions>
+                                                <c:QuickToggle Grid.ColumnSpan="3" Style="{StaticResource ToolHero}" Tag="snip" Glyph="&#xE924;" Label="Snip" ToolTip="Screenshot (Win+Shift+S)">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Border Style="{StaticResource Keycap}"><TextBlock Text="Win" /></Border>
+                                                        <Border Style="{StaticResource Keycap}"><TextBlock Text="Shift" /></Border>
+                                                        <Border Style="{StaticResource Keycap}"><TextBlock Text="S" /></Border>
+                                                    </StackPanel>
+                                                </c:QuickToggle>
+                                                <c:QuickToggle x:Name="AwakeTile" Grid.Column="4" Grid.ColumnSpan="3" Style="{StaticResource ToolHero}" Tag="awake" Glyph="&#xE7B3;" Label="Keep awake"
+                                                               ToolTip="Keep the PC awake">
+                                                    <TextBlock x:Name="AwakeSub" Text="Off" FontSize="10" Opacity="0.6" TextTrimming="CharacterEllipsis" />
+                                                </c:QuickToggle>
+                                                <c:QuickToggle Grid.Row="2" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="clipboard" Glyph="&#xF0E3;" Label="Clip history" Keys="Win+V"
+                                                               ToolTip="Clipboard history (Win+V) · right-click: Pixo's clipboard" />
+                                                <c:QuickToggle Grid.Row="2" Grid.Column="4" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="explorer" Glyph="&#xEC50;" Label="Files" Keys="Win+E"
+                                                               ToolTip="File Explorer · right-click: Downloads" />
+                                                <c:QuickToggle Grid.Row="4" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="pick" Glyph="&#xEF3C;" Label="Pick colour"
+                                                               ToolTip="Pick a colour on the screen · right-click: Windows Terminal" />
+                                                <c:QuickToggle Grid.Row="4" Grid.Column="4" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="calc" Glyph="&#xE8EF;" Label="Calculator" />
+                                                <c:QuickToggle Grid.Row="6" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="taskmgr" Glyph="&#xE9D9;" Label="Task Manager" />
+                                                <c:QuickToggle x:Name="LockTile" Grid.Row="6" Grid.Column="4" Style="{StaticResource ToolKey}" Tag="lock" Glyph="&#xE72E;" Label="" ToolTip="Lock (Win+L)" />
+                                                <c:QuickToggle x:Name="SleepTile" Grid.Row="6" Grid.Column="6" Style="{StaticResource ToolKey}" Tag="sleep" Glyph="&#xE7E8;" Label="" ToolTip="Sleep · click twice" />
+                                            </Grid>
                                         </Grid>
                                     </Grid>
 

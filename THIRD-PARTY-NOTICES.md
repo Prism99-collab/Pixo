@@ -59,6 +59,18 @@ the GNU General Public License v3 (the full text is in `Tools/BatteryHub/LICENSE
 - BatteryHub source: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor (tag v1.1.0)
 - HeadsetControl source: https://github.com/Sapd/HeadsetControl (4.3.0, also attached to BatteryHub's v1.1.0 release)
 
+## yt-dlp, FFmpeg and QuickJS (the Downloads page)
+
+Pixo includes these programs, unmodified, in `Tools/Downloads`. They run as separate programs, started by the
+Downloads page. They are fetched from their official releases when Pixo is built and checked against the checksums
+those releases publish.
+
+- yt-dlp, released into the public domain (The Unlicense). Source: https://github.com/yt-dlp/yt-dlp
+- FFmpeg (`ffmpeg.exe`, `ffprobe.exe` and its libraries), licensed under the GNU General Public License v3 (the
+  license text is in `Tools/Downloads/ffmpeg/LICENSE.txt`). Source: https://ffmpeg.org; the builds and their build
+  scripts: https://github.com/yt-dlp/FFmpeg-Builds
+- QuickJS (quickjs-ng), MIT License. Source: https://github.com/quickjs-ng/quickjs
+
 ## Fonts and icons
 
 Dynamic Notch uses fonts that come with Windows (Segoe UI, Segoe Fluent Icons / Segoe MDL2 Assets, Bahnschrift,

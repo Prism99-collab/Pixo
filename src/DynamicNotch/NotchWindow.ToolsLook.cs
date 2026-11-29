@@ -14,7 +14,7 @@ namespace DynamicNotch;
 /// </summary>
 public partial class NotchWindow
 {
-    double _modeThumbW = 44;
+    double _modeThumbW = 40;
     static readonly Brush TabSoft = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
     double _modeThumbTo = double.NaN, _chipThumbTo = double.NaN, _chipThumbShown = -1, _glowTo = -1;
     Color? _glowColor;
@@ -28,7 +28,7 @@ public partial class NotchWindow
         // the minutes' track: its highlight is a quarter of it, wherever it ends up being laid out
         TimerChips.SizeChanged += (_, _) => { _chipThumbTo = double.NaN; PaintTimerTracks(animate: false); };
         // the stopwatch's laps take the minutes' place
-        _lapsText = new TextBlock { FontSize = 11, Foreground = (Brush)FindResource("Dim"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(8, 0, 8, 0) };
+        _lapsText = new TextBlock { FontSize = 10.5, Foreground = (Brush)FindResource("Dim"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 0, 4, 0) };
         System.Windows.Documents.Typography.SetNumeralAlignment(_lapsText, FontNumeralAlignment.Tabular);
         if (TimerChips.Parent is Grid track) track.Children.Add(_lapsText);
     }
@@ -69,8 +69,8 @@ public partial class NotchWindow
             _lapsText.Visibility = _stopwatch ? Visibility.Visible : Visibility.Collapsed;
             if (_stopwatch)
                 _lapsText.Text = _laps.Count == 0
-                    ? (_timerRunning ? "Tap the flag for a lap" : "Laps show here")
-                    : string.Join("   ", Enumerable.Range(0, Math.Min(2, _laps.Count)).Select(k => { int n = _laps.Count - k; return $"Lap {n}  {FormatLap(_laps[n - 1])}"; }));
+                    ? (_timerRunning ? "Flag: a lap" : "No laps")
+                    : $"Lap {_laps.Count}  {FormatLap(_laps[^1])}";
         }
 
         // the minutes

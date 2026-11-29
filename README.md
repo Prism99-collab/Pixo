@@ -46,6 +46,7 @@ open the control center, then swipe between its pages:
 | Tools | Timer, snip, colour picker, keep awake and quick shortcuts |
 | Terminal | A PowerShell in the notch that keeps your folder and last commands |
 | Converter | Units and currencies, both ways at once, rates kept for offline |
+| Downloads | Videos, music, pictures, pages and files from a link, with a picture and progress for each |
 | Clipboard & Files | Shelf, clipboard history, recent downloads and screenshots |
 | Colors | The notch's colour studio |
 | Settings | Every option |

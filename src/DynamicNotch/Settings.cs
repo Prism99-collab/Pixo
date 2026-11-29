@@ -107,6 +107,23 @@ public sealed class Settings
     public string SettingsLook { get; set; } = "notch";
     /// <summary>The little hints under a button when the pointer rests on it, in the open notch.</summary>
     public bool HoverHints { get; set; } = true;
+
+    // ── the Downloads page (NotchWindow.Downloads, Services/Grab)
+    /// <summary>Where downloads go ("" : the Downloads folder).</summary>
+    public string DlFolder { get; set; } = "";
+    /// <summary>How a link is taken: "auto" (Pixo picks), "video", "audio", "images", "page" or "file".</summary>
+    public string DlKind { get; set; } = "auto";
+    /// <summary>A page saved as "pdf" or "html".</summary>
+    public string DlPage { get; set; } = "pdf";
+    /// <summary>Pictures of a page: leave out the small ones (icons, buttons).</summary>
+    public bool DlLargeImages { get; set; } = true;
+    /// <summary>The sharpest video wanted: "best", "2160", "1440", "1080", "720" or "480".</summary>
+    public string DlQuality { get; set; } = "best";
+    /// <summary>Music as "mp3" or "m4a".</summary>
+    public string DlAudio { get; set; } = "mp3";
+    /// <summary>How many download at the same time (the others wait their turn).</summary>
+    public int DlAtOnce { get; set; } = 2;
+    public bool DlNotify { get; set; } = true;
     /// <summary>Strain warnings ("Overload risk" in Neon) and what they watch.</summary>
     public bool StrainWarnings { get; set; } = true;
     public bool StrainCpu { get; set; } = true;
