@@ -71,7 +71,7 @@ public partial class NotchWindow
     }
 
     (string App, DateTime At) _ringDeclined;
-    DateTime _answeredAt;
+    DateTime _answeredAt, _ringEndedAt;
 
     /// <summary>
     /// One call, one card: while it rings, its app's other notifications wait (the card stays in front, its buttons
@@ -217,9 +217,9 @@ public partial class NotchWindow
             _ringQuiet = loud ? 0 : _ringQuiet + 1;
         }
         finally { _ringChecking = false; }
-        // quiet for ~9 s after it rang (far longer than any gap in a ringtone): declined, or the caller hung up;
+        // quiet for ~5 s after it rang (longer than the gaps in a ringtone): declined, or the caller hung up;
         // an app whose ringtone is off never "goes quiet": its card lasts as long as the call rings (up to 45 s)
-        if (_ringLoud && _ringQuiet >= 5) StopRinging();
+        if (_ringLoud && _ringQuiet >= 3) StopRinging();
     }
 
     /// <summary>
@@ -303,6 +303,7 @@ public partial class NotchWindow
     void StopRinging()
     {
         if (!Ringing) return;
+        _ringEndedAt = DateTime.UtcNow; // (answered in the app itself: its ringtone stops before the call is seen)
         _ringTimer.Stop();
         _ringPath = null;
         _ringCard = null;

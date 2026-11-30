@@ -629,6 +629,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Behaviour, "Size in games", "fps pill size games"),
         (Sec.Behaviour, "Every browser tab that plays", "browser extension tabs chrome edge brave opera firefox video"),
         (Sec.Alerts, "Alert sound", "sound beep chime ding"),
+        (Sec.Alerts, "Alert length", "how long duration seconds time stay disappear notification pop-up fast quick"),
         (Sec.Alerts, "Warning lines", "overload cpu gpu memory heat temperature threshold"),
         (Sec.Search, "Shortcut", "hotkey key alt space ctrl"),
         (Sec.Search, "Web search", "google bing duckduckgo brave engine"),
@@ -1093,6 +1094,7 @@ public sealed partial class PreferencesWindow : Window
     {
         Label(Loc.T("Alerts"));
         Card(Rows().Where(r => r.Sec == Sec.Alerts && r.Group == null));
+        AlertLength();
         // the sound for messages, reminders and finished answers: each one plays as you pick it
         Choice(Loc.T("Alert sound"), Services.NotificationSoundService.Choices.Select(c => (c.Key, Loc.T(c.Name))).ToArray(),
             () => _s.AlertSound, v => { _s.AlertSound = v; _notch.PrefPlayAlert(v); });
@@ -1834,6 +1836,48 @@ public sealed partial class PreferencesWindow : Window
             list.Children.Add(g);
         }
         _content.Children.Add(CardOf(list));
+    }
+
+    /// <summary>
+    /// How long alerts stay: each its own (as Pixo sets them), or one length for all, from 0.1 s to 30 s on a slider
+    /// that's finer at the short end (a tenth of a second there, whole seconds past 10).
+    /// </summary>
+    void AlertLength()
+    {
+        Label(Loc.T("Alert length"));
+        var box = new StackPanel();
+        var g = new Grid { Height = 48, Margin = new Thickness(16, 0, 16, 0) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(176) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        g.Children.Add(new TextBlock { Text = Loc.T("Stays for"), FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Text, VerticalAlignment = VerticalAlignment.Center });
+        var shown = new TextBlock { FontSize = 12.5, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, FlowDirection = FlowDirection.LeftToRight };
+        System.Windows.Documents.Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
+        const double Min = 0.1, Max = 30;
+        static double At(double f)
+        {
+            double v = Min * Math.Pow(Max / Min, Math.Clamp(f, 0, 1));
+            return v < 10 ? Math.Round(v, 1) : Math.Round(v);
+        }
+        static string Fmt(double v) => (v < 10 ? v.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) : v.ToString("0", System.Globalization.CultureInfo.CurrentCulture)) + " s";
+        double value = Math.Clamp(_s.AlertSeconds, Min, Max);
+        shown.Text = Fmt(value);
+        var slider = new PillSlider { TrackBrush = Frozen(P.Off), Height = 20, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 0, 12, 0), FillBrush = Text };
+        slider.Value = Math.Log(value / Min) / Math.Log(Max / Min);
+        slider.ValueChanged += f => shown.Text = Fmt(At(f));
+        slider.ValueCommitted += f => { _s.AlertSeconds = At(f); _s.Save(); Saved(); };
+        AutomationName(slider, Loc.T("Stays for"));
+        Grid.SetColumn(slider, 1);
+        g.Children.Add(slider);
+        Grid.SetColumn(shown, 2);
+        g.Children.Add(shown);
+        void Enable(bool on) { g.Opacity = on ? 1 : 0.45; g.IsEnabled = on; }
+        Enable(_s.AlertSame);
+        box.Children.Add(RowView(new Row(Sec.Alerts, "", "Same length for every alert", "Off: each one stays as long as it needs. Calls ringing and the volume bar keep their own",
+            () => _s.AlertSame, v => { _s.AlertSame = v; Enable(v); })));
+        box.Children.Add(Divider());
+        box.Children.Add(g);
+        _content.Children.Add(CardOf(box));
     }
 
     /// <summary>A row with a slider in percent: it changes the notch live while you drag, and is saved when you let go.</summary>

@@ -294,6 +294,8 @@ public partial class NotchWindow
     {
         KeepAlert(kind, title, subtitle); // the ones worth looking back on, in Notifs & alerts (NotchWindow.AlertCalm)
         seconds = CalmSeconds(kind, level, force, seconds);
+        // your own length for every alert (Settings → Alerts); not the volume / brightness bars, nor a call still ringing
+        if (_settings.AlertSame && level == null && kind != "ring") seconds = Math.Clamp(_settings.AlertSeconds, 0.1, 30);
         var req = new OsdRequest(kind, glyph, level, title, subtitle, right, art, glyphBrush, battery, seconds, force, prio, onClick, onWheel, motion, Look: look, MustShow: mustShow);
         if (level == null && kind is not ("media" or "volume" or "brightness")) RainFreeze(); // a message: the rain holds its breath
         if (SilencedByMeeting(kind, force)) return;
@@ -320,7 +322,7 @@ public partial class NotchWindow
             // an important pop-up got interrupted early: show it again afterwards
             // (not when it's the same app's news, now told on the new one)
             if ((fresh || Sticky(_osd)) && _osd.Priority >= Prio.Normal && !_osdHover && req.Replaces != _osd.Kind)
-                Enqueue(_osd with { Seconds = Math.Max(Sticky(_osd) ? 3 : 1.6, _osd.Seconds - elapsed), Motion = Motion.None }, front: true);
+                Enqueue(_osd with { Seconds = Math.Max(_settings.AlertSame ? 0.1 : Sticky(_osd) ? 3 : 1.6, _osd.Seconds - elapsed), Motion = Motion.None }, front: true);
         }
         Present(req);
     }

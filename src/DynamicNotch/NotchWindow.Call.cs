@@ -152,7 +152,7 @@ public partial class NotchWindow
         if (path == null) name = packaged ? parts.FirstOrDefault()?.Split('.').Last() ?? "Call" : System.IO.Path.GetFileNameWithoutExtension(key);
 
         bool switched = _call != null;
-        bool answered = !switched && (Ringing || (DateTime.UtcNow - _answeredAt).TotalSeconds < 20);
+        bool answered = !switched && (Ringing || (DateTime.UtcNow - _answeredAt).TotalSeconds < 20 || (DateTime.UtcNow - _ringEndedAt).TotalSeconds < 20);
         if (!switched) { ResetPriority(); StopRinging(); } // a new call takes the front; the ringing is over
         _call = new CallState(key, name, icon, path, switched ? _call!.Started : DateTime.UtcNow);
         _callTick.Start();
@@ -171,10 +171,11 @@ public partial class NotchWindow
             new("", Loc.T("Calls page"), () => ExpandTo(CallsPage)),
         }, null);
         if ((DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < 20) return; // already going when Pixo started: nothing to tell
-        ShowOsd("call", icon == null ? "" : null, null, _cyber && answered ? Loc.T("LINK ESTABLISHED") : "On a call", name, null, art: icon, glyphBrush: Green,
-            seconds: endLook != null ? 6 : 2.6, motion: Motion.Pulse, onClick: () => ExpandTo(0), look: endLook);
+        // answered from its ring: the ring card was the notice, the call shows in the closed notch now (no second card)
+        if (answered) { if (_cyber) CyberGlitch(strong: false); return; }
+        ShowOsd("call", icon == null ? "" : null, null, "On a call", name, null, art: icon, glyphBrush: Green,
+            seconds: endLook != null ? 3.5 : 2.4, motion: Motion.Pulse, onClick: () => ExpandTo(0), look: endLook);
         After(320, () => { if (_mode == Mode.Osd && _osd?.Kind == "call") { CardOpen(); ApplyShape(); } }); // End call is there from the start
-        if (_cyber && answered) CyberGlitch(strong: false);
     }
 
     void EndCall()

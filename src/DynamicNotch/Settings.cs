@@ -71,6 +71,10 @@ public sealed class Settings
     public Dictionary<string, DateTime> ChatsCleared { get; set; } = new();
     /// <summary>Calm alerts: shorter pop-ups; offers and floods don't pop up (the face glances, they wait in Notifs &amp; alerts).</summary>
     public bool CalmAlerts { get; set; } = true;
+    /// <summary>Every alert and notification stays the same time (<see cref="AlertSeconds"/>); off: each its own.</summary>
+    public bool AlertSame { get; set; }
+    /// <summary>How long each alert stays when <see cref="AlertSame"/> is on, in seconds (0.1 to 30).</summary>
+    public double AlertSeconds { get; set; } = 3;
     /// <summary>Back on Home after a while: one short line beside the face (new messages, someone waiting, a reminder soon).</summary>
     public bool FaceHints { get; set; }
     /// <summary>Apps whose notifications never pop up (kept in Notifs &amp; alerts; the face glances), in lower case.</summary>

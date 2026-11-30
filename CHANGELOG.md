@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.3] — 2026-11-30
+
+- Choose how long alerts and notifications stay in the notch, from 0.1 s to 30 s, in Settings → Alerts → Alert
+  length.
+- Calls are calmer: once you answer, the ringing card simply goes and the call shows in the notch, with no second
+  card. The ringing card also leaves sooner when the caller hangs up.
+
 ## [1.0.2] — 2026-11-29
 
 - A new Downloads page: paste a link and get the video, the music, every picture on the page, the page itself as a
