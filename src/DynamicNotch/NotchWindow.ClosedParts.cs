@@ -232,10 +232,30 @@ public partial class NotchWindow
     /// <summary>The closed notch's width with its parts (0: no parts).</summary>
     double PartsWidthNow => PartsShown ? _partsWidth : 0;
 
+    /// <summary>
+    /// The line's colour: the cover's; with a colourless cover (or none), the app's own (Spotify green, YouTube red…),
+    /// else your accent, else Pixo's blue: never plain white.
+    /// </summary>
+    Color LineInk()
+    {
+        if (_media.Accent != Colors.White) return _media.Accent;
+        string app = (_media.SourceApp ?? "").ToLowerInvariant(), title = _media.Title ?? "";
+        Color? own = app.Contains("spotify") ? Color.FromRgb(0x1E, 0xD7, 0x60)
+            : app.Contains("applemusic") || app.Contains("music.ui") ? Color.FromRgb(0xFA, 0x2D, 0x48)
+            : app.Contains("deezer") ? Color.FromRgb(0xA2, 0x38, 0xFF)
+            : app.Contains("soundcloud") ? Color.FromRgb(0xFF, 0x55, 0x00)
+            : app.Contains("vlc") ? Color.FromRgb(0xFF, 0x88, 0x00)
+            : app.Contains("youtube") || title.EndsWith("YouTube", StringComparison.OrdinalIgnoreCase) ? Color.FromRgb(0xFF, 0x30, 0x40)
+            : null;
+        if (own is { } o) return o;
+        if (CustomAccent is { } mine && mine != Colors.White) return mine;
+        return Color.FromRgb(0x0A, 0x84, 0xFF);
+    }
+
     void LineProgressTick()
     {
         if (_lineFill == null || _lineScale == null) return;
-        var c = _media.Accent;
+        var c = LineInk();
         if (_lineFill.Background is not SolidColorBrush b || b.Color != c) _lineFill.Background = Frozen(new SolidColorBrush(c));
         double total = _media.Duration.TotalSeconds;
         if (total <= 0) return;

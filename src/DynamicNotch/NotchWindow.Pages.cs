@@ -17,9 +17,9 @@ namespace DynamicNotch;
 /// <summary>Swipeable pages: Home, Flow, Search, Calls, System, Tools, Terminal, Clipboard &amp; Files, Colors and Settings.</summary>
 public partial class NotchWindow
 {
-    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads" };
+    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone" };
     /// <summary>The order pages come in by default, left to right (each keeps its own number: Calls is 6, shown fourth).</summary>
-    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 6, 1, 12, 11, 2, 9, 10, 14, 3, 4, 5 };
+    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 15, 6, 1, 12, 11, 2, 9, 10, 14, 3, 4, 5 };
     int[]? _pageOrder;
     /// <summary>The order you chose in Preferences (Home always first; pages new since then take their usual place).</summary>
     int[] PageOrder => _pageOrder ??= MakePageOrder();
@@ -100,7 +100,8 @@ public partial class NotchWindow
         _pageEls[AiUsagePage] = BuildAiUsagePage();     // your AI limits and what they cost (NotchWindow.AiUsage)
         _pageEls[MusicPage] = BuildMusicPage();         // the song and its lyrics (NotchWindow.Music), second in the order
         _pageEls[DownloadsPage] = BuildDownloadsPage(); // any link to a file (NotchWindow.Downloads)
-        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage, DownloadsPage }) PagesStrip.Children.Add(_pageEls[p]);
+        _pageEls[PhonePage] = BuildPhonePage(); // photos and files from your phone, over Wi-Fi (NotchWindow.PhoneLink)
+        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage, DownloadsPage, PhonePage }) PagesStrip.Children.Add(_pageEls[p]);
         // every page in a slot of its own width: out of view, its content sleeps (no layout, nothing drawn), the slot holds
         // its place in the strip (thirteen pages laid out on every pass made the first opening and big layouts slow)
         for (int p = 0; p < _pageEls.Length; p++)
@@ -428,7 +429,7 @@ public partial class NotchWindow
         var litBrush = Frozen(lit);
         bool cy = _cyber;
         // Neon: a touch tighter and higher (clear of the frame's step), cyan icons, the page on a slanted solid plate
-        double cell = cy ? 24 : 28;
+        double cell = Math.Min(cy ? 24 : 28, _dotW); // (many pages: narrower, see ApplyPageVisibility)
         var margin = new Thickness(0, cy ? 0 : 2, 0, cy ? 3 : 1);
         if (Dots.Margin != margin) Dots.Margin = margin;
         Brush idle = cy ? CyCyanBrush : Brushes.White, onIcon = cy ? Frozen(CyNight) : litBrush;
@@ -485,7 +486,7 @@ public partial class NotchWindow
     // ───────────── the page bar ─────────────
 
     /// <summary>One icon per page, by page number (Home, System, Tools, Clipboard &amp; Files, Colors, Settings, Calls, Work).</summary>
-    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896" };
+    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896", "\uE8EA" };
 
     Border? _barLit, _barPlate, _barTag;
     int _barShown = -1;
@@ -496,7 +497,8 @@ public partial class NotchWindow
     static readonly DependencyProperty BarTProperty = DependencyProperty.Register("BarT", typeof(double), typeof(NotchWindow),
         new PropertyMetadata(0.0, (d, e) => ((NotchWindow)d).BarStep((double)e.NewValue)));
 
-    double BarCap => _cyber ? 22 : 26;
+    double _dotW = 28; // each page icon's width (NotchWindow.Prefs.ApplyPageVisibility)
+    double BarCap => Math.Min(_cyber ? 22 : 26, _dotW - 2);
 
     /// <summary>The capsule's left and right edge when it sits on a page's icon (in the panel's space).</summary>
     (double L, double R)? BarSpanOf(int page)
@@ -733,6 +735,7 @@ public partial class NotchWindow
         if (page == AiUsagePage) OnAiUsageShown();
         if (page == MusicPage) OnMusicShown(); else MusicHidden();
         if (page == DownloadsPage) OnDownloadsShown();
+        if (page == PhonePage) OnPhoneShown();
         BusyWith(""); // done: a later freeze isn't this page's (the log names what was really running)
     }
 

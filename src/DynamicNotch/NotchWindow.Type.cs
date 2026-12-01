@@ -78,12 +78,16 @@ public partial class NotchWindow
     /// <summary>How sharp the notch's text is drawn.</summary>
     void ApplyTextSharpness()
     {
+        // Standard: letters fitted to the screen's pixels where pixels are big (100–125 %, where free-floating letters
+        // look soft), and laid out freely where they're small enough not to show it (150 % and up)
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var standard = dpi < 1.4 ? TextFormattingMode.Display : TextFormattingMode.Ideal;
         var (mode, render, hint) = _settings.TextSharpness switch
         {
             "soft" => (TextFormattingMode.Ideal, TextRenderingMode.Grayscale, TextHintingMode.Animated),
             "sharp" => (TextFormattingMode.Display, TextRenderingMode.Grayscale, TextHintingMode.Fixed),
             "crisp" => (TextFormattingMode.Display, TextRenderingMode.Aliased, TextHintingMode.Fixed),
-            _ => (TextFormattingMode.Ideal, TextRenderingMode.Grayscale, TextHintingMode.Fixed),
+            _ => (standard, TextRenderingMode.Grayscale, TextHintingMode.Fixed),
         };
         TextOptions.SetTextFormattingMode(this, mode);
         TextOptions.SetTextRenderingMode(this, render);

@@ -435,6 +435,7 @@ public partial class NotchWindow
         _muRepeatOne.Visibility = _media.Repeat == "one" ? Visibility.Visible : Visibility.Collapsed;
         _muRepeatOne.Foreground = Frozen(accent);
         if (_muProgress.FillBrush is not SolidColorBrush fb || fb.Color != accent) _muProgress.FillBrush = Frozen(accent);
+        MuTintLyrics();
         _muProgress.IsInteractive = _media.CanSeek;
         _muProgress.Cursor = _media.CanSeek ? Cursors.Hand : Cursors.Arrow;
         _muProgress.Live = _media.IsPlaying && MusicVisible && !Eco; // (the wave flows only while the song plays, on screen)
@@ -713,6 +714,8 @@ public partial class NotchWindow
                 _muLineEls.Add(t);
             }
             _muLines.Children.Add(new Border { Height = 60 }); // (room after the last line, so it can come to the middle)
+            _muLyricInk = null;
+            MuTintLyrics();
             if (!Eco) _muLines.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { _muLine = -2; MusicTick(); if (_muLine == -2 || _muLine == -1) MuFollow(-1, animate: false); });
             return;
@@ -729,6 +732,36 @@ public partial class NotchWindow
             _muLines.Children.Add(t);
         }
         _muLines.Children.Add(new Border { Height = 40 });
+        _muLyricInk = null;
+        MuTintLyrics();
+    }
+
+    string? _muLyricInk;
+
+    /// <summary>
+    /// The words in the song's own light: white leaning a third of the way toward the cover's colour, drifting along the
+    /// line toward its second colour; a cover without colour (or Neon, with its own) keeps the plain ink. One brush for
+    /// every line, made when the song or its cover changes: nothing more to do while it plays.
+    /// </summary>
+    void MuTintLyrics()
+    {
+        bool tint = !_cyber && _media.Art != null && _media.Accent != Colors.White;
+        string key = tint ? $"{_media.Accent}|{_media.Accent2}|{MuInk}" : "ink|" + MuInk;
+        if (key == _muLyricInk || _muLines == null) return;
+        _muLyricInk = key;
+        Brush ink;
+        if (!tint) ink = Frozen(MuInk);
+        else
+        {
+            static Color Toward(Color from, Color to, double k) => Color.FromRgb((byte)(from.R + (to.R - from.R) * k), (byte)(from.G + (to.G - from.G) * k), (byte)(from.B + (to.B - from.B) * k));
+            var a = Toward(MuInk, _media.Accent, 0.34);
+            var b = Toward(MuInk, _media.Accent2, 0.22);
+            var g = new LinearGradientBrush(a, b, 0) { MappingMode = BrushMappingMode.RelativeToBoundingBox };
+            g.Freeze();
+            ink = g;
+        }
+        foreach (var t in _muLines.Children.OfType<TextBlock>()) if (t.Foreground is not SolidColorBrush { Color: var c } || c != MuSoft) t.Foreground = ink; // (the "not timed" note keeps its grey)
+        if (_muBigLine != null) _muBigLine.Foreground = ink;
     }
 
     TextBlock MuLyricLine(string text, double size, bool stage) => new()
@@ -782,6 +815,7 @@ public partial class NotchWindow
         double anchor = MuView == "stage" ? 0.46 : 0.38;
         double y = -(top + el.ActualHeight / 2) + hostH * anchor;
         if (line < 0) y = hostH * anchor - el.ActualHeight / 2; // (before the first line: it waits at the anchor)
+        y = Math.Round(y); // (resting between two pixels, the words would look soft)
         if (!animate || Eco)
         {
             _muShift.BeginAnimation(TranslateTransform.YProperty, null);

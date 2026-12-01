@@ -89,7 +89,7 @@ public partial class NotchWindow
     // ───────────── optional pages ─────────────
 
 
-    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage || page == DownloadsPage) && _settings.HiddenPages.Contains(page);
+    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage || page == DownloadsPage || page == PhonePage) && _settings.HiddenPages.Contains(page);
 
     /// <summary>The pages after Home, in your order (Preferences → Pages).</summary>
     internal IReadOnlyList<int> PrefPageOrder => PageOrder.Skip(1).ToList();
@@ -154,6 +154,10 @@ public partial class NotchWindow
             if (((UIElement?)_pageCells[i] ?? _pageEls[i]) is { } slot) slot.Visibility = vis; // (the slot: a page switched off takes no room)
             if (i < _dots.Count && _dots[i].Parent is UIElement hit) hit.Visibility = vis;
         }
+        // the page bar's icons share its width (28 px each at most): with many pages none falls past the rounded corners
+        int shown = Enumerable.Range(0, PageNames.Length).Count(i => !PageHidden(i));
+        _dotW = Math.Clamp(Math.Floor(376.0 / Math.Max(1, shown)), 20, 28);
+        foreach (var icon in _dots) icon.Width = _dotW;
         CyberArtPages();
         GoToPage(PageHidden(_page) ? 0 : _page, instant: true);
     }

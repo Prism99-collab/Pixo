@@ -612,6 +612,13 @@ public partial class NotchWindow
                     SearchTab(2, animate: false);
                     return;
                 }
+                if (open.StartsWith("phone-look:"))
+                {
+                    // the Phone page as pictures, ready and receiving (DYNAMICNOTCH_OPEN=phone-look:<folder>); nothing shows, nothing listens
+                    string pdir = open[11..];
+                    After(3000, () => PhoneLook(pdir));
+                    return;
+                }
                 if (open.StartsWith("page-shots:"))
                 {
                     // every page as it is, drawn to a picture each (DYNAMICNOTCH_OPEN=page-shots:<folder>), for a look at the

@@ -47,6 +47,7 @@ open the control center, then swipe between its pages:
 | Terminal | A PowerShell in the notch that keeps your folder and last commands |
 | Converter | Units and currencies, both ways at once, rates kept for offline |
 | Downloads | Videos, music, pictures, pages and files from a link, with a picture and progress for each |
+| Phone | Scan a code with your phone: its photos, videos, files and links come over your Wi-Fi, and files go back |
 | Clipboard & Files | Shelf, clipboard history, recent downloads and screenshots |
 | Colors | The notch's colour studio |
 | Settings | Every option |

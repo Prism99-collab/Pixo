@@ -196,8 +196,7 @@ public sealed class MediaService
         try { bytes = await ReadAllAsync(props.Thumbnail); } catch { }
         ImageSource? art = bytes == null ? null : await Task.Run(() => DecodeSmall(bytes, 96));
         if (version != p.Version) return;
-        p.Title = props.Title ?? "";
-        p.Artist = string.IsNullOrEmpty(props.Artist) ? props.AlbumArtist ?? "" : props.Artist;
+        (p.Title, p.Artist) = MediaTidy.Tidy(props.Title, string.IsNullOrEmpty(props.Artist) ? props.AlbumArtist : props.Artist, MediaTidy.IsBrowser(p.AppId));
         p.Art = art;
         PlayersChanged?.Invoke();
         SyncWeb(); // its title is known now: the same tab from the extension stays hidden
@@ -222,7 +221,7 @@ public sealed class MediaService
     /// <summary>The tab Windows already shows (the browser's own session) stays Windows': it has the cover and all buttons.</summary>
     bool ShownByWindows(WebTab t)
     {
-        string title = Norm(t.Title);
+        string title = Norm(MediaTidy.Tidy(t.Title, t.Artist, true).Title);
         if (title.Length < 3) return false;
         return _players.Any(p => p.Session != null && Norm(p.Title) is { Length: >= 3 } pt && (pt == title || title.Contains(pt) || pt.Contains(title)));
     }
@@ -250,13 +249,14 @@ public sealed class MediaService
                 _players.Add(p);
                 changed = true;
             }
-            else if (p.Web != t)
+            var (tt, ta) = MediaTidy.Tidy(t.Title, t.Artist, true);
+            if (p.Web != t)
             {
-                if (p.Title != t.Title || p.Playing != t.Playing) changed = true;
+                if (p.Title != tt || p.Playing != t.Playing) changed = true;
                 p.Web = t;
             }
-            p.Title = t.Title;
-            p.Artist = t.Artist.Length > 0 ? t.Artist : t.Site;
+            p.Title = tt;
+            p.Artist = ta.Length > 0 ? ta : t.Site;
             if (t.Playing && !p.Playing && !ReferenceEquals(_webFront, p)) started = true; // a tab just started
             p.Playing = t.Playing;
             string pics = $"{t.Art}|{t.Icon}";
@@ -312,9 +312,10 @@ public sealed class MediaService
     void ApplyWeb(Player p)
     {
         if (p.Web is not { } t) return;
-        bool newTrack = t.Title != Title;
-        Title = t.Title;
-        Artist = t.Artist.Length > 0 ? t.Artist : t.Site;
+        var (tt, ta) = MediaTidy.Tidy(t.Title, t.Artist, true);
+        bool newTrack = tt != Title;
+        Title = tt;
+        Artist = ta.Length > 0 ? ta : t.Site;
         IsPlaying = t.Playing;
         if (IsPlaying) _pauseHold?.Stop();
         Duration = TimeSpan.FromSeconds(t.Dur);
@@ -373,7 +374,7 @@ public sealed class MediaService
             bmp.StreamSource = new MemoryStream(data);
             bmp.EndInit();
             bmp.Freeze();
-            return bmp;
+            return MediaTidy.Unbar(bmp);
         }
         catch { return null; }
     }
@@ -568,11 +569,14 @@ public sealed class MediaService
         catch { return; }
         if (props == null || version != _version) return;
 
-        string title = props.Title ?? "", artist = props.Artist ?? "";
-        if (string.IsNullOrEmpty(artist)) artist = props.AlbumArtist ?? "";
+        string sourceApp = "";
+        try { sourceApp = session.SourceAppUserModelId ?? ""; } catch { }
+        var (title, artist) = MediaTidy.Tidy(props.Title, string.IsNullOrEmpty(props.Artist) ? props.AlbumArtist : props.Artist, MediaTidy.IsBrowser(sourceApp));
 
         byte[]? bytes = null;
         try { bytes = await ReadAllAsync(props.Thumbnail); } catch { }
+        if (bytes == null) bytes = await MediaTidy.CoverAsync(title, artist); // no cover from the app: its album's, by name
+        if (version != _version) return;
         var (art, accent, accent2) = bytes == null ? (null, Colors.White, Color.FromRgb(0x9A, 0xA4, 0xB8)) : await Task.Run(() => Decode(bytes));
         // a browser tab took the front meanwhile (that doesn't always start a new read): this song isn't in front any more
         if (version != _version || !SameSession(session, _session)) return;
@@ -612,7 +616,7 @@ public sealed class MediaService
             bmp.EndInit();
             bmp.Freeze();
             var accent = AccentFrom(data);
-            return (bmp, accent, SecondFrom(data, accent));
+            return (MediaTidy.Unbar(bmp), accent, SecondFrom(data, accent));
         }
         catch { return (null, Colors.White, Color.FromRgb(0x9A, 0xA4, 0xB8)); }
     }
@@ -646,9 +650,32 @@ public sealed class MediaService
 
         // normalise to a bright, saturated tone so it reads well on black
         double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b));
-        if (mx <= 0 || (mx - mn) / mx < 0.18) return Colors.White;
+        if (mx <= 0 || (mx - mn) / mx < 0.18) return StrongestHue(px) ?? Colors.White; // colours that average out to grey (a busy video frame): its strongest one
         double k = 245 / mx;
         return Color.FromRgb((byte)Math.Min(255, r * k), (byte)Math.Min(255, g * k), (byte)Math.Min(255, b * k));
+    }
+
+    /// <summary>The picture's strongest hue (of twelve, weighted by how vivid), bright; null when it has hardly any colour.</summary>
+    static Color? StrongestHue(byte[] px)
+    {
+        var weight = new double[12];
+        var sum = new double[12, 3];
+        for (int i = 0; i < px.Length; i += 4)
+        {
+            double b = px[i], g = px[i + 1], r = px[i + 2];
+            double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
+            if (max < 40 || max - min < 25) continue;
+            int bin = (int)(Hue(r, g, b) / 30) % 12;
+            double wgt = Math.Pow((max - min) / max, 2) * (max / 255);
+            weight[bin] += wgt;
+            sum[bin, 0] += r * wgt; sum[bin, 1] += g * wgt; sum[bin, 2] += b * wgt;
+        }
+        int best = 0;
+        for (int k = 1; k < 12; k++) if (weight[k] > weight[best]) best = k;
+        if (weight[best] < 0.15) return null;
+        double rr = sum[best, 0] / weight[best], gg = sum[best, 1] / weight[best], bb2 = sum[best, 2] / weight[best];
+        double k2 = 245 / Math.Max(1, Math.Max(rr, Math.Max(gg, bb2)));
+        return Color.FromRgb((byte)Math.Min(255, rr * k2), (byte)Math.Min(255, gg * k2), (byte)Math.Min(255, bb2 * k2));
     }
 
     /// <summary>

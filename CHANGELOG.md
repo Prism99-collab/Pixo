@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.4] — 2026-12-01
+
+- A new Phone page. Scan its code with your phone's camera, and photos, videos, files, text and links come to your PC
+  over your Wi-Fi, with nothing to install on the phone and nothing going through the internet. Pick what to send,
+  look it over, then send it with a live bar for each file. Files you drop on the page (or what you copied) go the
+  other way, ready to save on the phone. Everything arrives dated the moment it arrives. Options in Settings → Phone.
+- What's playing reads better: "Artist - Song (Official Video)" becomes the song by the artist, video thumbnails lose
+  their black bars, and a song with no cover gets its album's.
+- The song's progress on the thin line takes the song's colour, and the lyrics take a soft tint of the cover.
+- Sharper text and pictures on 100–125% screens.
+- The page icons at the bottom always fit, however many pages you show.
+
 ## [1.0.3] — 2026-11-30
 
 - Choose how long alerts and notifications stay in the notch, from 0.1 s to 30 s, in Settings → Alerts → Alert

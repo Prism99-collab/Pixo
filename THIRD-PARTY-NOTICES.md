@@ -59,6 +59,11 @@ the GNU General Public License v3 (the full text is in `Tools/BatteryHub/LICENSE
 - BatteryHub source: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor (tag v1.1.0)
 - HeadsetControl source: https://github.com/Sapd/HeadsetControl (4.3.0, also attached to BatteryHub's v1.1.0 release)
 
+## QRCoder (the Phone page)
+
+Pixo uses QRCoder by Raffael Herrmann and contributors to work out the squares of the Phone page's code (Pixo draws
+them itself). MIT License. Source: https://github.com/codebude/QRCoder
+
 ## yt-dlp, FFmpeg and QuickJS (the Downloads page)
 
 Pixo includes these programs, unmodified, in `Tools/Downloads`. They run as separate programs, started by the

@@ -53,7 +53,7 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
@@ -67,6 +67,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Ai, "\uE8BD", "AI chat", "The assistant in the search: key, model, how it answers, what it may do"),
         (Sec.Calls, "\uE717", "Calls", "The Calls page, and what happens when a call starts"),
         (Sec.Downloads, "\uE896", "Downloads", "Where files go, and the videos' and music's quality"),
+        (Sec.Phone, "\uE8EA", "Phone", "Photos and files from your phone over Wi-Fi, and back"),
         (Sec.Alerts, "", "Alerts", "What the notch tells you, and the smart helpers"),
         (Sec.Pages, "", "Pages", "Choose the pages of the control center"),
         (Sec.Shortcuts, "", "Shortcuts", "Keys and gestures"),
@@ -394,6 +395,7 @@ public sealed partial class PreferencesWindow : Window
             case Sec.Ai: AiSectionView(); break;
             case Sec.Calls: CallsSection(); break;
             case Sec.Downloads: DownloadsSection(); break;
+            case Sec.Phone: PhoneSection(); break;
             case Sec.About: About(); break;
         }
         if (keepAt >= 0)
@@ -550,6 +552,7 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.Pages, "\uE8AB", "Converter", "Units and currencies, both ways at once, the rates kept for offline", () => !_s.HiddenPages.Contains(10), v => _notch.PrefSetPage(10, v), Page: 10),
         new(Sec.Pages, "\uE706", "Weather", "Now, the next hours and the week for a place you choose, asked only while the page is open", () => !_s.HiddenPages.Contains(11), v => _notch.PrefSetPage(11, v), Page: 11),
         new(Sec.Pages, "\uE8D6", "Music", "The song with its words in time, its cover and every control; the words come from LRCLIB, an open lyrics library", () => !_s.HiddenPages.Contains(13), v => _notch.PrefSetPage(13, v), Page: 13),
+        new(Sec.Pages, "\uE8EA", "Phone", "Scan a code with your phone: its photos and files come here over Wi-Fi", () => !_s.HiddenPages.Contains(15), v => _notch.PrefSetPage(15, v), Page: 15),
         new(Sec.Pages, "\uE896", "Downloads", "Paste any link: videos and music from 1,800 sites, every picture on a page, a page as PDF, any file", () => !_s.HiddenPages.Contains(14), v => _notch.PrefSetPage(14, v), Page: 14),
         new(Sec.Pages, "\uE9D9", "AI usage", "Your Claude Code and ChatGPT limits, how fast you use them, and what Claude Code cost today and this week, read on this PC", () => !_s.HiddenPages.Contains(12), v => _notch.PrefSetPage(12, v), Page: 12),
         new(Sec.Pages, "", "Clipboard & Files", "Copy history, the shelf and recent files", () => !_s.HiddenPages.Contains(3), v => _notch.PrefSetPage(3, v), Page: 3),
@@ -642,6 +645,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Ai, "Your chats", "chats history delete folder"),
         (Sec.Calls, "Quick replies", "replies messages call chat"),
         (Sec.Downloads, "Where", "folder downloads location save"),
+        (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer"),
         (Sec.Downloads, "Videos and music", "quality 4k 1080p 720p resolution mp3 m4a audio video youtube tiktok instagram images pictures page pdf html file"),
         (Sec.Downloads, "The tools", "yt-dlp ffmpeg quickjs version licence source"),
         (Sec.Pages, "Shown in the control center, in this order", "pages order hide show music lyrics"),
@@ -1907,6 +1911,73 @@ public sealed partial class PreferencesWindow : Window
     }
 
     /// <summary>Downloads: where files go, how sharp videos are, what music is saved as, how many at once, and the tools that do it.</summary>
+    /// <summary>The Phone page: where files go, what happens when they arrive, how long it keeps listening, the code.</summary>
+    void PhoneSection()
+    {
+        Label(Loc.T("Where"));
+        var where = new Grid { MinHeight = 52, Margin = new Thickness(16, 8, 12, 8) };
+        where.ColumnDefinitions.Add(new ColumnDefinition());
+        where.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(new TextBlock { Text = Loc.T("Folder"), FontSize = 13, FontWeight = FontWeights.Medium });
+        string Shown() => string.IsNullOrWhiteSpace(_s.PhoneFolder) ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") : _s.PhoneFolder;
+        var path = new TextBlock { Text = Shown(), FontSize = 11.5, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 12, 0), FlowDirection = FlowDirection.LeftToRight };
+        words.Children.Add(path);
+        where.Children.Add(words);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var change = PillButton(null, Loc.T("Change"), () =>
+        {
+            var dlg = new Microsoft.Win32.OpenFolderDialog { Title = Loc.T("Where should files from your phone go?"), InitialDirectory = System.IO.Directory.Exists(Shown()) ? Shown() : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+            if (dlg.ShowDialog(this) != true) return;
+            _s.PhoneFolder = dlg.FolderName;
+            _s.Save();
+            path.Text = Shown();
+            _notch.PrefPhoneChanged();
+            Saved();
+        }, primary: false);
+        change.Margin = new Thickness(0, 0, 8, 0);
+        buttons.Children.Add(change);
+        buttons.Children.Add(PillButton(null, Loc.T("Open"), () => { try { System.IO.Directory.CreateDirectory(Shown()); Launch(Shown()); } catch { } }, primary: false));
+        Grid.SetColumn(buttons, 1);
+        where.Children.Add(buttons);
+        var whereCard = new StackPanel();
+        whereCard.Children.Add(where);
+        whereCard.Children.Add(Divider());
+        whereCard.Children.Add(RowView(new Row(Sec.Phone, "\uE7E7", "Tell me when files arrive", "A notice in the notch with the first picture; a click shows them", () => _s.PhoneNotify, v => { _s.PhoneNotify = v; _s.Save(); })));
+        whereCard.Children.Add(Divider());
+        whereCard.Children.Add(RowView(new Row(Sec.Phone, "\uE8C8", "Text goes on the clipboard", "Text or a link sent from the phone, ready to paste", () => _s.PhoneCopyText, v => { _s.PhoneCopyText = v; _s.Save(); })));
+        _content.Children.Add(CardOf(whereCard));
+
+        Label(Loc.T("When something arrives"));
+        Choice(Loc.T("Then"), new[] { ("nothing", Loc.T("Nothing more")), ("open", Loc.T("Open it")), ("folder", Loc.T("Show it in its folder")) },
+            () => _s.PhoneOpen, v => { _s.PhoneOpen = v; _s.Save(); }, desc: Loc.T("For several at once, the folder opens once"));
+
+        Label(Loc.T("Receiving"));
+        Choice(Loc.T("Stop after"), new[] { ("15", Loc.T("15 min of quiet")), ("60", Loc.T("1 hour of quiet")), ("0", Loc.T("Never")) },
+            () => _s.PhoneStopAfter.ToString(), v => { _s.PhoneStopAfter = int.Parse(v); _s.Save(); }, desc: Loc.T("Counted once you leave the page; it starts again when you come back"));
+        var code = new StackPanel();
+        code.Children.Add(RowView(new Row(Sec.Phone, "\uE72E", "Keep the same code", "A bookmark on your phone keeps working; off: a new code each time", () => _s.PhoneKeepCode, v => { _s.PhoneKeepCode = v; _s.Save(); })));
+        code.Children.Add(Divider());
+        var fresh = new Grid { Margin = new Thickness(16, 10, 12, 10) };
+        fresh.ColumnDefinitions.Add(new ColumnDefinition());
+        fresh.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var fw = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        fw.Children.Add(new TextBlock { Text = Loc.T("A new code now"), FontSize = 13, FontWeight = FontWeights.Medium });
+        fw.Children.Add(new TextBlock { Text = Loc.T("The old address stops working at once"), FontSize = 11.5, Foreground = Dim, Margin = new Thickness(0, 2, 12, 0) });
+        fresh.Children.Add(fw);
+        var newCode = PillButton(null, Loc.T("New code"), () => { _notch.PhoneNewCode(); Saved(); }, primary: false);
+        Grid.SetColumn(newCode, 1);
+        fresh.Children.Add(newCode);
+        code.Children.Add(fresh);
+        _content.Children.Add(CardOf(code));
+        var note = new TextBlock
+        {
+            Text = Loc.T("Only phones on the same Wi-Fi, with the code, can reach it; nothing goes through the internet. Windows may ask once to let Pixo through its firewall: allow it on private networks."),
+            FontSize = 11.5, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 4, 0), LineHeight = 17,
+        };
+        _content.Children.Add(note);
+    }
+
     void DownloadsSection()
     {
         Label(Loc.T("Where"));

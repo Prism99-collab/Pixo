@@ -234,7 +234,8 @@ public partial class NotchWindow : Window
         };
         _alertEventHook = SetWinEventHook(EVENT_SYSTEM_ALERT, EVENT_SYSTEM_ALERT, IntPtr.Zero, _alertEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
-        DpiChanged += (_, _) => PositionWindow();
+        DpiChanged += (_, _) => { PositionWindow(); ApplyTextSharpness(); }; // (moved to a screen of another scale: its own text fitting)
+        RenderOptions.SetBitmapScalingMode(Expanded, BitmapScalingMode.HighQuality); // covers, icons and pictures drawn smaller than they are: smooth, not jagged or soft
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerMode;

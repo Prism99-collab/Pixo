@@ -71,6 +71,21 @@ public sealed class Settings
     public Dictionary<string, DateTime> ChatsCleared { get; set; } = new();
     /// <summary>Calm alerts: shorter pop-ups; offers and floods don't pop up (the face glances, they wait in Notifs &amp; alerts).</summary>
     public bool CalmAlerts { get; set; } = true;
+    // ── the Phone page (NotchWindow.PhoneLink, Services/PhoneLink)
+    /// <summary>Receiving from the phone when the page opens.</summary>
+    public bool PhoneOn { get; set; } = true;
+    /// <summary>Where files from the phone go ("" : the Downloads folder).</summary>
+    public string PhoneFolder { get; set; } = "";
+    /// <summary>When something arrives: "nothing", "open" (it opens) or "folder" (its folder, with it selected).</summary>
+    public string PhoneOpen { get; set; } = "nothing";
+    public bool PhoneCopyText { get; set; } = true;
+    public bool PhoneNotify { get; set; } = true;
+    /// <summary>Minutes of quiet (the page not open) before it stops receiving; 0: never.</summary>
+    public int PhoneStopAfter { get; set; } = 15;
+    /// <summary>The same code every time (a bookmark on the phone keeps working); off: a new one each time.</summary>
+    public bool PhoneKeepCode { get; set; }
+    public string PhoneToken { get; set; } = "";
+    public int PhonePort { get; set; } = 48654;
     /// <summary>Every alert and notification stays the same time (<see cref="AlertSeconds"/>); off: each its own.</summary>
     public bool AlertSame { get; set; }
     /// <summary>How long each alert stays when <see cref="AlertSame"/> is on, in seconds (0.1 to 30).</summary>

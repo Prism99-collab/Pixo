@@ -403,6 +403,28 @@ if (File.Exists(feedback))
     Check(Converter.Format(1234567.891) == "1234568" && Converter.Format(0.000123456789) == "0.000123457", $"six significant digits, no exponent in the usual range (got {Converter.Format(1234567.891)}, {Converter.Format(0.000123456789)})");
     var rates = new Fx.Rates("2026-11-27", new() { ["EUR"] = 1, ["USD"] = 1.05, ["MAD"] = 10.5 }, DateTime.UtcNow);
     Check(Fx.Convert(rates, "USD", "MAD", 1.05) is double m && Math.Abs(m - 10.5) < 1e-9 && Fx.Convert(rates, "USD", "XXX", 1) == null, "currencies convert through the euro; an unknown code gives no answer");
+    // the Phone page: only the same network, only safe names
+    Check(PhoneLink.IsLan(System.Net.IPAddress.Parse("192.168.1.20")) && PhoneLink.IsLan(System.Net.IPAddress.Parse("10.0.0.5")) && PhoneLink.IsLan(System.Net.IPAddress.Parse("172.20.1.1")) && PhoneLink.IsLan(System.Net.IPAddress.Parse("127.0.0.1")), "private addresses may send");
+    Check(!PhoneLink.IsLan(System.Net.IPAddress.Parse("8.8.8.8")) && !PhoneLink.IsLan(System.Net.IPAddress.Parse("172.32.0.1")) && !PhoneLink.IsLan(System.Net.IPAddress.Parse("100.64.0.1")), "the internet may not");
+    Check(PhoneLink.SafeName("../../Windows/evil.exe") == "evil.exe" && PhoneLink.SafeName(@"a\b\c.jpg") == "c.jpg", $"no folders in a name (got {PhoneLink.SafeName("../../Windows/evil.exe")})");
+    Check(PhoneLink.SafeName("") == "From phone" && PhoneLink.SafeName("CON.txt") == "_CON.txt" && PhoneLink.SafeName("IMG:1?.jpg") == "IMG_1_.jpg", $"empty, reserved and forbidden names fixed (got {PhoneLink.SafeName("IMG:1?.jpg")})");
+    Check(PhoneLink.NewToken().Length == 16 && PhoneLink.NewToken() != PhoneLink.NewToken(), "a fresh code each time");
+    Check(PhoneLink.NiceName("47920045-540E-413C-A961-0123456789AB.jpeg", new DateTimeOffset(2026, 12, 1, 20, 49, 12, TimeSpan.Zero).ToUnixTimeMilliseconds()).StartsWith("Photo 2026-12-01 ") && PhoneLink.NiceName("image.MOV", 0).StartsWith("Video ") && PhoneLink.NiceName("Holiday.jpg", 0) == "Holiday.jpg",
+        $"an iPhone's made-up names become dated ones, real names stay (got {PhoneLink.NiceName("47920045-540E-413C-A961-0123456789AB.jpeg", 0)})");
+    {
+        // a photo's stored capture date, rewritten to now in place (same length, the rest untouched)
+        var ex = System.Text.Encoding.ASCII.GetBytes("JFIF..Exif..2019:05:01 10:20:30 ..x..2019:05:01 10:20:31 ..not 2019-05-01 ..");
+        var fresh = PhoneLink.FreshExif((byte[])ex.Clone(), new DateTime(2026, 12, 1, 21, 15, 0));
+        string ft = System.Text.Encoding.ASCII.GetString(fresh);
+        Check(fresh.Length == ex.Length && ft.Contains("2026:12:01 21:15:00 ..x..2026:12:01 21:15:00") && ft.Contains("not 2019-05-01"), $"photo dates become now, nothing else moves (got {ft})");
+    }
+    // what's playing, as a person would say it
+    Check(MediaTidy.Tidy("Adele - Hello (Official Music Video)", "AdeleVEVO", true) == ("Hello", "Adele"), $"a label channel's video: the song by the artist (got {MediaTidy.Tidy("Adele - Hello (Official Music Video)", "AdeleVEVO", true)})");
+    Check(MediaTidy.Tidy("Daft Punk - Get Lucky [Lyrics] - YouTube", "", true) == ("Get Lucky", "Daft Punk"), $"a tab with no artist: split, the site and [Lyrics] gone (got {MediaTidy.Tidy("Daft Punk - Get Lucky [Lyrics] - YouTube", "", true)})");
+    Check(MediaTidy.Tidy("Bohemian Rhapsody - Remastered 2011", "Queen", true) == ("Bohemian Rhapsody - Remastered 2011", "Queen"), "a dash that isn't an artist stays");
+    Check(MediaTidy.Tidy("I Spent 7 Days - Buried Alive", "MrBeast", true).Artist == "MrBeast", "a video by someone else isn't split");
+    Check(MediaTidy.Tidy("Blinding Lights", "The Weeknd - Topic", false) == ("Blinding Lights", "The Weeknd"), "\" - Topic\" leaves the artist");
+    Check(MediaTidy.Tidy("Song (feat. Someone) (Live)", "Band", false).Title == "Song (feat. Someone) (Live)", "feat. and Live stay in a title");
     // the Downloads page: titles as a person would write them
     Check(Grab.CleanTitle("262K views · 1.1K reactions | Royalty AMV") == "Royalty AMV", $"a social site's counts leave the front (got {Grab.CleanTitle("262K views · 1.1K reactions | Royalty AMV")})");
     Check(Grab.CleanTitle("How 137 AI Agents Run a Company #shorts  #claude #ai") == "How 137 AI Agents Run a Company", $"trailing hashtags leave (got {Grab.CleanTitle("How 137 AI Agents Run a Company #shorts  #claude #ai")})");
