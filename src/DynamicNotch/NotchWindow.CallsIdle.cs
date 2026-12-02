@@ -155,7 +155,7 @@ public partial class NotchWindow
         Grid.SetRow(start, 4);
         g.Children.Add(start);
 
-        _iRecent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0) };
+        _iRecent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 0, 0) };
         Grid.SetRow(_iRecent, 5);
         g.Children.Add(_iRecent);
         return g;
@@ -394,39 +394,49 @@ public partial class NotchWindow
         _iStart.Children.Add(meet);
     }
 
-    /// <summary>Your last two calls: a click opens that app again.</summary>
+    /// <summary>The people you called last, as faces (their initials, the app on a small badge): a tap opens that app
+    /// again, to call them back.</summary>
     void RenderRecentCalls()
     {
         if (_iRecent == null) return;
         var look = CallsLook();
         _iRecent.Children.Clear();
         if (!_settings.CallHistory || _history.Count == 0) return;
-        _iRecent.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Recent").ToUpperInvariant() : Loc.T("Recent"), FontSize = 11, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
-        foreach (var c in _history.Take(2))
+        _iRecent.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Recent").ToUpperInvariant() : Loc.T("Recent"), FontSize = 10, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
+        foreach (var c in _history.GroupBy(h => (h.With ?? h.Name).Trim().TrimStart('@').ToLowerInvariant()).Select(g => g.First()).Take(8))
         {
-            var row = new Grid { Height = 18, Background = Brushes.Transparent, Margin = new Thickness(0, 0, 14, 0), MaxWidth = 170 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var icon = Own(new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(look.Neon ? 0 : 3), HorizontalAlignment = HorizontalAlignment.Left });
-            if (c.Path != null) IconInto(icon, c.Path);
-            row.Children.Add(icon);
-            var name = Own(new TextBlock { Text = c.Name, FontSize = 11, Foreground = Frozen(Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF)), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = look.Font, Margin = new Thickness(0, 0, 8, 0) });
-            Grid.SetColumn(name, 1);
-            row.Children.Add(name);
-            var when = Own(new TextBlock { Text = $"{Duration(c.Seconds)}  ·  {Ago(c.Start.ToLocalTime())}", FontSize = 11, Foreground = Frozen(look.Label), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font });
-            Grid.SetColumn(when, 2);
-            row.Children.Add(when);
-            if (c.Path != null && System.IO.File.Exists(c.Path))
+            string who = (c.With ?? c.Name).Trim().TrimStart('@');
+            // (an app updated since moved to a new folder: a later call in it knows where it is now)
+            string? app = _history.Where(h => h.Key == c.Key).Select(h => h.Path).FirstOrDefault(p => p != null && System.IO.File.Exists(p));
+            bool there = app != null;
+            bool person = c.With != null;
+            var face = new Grid { Width = 28, Height = 28, Margin = new Thickness(0, 0, 8, 0), Background = Brushes.Transparent, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform() };
+            var col = PersonColor(who);
+            face.Children.Add(Own(new Border
             {
-                string path = c.Path;
-                row.Cursor = Cursors.Hand;
-                row.ToolTip = string.Format(Loc.T("Open {0}"), c.Name);
-                row.MouseEnter += (_, _) => name.Foreground = Brushes.White;
-                row.MouseLeave += (_, _) => name.Foreground = Frozen(Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF));
-                row.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenTarget(path); Collapse(); };
+                Width = 26, Height = 26, CornerRadius = new CornerRadius(look.Neon ? 0 : 13), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                Background = Frozen(Darken(col, 0.35)), BorderBrush = Frozen(A(col, 0x90)), BorderThickness = new Thickness(1),
+                Child = Own(new TextBlock { Text = Initials(who), FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }),
+            }));
+            if (person && there)
+            {
+                // the app it was in, on a small badge at the corner (nothing there when its icon can't be read)
+                var badge = Own(new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(look.Neon ? 0 : 3), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -1, -1) });
+                IconInto(badge, app!);
+                face.Children.Add(badge);
             }
-            _iRecent.Children.Add(row);
+            face.ToolTip = $"{who}  ·  {Duration(c.Seconds)}  ·  {Ago(c.Start.ToLocalTime())}";
+            if (there)
+            {
+                string path = app!;
+                face.Cursor = Cursors.Hand;
+                face.ToolTip += Environment.NewLine + string.Format(Loc.T("Open {0}"), c.Name);
+                face.MouseEnter += (_, _) => Squeeze(face, 1.08);
+                face.MouseLeave += (_, _) => Squeeze(face, 1);
+                face.MouseLeftButtonDown += (_, e) => { e.Handled = true; Squeeze(face, 0.94); };
+                face.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); OpenTarget(path); Collapse(); };
+            }
+            _iRecent.Children.Add(face);
         }
     }
 }

@@ -13,10 +13,11 @@ namespace DynamicNotch;
 
 /// <summary>
 /// The Converter page: Units (length, weight, temperature, volume, speed, area, data, time) or Currency (daily rates,
-/// Services/Fx). One card with two lines, the amount you have over what it makes, and a swap between them; type in
-/// either line and the other follows, and the wheel over a number steps it (Shift: by ten). A click on a line's unit
-/// opens the list right on the page (currencies can be searched). Under the card: what one unit is worth in the other,
-/// and for currencies how fresh the rates are. The last choices are kept in converter.json.
+/// Services/Fx). On the left one big number and the unit it is in (chips); on the right what it makes, the unit you
+/// want first and big (copy, swap), every other unit under it, all following as you type. The wheel over the number
+/// steps it (Shift: by ten). A click on the wanted unit's name opens the full list on the page (currencies can be
+/// searched). Under it: what one unit is worth in the other, and for currencies how fresh the rates are. The last
+/// choices are kept in converter.json.
 /// </summary>
 public partial class NotchWindow
 {
@@ -36,7 +37,10 @@ public partial class NotchWindow
 
     CvState? _cv;
     Grid? _cvPage, _cvBody, _cvSheet;
-    TextBox? _cvLeft, _cvRight;
+    TextBox? _cvLeft;
+    TextBlock? _cvHero;
+    StackPanel? _cvList;
+    string _cvOut = "";
     TextBlock? _cvNote, _cvFresh;
     System.Windows.Shapes.Ellipse? _cvFreshDot;
     string? _cvBuiltFor;
@@ -57,7 +61,7 @@ public partial class NotchWindow
         _cvPage = new Grid { Width = PageWidth, Height = 216 };
         RebuildConverterPage();
         // new rates (the background keeps them a day fresh at most) show at once
-        Fx.Updated += r => Dispatcher.BeginInvoke(() => { _cvRates = r; if (CvMoney) CvConvert(fromLeft: true); });
+        Fx.Updated += r => Dispatcher.BeginInvoke(() => { _cvRates = r; if (CvMoney) CvConvert(); });
         Fx.KeepFresh();
         _ = Task.Run(() => Fx.NameOf("EUR")); // (the currencies' names, read once off the screen's thread)
         return _cvPage;
@@ -139,14 +143,14 @@ public partial class NotchWindow
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(18) });
         var pair = CvPair();
 
-        // the head: Units · Currency, then the categories (or the usual currencies), sliding sideways under the wheel
+        // the head: Units · Currency, then (units) the categories, sliding sideways under the wheel
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition());
-        var chips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        FrameworkElement? picked = null;
         if (!CvMoney)
         {
+            var chips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            FrameworkElement? picked = null;
             foreach (var c in Converter.Categories)
             {
                 var key = c.Key;
@@ -154,30 +158,18 @@ public partial class NotchWindow
                 if (key == _cv.Cat) picked = chip;
                 chips.Children.Add(chip);
             }
+            var strip = new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, Margin = new Thickness(10, 0, 0, 0), ClipToBounds = true };
+            // the row fades at its right edge: more wait there (the wheel brings them)
+            var fade = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+            fade.GradientStops.Add(new GradientStop(Colors.Black, 0.86));
+            fade.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+            strip.OpacityMask = fade;
+            strip.Loaded += (_, _) => picked?.BringIntoView(); // (the one you're on stays in view, even at the far end)
+            strip.ScrollChanged += (_, _) => fade.GradientStops[0].Offset = strip.HorizontalOffset >= strip.ScrollableWidth - 1 ? 0.999 : 0.86;
+            strip.PreviewMouseWheel += (_, e) => { e.Handled = true; strip.ScrollToHorizontalOffset(strip.HorizontalOffset - e.Delta / 3.0); };
+            Grid.SetColumn(strip, 1);
+            head.Children.Add(strip);
         }
-        else
-        {
-            // a click puts that currency on the lower line (the one it's converted to)
-            foreach (var code in CvQuickCurrencies().Where(k => _cvRates == null || _cvRates.PerEur.ContainsKey(k)))
-            {
-                string k = code;
-                var chip = CvChip(k, k == pair[1], () => CvPick(1, k), framed: false);
-                chip.ToolTip = Fx.NameOf(k) is { Length: > 0 } n ? n : null;
-                if (k == pair[1]) picked = chip;
-                chips.Children.Add(chip);
-            }
-        }
-        var strip = new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, Margin = new Thickness(10, 0, 0, 0), ClipToBounds = true };
-        // the row fades at its right edge: more wait there (the wheel brings them)
-        var fade = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        fade.GradientStops.Add(new GradientStop(Colors.Black, 0.86));
-        fade.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
-        strip.OpacityMask = fade;
-        strip.Loaded += (_, _) => picked?.BringIntoView(); // (the one you're on stays in view, even at the far end)
-        strip.ScrollChanged += (_, _) => fade.GradientStops[0].Offset = strip.HorizontalOffset >= strip.ScrollableWidth - 1 ? 0.999 : 0.86;
-        strip.PreviewMouseWheel += (_, e) => { e.Handled = true; strip.ScrollToHorizontalOffset(strip.HorizontalOffset - e.Delta / 3.0); };
-        Grid.SetColumn(strip, 1);
-        head.Children.Add(strip);
         var seg = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (mode, label) in new[] { ("units", "Units"), ("currency", "Currency") })
             seg.Children.Add(CvChip(Cap(Loc.T(label)), _cv.Mode == mode, () =>
@@ -195,66 +187,150 @@ public partial class NotchWindow
         });
         root.Children.Add(head);
 
-        // the card: the amount you have, a hairline with the swap on it, what it makes
-        _cvBody = new Grid();
-        _cvBody.RowDefinitions.Add(new RowDefinition());
-        _cvBody.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
-        _cvBody.RowDefinitions.Add(new RowDefinition());
-        _cvLeft = null;
-        _cvRight = null;
-        var top = CvRow(0, pair[0], out _cvLeft);
-        var bottom = CvRow(1, pair[1], out _cvRight);
-        Grid.SetRow(bottom, 2);
-        _cvBody.Children.Add(top);
-        _cvBody.Children.Add(bottom);
+        // the body: on the left one big number and the unit it is in (chips); on the right what it makes,
+        // the unit you want first and big, every other one under it, all following as you type
+        _cvBody = new Grid { Margin = new Thickness(0, 8, 0, 6) };
+        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
+        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        _cvBody.ColumnDefinitions.Add(new ColumnDefinition());
 
-        var rule = new Grid { Margin = new Thickness(16, 0, 16, 0) };
-        rule.ColumnDefinitions.Add(new ColumnDefinition());
-        rule.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
-        rule.ColumnDefinitions.Add(new ColumnDefinition());
-        var lineBrush = Frozen(CvLine);
-        rule.Children.Add(new Border { Background = lineBrush });
-        rule.Children.Add(new Border { Background = lineBrush }.Also(b => Grid.SetColumn(b, 2)));
-        Grid.SetRow(rule, 1);
-        _cvBody.Children.Add(rule);
+        var input = new TextBox
+        {
+            FontFamily = ThemeText, FontSize = 30, Foreground = Frozen(CvInk), CaretBrush = Frozen(CvAcc), SelectionBrush = Frozen(CvAcc),
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), FocusVisualStyle = null,
+            MaxLength = 24, Margin = new Thickness(14, 6, 12, 4),
+        };
+        Typography.SetNumeralAlignment(input, FontNumeralAlignment.Tabular);
+        input.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(input); };
+        input.TextChanged += (_, _) => { if (!_cvWriting) CvConvert(); };
+        input.PreviewKeyDown += (_, e) => { if (e.Key is Key.Escape or Key.Enter) { e.Handled = true; EndWorkTyping(giveBack: true); } };
+        // the wheel steps the number: by one, by ten with Shift
+        input.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            if (!Converter.TryParse(input.Text, out var v)) v = 0;
+            double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 10 : 1;
+            v = Math.Round(v + (e.Delta > 0 ? step : -step), 6);
+            if (v < 0 && (CvMoney || _cv?.Cat != "Temperature")) v = 0; // (only temperatures go below zero)
+            input.Text = CvMoney ? CvMoneyText(v) : Converter.Format(v);
+            input.CaretIndex = input.Text.Length;
+        };
+        _cvLeft = input;
+
+        // the units it can be in, as chips (currencies: the usual ones, and More for the rest)
+        var from = new WrapPanel { Margin = new Thickness(10, 0, 6, 6) };
+        if (CvMoney)
+        {
+            var codes = new[] { pair[0] }.Concat(CvQuickCurrencies().Where(k => _cvRates == null || _cvRates.PerEur.ContainsKey(k))).Distinct().Take(10);
+            foreach (var code in codes)
+            {
+                string k = code;
+                from.Children.Add(CvUnitChip(k, k == pair[0], Fx.NameOf(k) is { Length: > 0 } n ? n : null, () => CvPick(0, k)));
+            }
+            from.Children.Add(CvUnitChip(Loc.T("More"), false, null, () => CvOpenSheet(0)));
+        }
+        else
+            foreach (var u in Converter.Find(_cv.Cat)?.Units ?? Array.Empty<Converter.Unit>())
+            {
+                string k = u.Key;
+                from.Children.Add(CvUnitChip(CvSym(k), k == pair[0], Loc.T(u.Name), () => CvPick(0, k)));
+            }
+        var fromScroll = new ScrollViewer { Content = from, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        var left = new DockPanel();
+        DockPanel.SetDock(input, Dock.Top);
+        left.Children.Add(input);
+        left.Children.Add(fromScroll);
+        var card = new Border
+        {
+            Child = left, CornerRadius = new CornerRadius(_cyber ? 0 : 14), Cursor = Cursors.IBeam,
+            Background = Frozen(_cyber ? Color.FromArgb(0x90, 0x00, 0x00, 0x00) : A(CvInk, 0x07)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : CvLine), BorderThickness = new Thickness(1),
+        };
+        card.MouseLeftButtonDown += (_, e) => { _maybeSwipe = false; BeginWorkTyping(input); input.CaretIndex = input.Text.Length; e.Handled = true; };
+        if (_cyber) NeonCorner(card, 7, 0);
+        _cvBody.Children.Add(card);
+
+        // the right side: the unit you want (a click on its name opens the full list), copy and swap beside it
+        var right = new DockPanel();
+        var hero = new Grid { Margin = new Thickness(2, 0, 0, 4) };
+        hero.ColumnDefinitions.Add(new ColumnDefinition());
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        hero.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        hero.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var unitName = new TextBlock { Text = CvMoney ? pair[1] + (Fx.NameOf(pair[1]) is { Length: > 0 } nm ? " · " + nm : "") : CvName(pair[1]), FontFamily = ThemeText, FontSize = 10.5, Foreground = Frozen(CvSoft), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var chevron = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 7, Foreground = Frozen(CvSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 1, 0, 0) };
+        var pick = new StackPanel { Orientation = Orientation.Horizontal, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = Loc.T(CvMoney ? "Pick a currency" : "Pick a unit"), Children = { unitName, chevron } };
+        pick.MouseEnter += (_, _) => unitName.Foreground = Frozen(CvInk);
+        pick.MouseLeave += (_, _) => unitName.Foreground = Frozen(CvSoft);
+        pick.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        pick.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); CvOpenSheet(1); };
+        Grid.SetColumnSpan(pick, 3);
+        hero.Children.Add(pick);
+        _cvHero = new TextBlock { FontFamily = ThemeText, FontSize = 26, FontWeight = FontWeights.Medium, Foreground = Frozen(CvInk), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        Typography.SetNumeralAlignment(_cvHero, FontNumeralAlignment.Tabular);
+        Grid.SetRow(_cvHero, 1);
+        hero.Children.Add(_cvHero);
+
+        var copyGlyph = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 12, Foreground = Frozen(CvSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var copy = CvRound(copyGlyph, Loc.T("Copy the result"));
+        copy.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (string.IsNullOrEmpty(_cvOut)) return;
+            try { Clipboard.SetText(_cvOut); } catch { return; }
+            FeelSound(Services.Sfx.Cue.Tap);
+            copyGlyph.Text = "";
+            copyGlyph.Foreground = Frozen(CvAcc);
+            copy.ToolTip = Loc.T("Copied");
+            After(1200, () => { copyGlyph.Text = ""; copyGlyph.Foreground = Frozen(CvSoft); copy.ToolTip = Loc.T("Copy the result"); });
+        };
+        Grid.SetRow(copy, 1);
+        Grid.SetColumn(copy, 1);
+        hero.Children.Add(copy);
 
         var spin = new RotateTransform();
         var swapGlyph = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 12, Foreground = Frozen(CvSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = spin };
-        var swap = new Border
-        {
-            Width = 30, Height = 30, CornerRadius = new CornerRadius(_cyber ? 0 : 15), Child = swapGlyph, Cursor = Cursors.Hand, ToolTip = Loc.T("Swap"),
-            Background = Frozen(A(CvInk, 0x0A)), BorderBrush = Frozen(CvLine), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-        };
-        swap.MouseEnter += (_, _) => { swapGlyph.Foreground = Frozen(CvInk); swap.Background = Frozen(A(CvInk, 0x16)); };
-        swap.MouseLeave += (_, _) => { swapGlyph.Foreground = Frozen(CvSoft); swap.Background = Frozen(A(CvInk, 0x0A)); };
-        swap.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        var swap = CvRound(swapGlyph, Loc.T("Swap"));
         swap.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
             FeelSound(Services.Sfx.Cue.Tap);
             var p = CvPair();
             (p[0], p[1]) = (p[1], p[0]);
-            _cv.Value = _cvRight?.Text ?? _cv.Value; // (the number you saw below is now on top)
+            if (!string.IsNullOrEmpty(_cvOut)) _cv.Value = _cvOut; // (the number you saw on the right is now the one you have)
             _cvSpin = true;
             CvSaveSoon();
             RebuildConverterPage();
         };
-        Grid.SetRowSpan(swap, 3);
-        _cvBody.Children.Add(swap);
+        Grid.SetRow(swap, 1);
+        Grid.SetColumn(swap, 2);
+        hero.Children.Add(swap);
         if (_cvSpin)
         {
             _cvSpin = false;
             if (!Eco) spin.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(-180, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
+        DockPanel.SetDock(hero, Dock.Top);
+        right.Children.Add(hero);
+        var rule = new Border { Height = 1, Background = Frozen(CvLine), Margin = new Thickness(2, 0, 0, 2) };
+        DockPanel.SetDock(rule, Dock.Top);
+        right.Children.Add(rule);
 
-        var card = new Border
-        {
-            Child = _cvBody, Margin = new Thickness(0, 8, 0, 6), CornerRadius = new CornerRadius(_cyber ? 0 : 14),
-            Background = Frozen(_cyber ? Color.FromArgb(0x90, 0x00, 0x00, 0x00) : A(CvInk, 0x07)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : CvLine), BorderThickness = new Thickness(1),
-        };
-        if (_cyber) NeonCorner(card, 7, 0);
-        Grid.SetRow(card, 1);
-        root.Children.Add(card);
+        // every other unit: a click makes it the one you want
+        _cvList = new StackPanel();
+        IEnumerable<string> others = CvMoney
+            ? CvQuickCurrencies().Where(k => _cvRates == null ? CvFirstCurrencies.Contains(k) : _cvRates.PerEur.ContainsKey(k))
+            : (Converter.Find(_cv.Cat)?.Units ?? Array.Empty<Converter.Unit>()).Select(u => u.Key);
+        foreach (var key in others.Where(k => k != pair[0] && k != pair[1]))
+            _cvList.Children.Add(CvResultRow(key));
+        right.Children.Add(new ScrollViewer { Content = _cvList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly });
+        Grid.SetColumn(right, 2);
+        _cvBody.Children.Add(right);
+
+        // (the body sits in a plain frame: the unit list opens over it)
+        var frame = new Border { Child = _cvBody };
+        Grid.SetRow(frame, 1);
+        root.Children.Add(frame);
 
         // under the card: one unit in the other, and (currencies) how fresh the rates are, and whose
         var foot = new Grid { Margin = new Thickness(4, 0, 2, 0) };
@@ -285,9 +361,105 @@ public partial class NotchWindow
         root.Children.Add(foot);
         _cvPage.Children.Add(root);
 
-        _cvLeft.Text = _cv.Value;
-        CvConvert(fromLeft: true);
+        _cvWriting = true;
+        input.Text = _cv.Value;
+        _cvWriting = false;
+        CvConvert();
     }
+
+    /// <summary>A small round button beside the result (copy, swap).</summary>
+    Border CvRound(TextBlock glyph, string tip)
+    {
+        var b = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(_cyber ? 0 : 14), Child = glyph, Cursor = Cursors.Hand, ToolTip = tip,
+            Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0),
+        };
+        b.MouseEnter += (_, _) => { glyph.Foreground = Frozen(CvInk); b.Background = Frozen(A(CvInk, 0x12)); };
+        b.MouseLeave += (_, _) => { if (glyph.Text != "") glyph.Foreground = Frozen(CvSoft); b.Background = Brushes.Transparent; };
+        b.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        return b;
+    }
+
+    /// <summary>A unit to convert from: its short sign ("km", "°C", "MAD"), the full name on hover.</summary>
+    Border CvUnitChip(string text, bool on, string? tip, Action pick)
+    {
+        var t = new TextBlock { Text = text, FontFamily = ThemeText, FontSize = 11, FontWeight = on ? FontWeights.Medium : FontWeights.Normal, Foreground = Frozen(on ? CvInk : CvSoft) };
+        var b = new Border
+        {
+            Child = t, Padding = new Thickness(8, 1, 8, 2), Margin = new Thickness(0, 0, 4, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Cursor = Cursors.Hand, ToolTip = tip,
+            Background = on ? Frozen(A(CvAcc, 0x26)) : Frozen(A(CvInk, 0x06)), BorderBrush = Frozen(on ? A(CvAcc, 0x70) : A(CvInk, 0x10)), BorderThickness = new Thickness(1),
+        };
+        if (!on)
+        {
+            b.MouseEnter += (_, _) => { t.Foreground = Frozen(CvInk); b.Background = Frozen(A(CvInk, 0x10)); };
+            b.MouseLeave += (_, _) => { t.Foreground = Frozen(CvSoft); b.Background = Frozen(A(CvInk, 0x06)); };
+        }
+        b.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (on) return; FeelSound(Services.Sfx.Cue.Tap); pick(); };
+        return b;
+    }
+
+    /// <summary>One more unit on the right: its name, then the amount in it (a click makes it the main one).</summary>
+    Border CvResultRow(string key)
+    {
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var name = new TextBlock { Text = CvMoney ? key : CvName(key), FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(CvSoft), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = CvMoney && Fx.NameOf(key) is { Length: > 0 } n ? n : null };
+        var value = new TextBlock { FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(CvInk), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
+        var sign = new Run(CvMoney ? "" : " " + CvSym(key)) { Foreground = Frozen(CvSoft), FontSize = 10.5 };
+        value.Inlines.Add(new Run());
+        value.Inlines.Add(sign);
+        Grid.SetColumn(value, 1);
+        row.Children.Add(name);
+        row.Children.Add(value);
+        var b = new Border { Child = row, Height = 24, Padding = new Thickness(6, 0, 6, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Cursor = Cursors.Hand, Tag = (key, (Run)value.Inlines.FirstInline) };
+        b.MouseEnter += (_, _) => { b.Background = Frozen(A(CvInk, 0x0A)); name.Foreground = Frozen(CvInk); };
+        b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; name.Foreground = Frozen(CvSoft); };
+        b.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        b.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); CvPick(1, key); };
+        return b;
+    }
+
+    /// <summary>A unit's short sign as people write it ("m3" → "m³", "kmh" → "km/h").</summary>
+    string CvSym(string key) => key switch
+    {
+        "C" or "F" => "°" + key,
+        "ms" when _cv?.Cat == "Speed" => "m/s",
+        "kmh" => "km/h", "fts" => "ft/s", "floz" => "fl oz", "galuk" => "gal UK",
+        _ when key.EndsWith('2') && key.Length > 1 => key[..^1] + "²",
+        _ when key.EndsWith('3') && key.Length > 1 => key[..^1] + "³",
+        _ => key,
+    };
+
+    /// <summary>The amount in a unit, as text ("" when it can't be worked out, e.g. no rates yet).</summary>
+    string CvTo(string a, string b, double v)
+    {
+        double? r = CvMoney ? (_cvRates is { } rates ? Fx.Convert(rates, a, b, v) : null) : Converter.Convert(_cv!.Cat, a, b, v);
+        return r is double d && double.IsFinite(d) ? (CvMoney ? CvMoneyText(d) : Converter.Format(d)) : "";
+    }
+
+    /// <summary>Works the typed number out in every unit on the page, and says what one unit is worth.</summary>
+    void CvConvert()
+    {
+        if (_cvLeft == null || _cv == null) return;
+        var p = CvPair();
+        bool ok = Converter.TryParse(_cvLeft.Text, out var v);
+        if (ok) { _cv.Value = _cvLeft.Text; CvSaveSoon(); }
+        _cvOut = ok ? CvTo(p[0], p[1], v) : "";
+        if (_cvHero != null)
+        {
+            _cvHero.Text = _cvOut.Length > 0 ? _cvOut : "—";
+            _cvHero.ToolTip = _cvOut.Length > 0 ? _cvOut : null; // (a long number is cut: the whole of it on hover)
+        }
+        if (_cvList != null)
+            foreach (var row in _cvList.Children.OfType<FrameworkElement>())
+                if (row.Tag is ValueTuple<string, Run> t) t.Item2.Text = ok ? CvTo(p[0], t.Item1, v) : "";
+        CvShowNote();
+    }
+
 
     /// <summary>A small choice: a category, a currency, or one side of Units · Currency.</summary>
     Border CvChip(string text, bool on, Action pick, bool framed = true)
@@ -307,111 +479,6 @@ public partial class NotchWindow
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (on) return; FeelSound(Services.Sfx.Cue.Tap); pick(); };
         return b;
-    }
-
-    /// <summary>One line of the card: the number (type in it, or roll the wheel over it) and its unit (a click opens
-    /// the list). The lower line also has a copy button.</summary>
-    Grid CvRow(int side, string unit, out TextBox box)
-    {
-        var line = new Grid { Margin = new Thickness(16, 0, 10, 0), Background = Brushes.Transparent, Cursor = Cursors.IBeam };
-        line.ColumnDefinitions.Add(new ColumnDefinition());
-        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var value = new TextBox
-        {
-            FontFamily = ThemeText, FontSize = 26, FontWeight = side == 1 ? FontWeights.Medium : FontWeights.Normal, Foreground = Frozen(side == 1 ? CvInk : A(CvInk, 0xD8)),
-            CaretBrush = Frozen(CvAcc), SelectionBrush = Frozen(CvAcc),
-            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), FocusVisualStyle = null, VerticalAlignment = VerticalAlignment.Center,
-            MaxLength = 24,
-        };
-        Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
-        value.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(value); };
-        value.TextChanged += (_, _) => { if (!_cvWriting) CvConvert(fromLeft: side == 0); };
-        value.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key is Key.Escape or Key.Enter) { e.Handled = true; EndWorkTyping(giveBack: true); }
-        };
-        // the wheel steps the number: by one, by ten with Shift
-        value.PreviewMouseWheel += (_, e) =>
-        {
-            e.Handled = true;
-            if (!Converter.TryParse(value.Text, out var v)) v = 0;
-            double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 10 : 1;
-            v = Math.Round(v + (e.Delta > 0 ? step : -step), 6);
-            if (v < 0 && (CvMoney || _cv?.Cat != "Temperature")) v = 0; // (only temperatures go below zero)
-            value.Text = CvMoney ? CvMoneyText(v) : Converter.Format(v);
-            value.CaretIndex = value.Text.Length;
-        };
-        line.Children.Add(value);
-        box = value;
-        line.MouseLeftButtonDown += (_, e) => { _maybeSwipe = false; BeginWorkTyping(value); value.CaretIndex = value.Text.Length; e.Handled = true; };
-
-        if (side == 1)
-        {
-            var copyGlyph = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 12, Foreground = Frozen(CvSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var copy = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(_cyber ? 0 : 14), Child = copyGlyph, Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = Loc.T("Copy the result"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
-            copy.MouseEnter += (_, _) => copy.Background = Frozen(A(CvInk, 0x12));
-            copy.MouseLeave += (_, _) => copy.Background = Brushes.Transparent;
-            copy.MouseLeftButtonDown += (_, e) => e.Handled = true;
-            copy.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                if (string.IsNullOrEmpty(value.Text)) return;
-                try { Clipboard.SetText(value.Text); } catch { return; }
-                FeelSound(Services.Sfx.Cue.Tap);
-                copyGlyph.Text = "";
-                copyGlyph.Foreground = Frozen(CvAcc);
-                copy.ToolTip = Loc.T("Copied");
-                After(1200, () => { copyGlyph.Text = ""; copyGlyph.Foreground = Frozen(CvSoft); copy.ToolTip = Loc.T("Copy the result"); });
-            };
-            Grid.SetColumn(copy, 1);
-            line.Children.Add(copy);
-        }
-
-        // the unit: for a currency its code and its name, for a unit its name
-        var label = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (CvMoney)
-        {
-            label.Children.Add(new TextBlock { Text = unit, FontFamily = ThemeText, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = Frozen(CvInk), VerticalAlignment = VerticalAlignment.Center });
-            if (Fx.NameOf(unit) is { Length: > 0 } nm)
-                label.Children.Add(new TextBlock { Text = nm, FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(CvSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0), MaxWidth = 112, TextTrimming = TextTrimming.CharacterEllipsis });
-        }
-        else label.Children.Add(new TextBlock { Text = CvName(unit), FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(CvInk), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis });
-        label.Children.Add(new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 8, Foreground = Frozen(CvSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0) });
-        var picker = new Border
-        {
-            Child = label, Height = 30, Padding = new Thickness(11, 0, 10, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 9), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center,
-            Background = Frozen(A(CvInk, 0x0C)), BorderBrush = Frozen(CvLine), BorderThickness = new Thickness(1), ToolTip = CvMoney ? null : Deg(unit),
-        };
-        picker.MouseEnter += (_, _) => picker.Background = Frozen(A(CvInk, 0x16));
-        picker.MouseLeave += (_, _) => picker.Background = Frozen(A(CvInk, 0x0C));
-        picker.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        picker.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); CvOpenSheet(side); };
-        Grid.SetColumn(picker, 2);
-        line.Children.Add(picker);
-        return line;
-    }
-
-    /// <summary>Converts from the line you typed in to the other one, and says what one unit is worth.</summary>
-    void CvConvert(bool fromLeft)
-    {
-        if (_cvLeft == null || _cvRight == null || _cv == null) return;
-        var src = fromLeft ? _cvLeft : _cvRight;
-        var dst = fromLeft ? _cvRight : _cvLeft;
-        var p = CvPair();
-        string a = fromLeft ? p[0] : p[1], b = fromLeft ? p[1] : p[0];
-        string result = "";
-        if (Converter.TryParse(src.Text, out var v))
-        {
-            double? r = CvMoney ? (_cvRates is { } rates ? Fx.Convert(rates, a, b, v) : null) : Converter.Convert(_cv.Cat, a, b, v);
-            if (r is double d && double.IsFinite(d)) result = CvMoney ? CvMoneyText(d) : Converter.Format(d);
-            _cv.Value = fromLeft ? src.Text : result;
-            CvSaveSoon();
-        }
-        _cvWriting = true;
-        dst.Text = result;
-        _cvWriting = false;
-        CvShowNote();
     }
 
     /// <summary>Money as people write it: two decimals at most, thousands apart ("12,480.5"); tiny amounts keep their digits.</summary>
@@ -471,7 +538,7 @@ public partial class NotchWindow
             _cvRates = r;
             if (CvMoney && !had) { RebuildConverterPage(); return; } // (the usual currencies' row now knows which have rates)
         }
-        if (CvMoney) CvConvert(fromLeft: true); else CvShowNote();
+        if (CvMoney) CvConvert(); else CvShowNote();
     }
 
     /// <summary>Puts a unit (or currency) on one line; the other line, if it had it, takes this line's old one.</summary>

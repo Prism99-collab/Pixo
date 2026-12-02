@@ -490,8 +490,32 @@ public partial class NotchWindow
             if (e.Key == Key.Enter) { e.Handled = true; string t = box.Text.Trim(); if (t.Length > 0) { EndWorkTyping(giveBack: true); done(t); } }
             else if (e.Key == Key.Escape) { e.Handled = true; EndWorkTyping(giveBack: true); escaped?.Invoke(); }
         };
-        box.Loaded += (_, _) => { if (box.Parent is Grid g && !g.Children.Contains(ghost)) { g.Children.Add(ghost); ghost.Visibility = box.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible; } };
+        var send = Keycaps(TextTone, "Enter").Also(k => { k.HorizontalAlignment = HorizontalAlignment.Right; k.Margin = new Thickness(0, 0, 8, 0); });
+        box.TextChanged += (_, _) => send.Visibility = box.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        send.Visibility = box.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        box.Loaded += (_, _) =>
+        {
+            if (box.Parent is not Grid g || g.Children.Contains(ghost)) return;
+            g.Children.Add(ghost);
+            g.Children.Add(send);
+            ghost.Visibility = box.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+            box.Padding = new Thickness(9, 5, 56, 6); // (the text stops before the keycap)
+        };
         return box;
+    }
+
+    /// <summary>A shortcut as small keycaps, the Tools page's look ("Alt", "Space" → two caps), in the page's ink.</summary>
+    StackPanel Keycaps(Color ink, params string[] keys)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var style = (Style)FindResource("Keycap");
+        foreach (var k in keys)
+            row.Children.Add(new Border
+            {
+                Style = style, BorderBrush = Frozen(A(ink, 0x24)), Background = Frozen(A(ink, 0x0D)),
+                Child = new TextBlock { Text = k, FontSize = 9, Foreground = Frozen(A(ink, 0xB3)), VerticalAlignment = VerticalAlignment.Center },
+            });
+        return row;
     }
 
     Grid BoxHost(TextBox box) { var g = new Grid(); g.Children.Add(box); return g; }

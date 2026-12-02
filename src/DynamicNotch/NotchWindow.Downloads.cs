@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
@@ -58,6 +58,12 @@ public partial class NotchWindow
         public Image Pic = null!;
         public Point Down;
         public bool Dragged;
+        // while it runs: its speed over the last half minute, drawn under the card, and the time left on the right
+        public readonly List<double> Speeds = new();
+        public DateTime SpeedAt;
+        public System.Windows.Shapes.Path SpeedArea = null!, SpeedLine = null!;
+        public Canvas Speed = null!;
+        public TextBlock Eta = null!;
     }
 
     List<DlJob> _dlJobs = new();
@@ -575,8 +581,8 @@ public partial class NotchWindow
     Border DlRow(DlJob j)
     {
         var ui = j.Ui = new DlRowParts();
-        var g = new Grid { Margin = new Thickness(6, 6, 6, 6) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        var g = new Grid { Margin = new Thickness(6, 6, 8, 6) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         ui.Icon = DlGlyph("", 13, DlInk);
@@ -585,8 +591,8 @@ public partial class NotchWindow
         double tr = _cyber ? 0 : 8;
         ui.Tile = new Border
         {
-            Width = 46, Height = 32, CornerRadius = new CornerRadius(tr), Child = new Grid { Children = { ui.Icon, ui.Pic } }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-            Clip = new RectangleGeometry(new Rect(0, 0, 46, 32), tr, tr), // (the picture keeps the rounded corners)
+            Width = 60, Height = 38, CornerRadius = new CornerRadius(tr), Child = new Grid { Children = { ui.Icon, ui.Pic } }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            Clip = new RectangleGeometry(new Rect(0, 0, 60, 38), tr, tr), // (the picture keeps the rounded corners)
         };
         g.Children.Add(ui.Tile);
 
@@ -613,12 +619,32 @@ public partial class NotchWindow
         Grid.SetColumn(words, 1);
         g.Children.Add(words);
 
+        // the right end: while it runs, the time left (big), then the buttons
+        var end = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        ui.Eta = DlText("", 13, DlInk, FontWeights.Medium);
+        ui.Eta.VerticalAlignment = VerticalAlignment.Center;
+        ui.Eta.Margin = new Thickness(0, 0, 8, 0);
+        System.Windows.Documents.Typography.SetNumeralAlignment(ui.Eta, FontNumeralAlignment.Tabular);
+        end.Children.Add(ui.Eta);
         ui.Actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(ui.Actions, 2);
-        g.Children.Add(ui.Actions);
-        ui.Row = new Border { Child = g, CornerRadius = new CornerRadius(_cyber ? 0 : 12), Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 2), ToolTip = j.Url };
+        end.Children.Add(ui.Actions);
+        Grid.SetColumn(end, 2);
+        g.Children.Add(end);
+        // the speed, under everything: a soft line of the last half minute along the card's bottom
+        ui.SpeedArea = new System.Windows.Shapes.Path();
+        ui.SpeedLine = new System.Windows.Shapes.Path { StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round };
+        ui.Speed = new Canvas { Height = 26, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false, ClipToBounds = true, Children = { ui.SpeedArea, ui.SpeedLine } };
+        ui.Speed.SizeChanged += (_, _) => DlDrawSpeed(j);
+        double cr = _cyber ? 0 : 12;
+        var card = new Grid { Children = { ui.Speed, g } };
+        ui.Row = new Border
+        {
+            Child = card, CornerRadius = new CornerRadius(cr), Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 4), ToolTip = j.Url,
+            BorderThickness = new Thickness(1), BorderBrush = Frozen(A(DlInk, 0x10)),
+        };
+        ui.Row.SizeChanged += (_, e) => card.Clip = new RectangleGeometry(new Rect(new Size(Math.Max(0, e.NewSize.Width - 2), Math.Max(0, e.NewSize.Height - 2))), cr, cr);
         // the buttons show under the pointer (a running one's Stop always)
-        ui.Row.MouseEnter += (_, _) => { ui.Row.Background = Frozen(A(DlInk, 0x07)); ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 120))); };
+        ui.Row.MouseEnter += (_, _) => { ui.Row.Background = Frozen(A(DlInk, 0x0C)); ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 120))); };
         ui.Row.MouseLeave += (_, _) => { ui.Row.Background = DlRowRest(j); if (j.Status is not ("running" or "waiting")) ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 160))); };
         ui.Actions.Opacity = j.Status is "running" or "waiting" ? 1 : 0;
         // done: a click opens it, a drag (up or down) takes it into any app or folder; sideways still turns the page
@@ -648,7 +674,41 @@ public partial class NotchWindow
         return ui.Row;
     }
 
-    Brush DlRowRest(DlJob j) => j.Status == "running" ? Frozen(A(DlColor(j.Kind), 0x0A)) : Brushes.Transparent;
+    Brush DlRowRest(DlJob j) => j.Status == "running" ? Frozen(A(DlColor(j.Kind), 0x0A)) : Frozen(A(DlInk, 0x05));
+
+    /// <summary>The speed line: a smooth curve of the last readings (one each half second), newest at the right, over a soft fill.</summary>
+    void DlDrawSpeed(DlJob j)
+    {
+        var ui = j.Ui;
+        if (ui == null) return;
+        double w = ui.Speed.ActualWidth, h = ui.Speed.ActualHeight;
+        if (w <= 0 || ui.Speeds.Count < 2 || j.Status != "running") { ui.SpeedLine.Data = ui.SpeedArea.Data = null; return; }
+        const int n = 60;
+        double step = w / (n - 1), top = Math.Max(1, ui.Speeds.Max()) * 1.2;
+        var pts = ui.Speeds.Select((v, i) => new Point(w - (ui.Speeds.Count - 1 - i) * step, h - 1 - (h - 4) * Math.Clamp(v / top, 0, 1))).ToList();
+        var line = new StreamGeometry();
+        using (var c = line.Open())
+        {
+            c.BeginFigure(pts[0], false, false);
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                Point p0 = pts[Math.Max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.Min(pts.Count - 1, i + 2)];
+                c.BezierTo(new Point(p1.X + (p2.X - p0.X) / 6, p1.Y + (p2.Y - p0.Y) / 6), new Point(p2.X - (p3.X - p1.X) / 6, p2.Y - (p3.Y - p1.Y) / 6), p2, true, true);
+            }
+        }
+        line.Freeze();
+        var area = new PathGeometry();
+        area.AddGeometry(line);
+        area.Figures[0].Segments.Add(new LineSegment(new Point(pts[^1].X, h + 1), false));
+        area.Figures[0].Segments.Add(new LineSegment(new Point(pts[0].X, h + 1), false));
+        area.Figures[0].IsClosed = true;
+        area.Freeze();
+        var color = DlColor(j.St.File.Length > 0 ? DlKindOf(j.St.File, j.Mode) : j.Kind);
+        ui.SpeedLine.Data = line;
+        ui.SpeedLine.Stroke = Frozen(A(color, 0x90));
+        ui.SpeedArea.Data = area;
+        ui.SpeedArea.Fill = Frozen(new LinearGradientBrush(A(color, 0x2C), A(color, 0x00), 90));
+    }
 
     void DlPaint(DlJob j)
     {
@@ -697,13 +757,26 @@ public partial class NotchWindow
                     if (st.Done > 0) parts.Add(st.Total > 0 ? $"{DlSize(st.Done)} of {DlSize(st.Total)}" : DlSize(st.Done));
                 }
                 if (st.Speed > 0) parts.Add(DlSize(st.Speed) + "/s");
-                if (st.Eta > 0 && j.Mode != "images") parts.Add(string.Format(Loc.T("{0} left"), DlTime(st.Eta)));
             }
             ui.Line.Text = parts.Count > 0 ? string.Join("  ·  ", parts) : Loc.T("Starting…");
+            // the time left, big at the right end; "left" in small under the pointer's tooltip
+            ui.Eta.Text = st.Eta > 0 && j.Mode != "images" && st.Stage is not ("join" or "audio" or "page" or "read") ? DlTime(st.Eta) : "";
+            ui.Eta.ToolTip = ui.Eta.Text.Length > 0 ? string.Format(Loc.T("{0} left"), ui.Eta.Text) : null;
+            ui.Eta.Foreground = Frozen(color);
+            ui.Speed.Visibility = Visibility.Visible;
+            if ((DateTime.UtcNow - ui.SpeedAt).TotalMilliseconds >= 500 && st.Speed >= 0)
+            {
+                ui.SpeedAt = DateTime.UtcNow;
+                ui.Speeds.Add(Math.Max(0, st.Speed));
+                if (ui.Speeds.Count > 60) ui.Speeds.RemoveAt(0);
+                DlDrawSpeed(j);
+            }
             DlPaintBar(j, animate: true);
         }
         else
         {
+            ui.Eta.Text = "";
+            ui.Speed.Visibility = Visibility.Collapsed;
             string when = j.At.ToString(j.At.Date == DateTime.Today ? "t" : "d MMM", System.Globalization.CultureInfo.CurrentCulture);
             ui.Line.Text = j.Status switch
             {

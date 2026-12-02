@@ -19,13 +19,6 @@ public partial class NotchWindow
 {
     sealed record CallState(string Key, string Name, ImageSource? Icon, string? Path, DateTime Started);
 
-    // apps whose use of the microphone means "a call" (a browser: Meet, Teams web, Discord web...)
-    static readonly string[] CallApps =
-    {
-        "discord", "teams", "zoom", "slack", "skype", "whatsapp", "telegram", "signal", "webex", "messenger", "viber", "element",
-        "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe",
-    };
-
     CallState? _call;
     bool _callBarsOn;
     readonly DispatcherTimer _callTick = new(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(1) };
@@ -88,7 +81,8 @@ public partial class NotchWindow
         }
     }
 
-    static bool IsCallApp(string key) => CallApps.Any(a => key.Contains(a, StringComparison.OrdinalIgnoreCase));
+    // apps whose use of the microphone means "a call" (a browser: Meet, Teams web, Discord web...), by the program's own name
+    static bool IsCallApp(string key) => CallText.IsCallProgram(key);
 
     int _callHits, _callMisses;
     bool _callChecking;
@@ -122,8 +116,13 @@ public partial class NotchWindow
         try
         {
             var apps = await AudioService.ActiveCaptureAppsAsync();
-            string? path = apps.FirstOrDefault(IsCallApp);
-            if (path != null && string.Equals(_call?.Key, path, StringComparison.OrdinalIgnoreCase)) { _callMisses = 0; return; }
+            var calling = apps.Where(IsCallApp).ToList();
+            if (_call != null && calling.Any(p => string.Equals(p, _call.Key, StringComparison.OrdinalIgnoreCase))) { _callMisses = 0; return; }
+            // a call also plays the other side (a running sound stream, even in silence); recording a voice message or
+            // testing the microphone in the app's settings doesn't, and isn't a call
+            string? path = null;
+            foreach (var p in calling)
+                if (!p.Contains('\\') || await AudioService.AppPlaysAsync(p)) { path = p; break; }
             if (path != null)
             {
                 _callMisses = 0;

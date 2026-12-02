@@ -1,9 +1,10 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using DynamicNotch.Services;
 using Wx = DynamicNotch.Services.WeatherService;
@@ -90,13 +91,13 @@ public partial class NotchWindow
         bool fh = Wx.UsesFahrenheit(_wx);
         string Deg(double c) => $"{Math.Round(fh ? Wx.ToF(c) : c):0}°";
 
-        var root = new Grid { Margin = new Thickness(16, 4, 16, 10) };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        var root = new Grid { Margin = new Thickness(12, 2, 14, 10) };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(152) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
-        // now
-        var left = new Grid();
+        // now, on its own sky (the hour's light and the weather, rain or snow falling in it)
+        var left = new Grid { Margin = new Thickness(12, 9, 10, 9) };
         left.RowDefinitions.Add(new RowDefinition());
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var now = new StackPanel();
@@ -146,30 +147,31 @@ public partial class NotchWindow
         foot.Children.Add(unit);
         Grid.SetRow(foot, 1);
         left.Children.Add(foot);
-        root.Children.Add(left);
+        root.Children.Add(WxSky(f, left));
 
-        // the next 24 hours, every 3 hours
+        // the next 24 hours, every 3 hours: the hour and its sky above, the temperature as one smooth line through them
         var right = new Grid();
         right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         right.RowDefinitions.Add(new RowDefinition());
-        var hours = new UniformGrid { Rows = 1, Columns = 8, Margin = new Thickness(0, 2, 0, 0) };
-        for (int i = 0; i < f.Hours.Count && hours.Children.Count < 8; i += 3)
+        var hourList = new List<Wx.Hour>();
+        for (int i = 0; i < f.Hours.Count && hourList.Count < 8; i += 3) hourList.Add(f.Hours[i]);
+        var hours = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var heads = new UniformGrid { Rows = 1, Columns = Math.Max(1, hourList.Count) };
+        for (int i = 0; i < hourList.Count; i++)
         {
-            var h = f.Hours[i];
-            var cell = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            cell.Children.Add(WxText(i == 0 ? Loc.T("Now") : WxHour(h.At), 10, WxSoft).Also(t => t.HorizontalAlignment = HorizontalAlignment.Center));
-            cell.Children.Add(WxIcon(Wx.Describe(h.Code).Kind, h.IsDay, 16).Also(v => v.Margin = new Thickness(0, 3, 0, 2)));
-            cell.Children.Add(WxText(Deg(h.Temp), 11.5, WxInk).Also(t => t.HorizontalAlignment = HorizontalAlignment.Center));
-            var rain = WxText($"{h.Rain}%", 9.5, WxTint(WxRainC));
-            rain.HorizontalAlignment = HorizontalAlignment.Center;
-            rain.Visibility = h.Rain > 20 ? Visibility.Visible : Visibility.Hidden; // (the room stays: every cell the same height)
-            cell.Children.Add(rain);
-            hours.Children.Add(cell);
+            var h = hourList[i];
+            var cell = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent };
+            cell.Children.Add(WxText(i == 0 ? Loc.T("Now") : WxHour(h.At), 10, i == 0 ? WxInk : WxSoft).Also(t => t.HorizontalAlignment = HorizontalAlignment.Center));
+            cell.Children.Add(WxIcon(Wx.Describe(h.Code).Kind, h.IsDay, 15).Also(v => v.Margin = new Thickness(0, 3, 0, 0)));
+            cell.ToolTip = $"{Deg(h.Temp)} · {Loc.T(Wx.Describe(h.Code).Label)}" + (h.Rain > 0 ? " · " + string.Format(Loc.T("{0}% rain"), h.Rain) : "");
+            heads.Children.Add(cell);
         }
+        hours.Children.Add(heads);
+        hours.Children.Add(WxCurve(hourList, Deg));
         right.Children.Add(hours);
 
         // the week: each day's low to high on one shared scale
-        var week = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var week = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
         if (f.Days.Count > 0)
         {
             double lo = f.Days.Min(d => d.Min), hi = Math.Max(f.Days.Max(d => d.Max), lo + 1);
@@ -231,6 +233,200 @@ public partial class NotchWindow
         Grid.SetColumn(bar, 3);
         row.Children.Add(bar);
         return row;
+    }
+
+    // ───────────── the sky and the hours ─────────────
+
+    /// <summary>The sky's two colours, top and bottom: the weather, by day or by night, warm when the sun is rising or setting.</summary>
+    static (Color Top, Color Bottom) WxSkyColors(Wx.Kind kind, bool day, bool turning)
+    {
+        static Color C(uint v) => Color.FromRgb((byte)(v >> 16), (byte)(v >> 8), (byte)v);
+        if (turning && kind is Wx.Kind.Clear or Wx.Kind.PartlyCloudy) return day ? (C(0x2E2A55), C(0xB0603E)) : (C(0x1D1C40), C(0x8E4B45));
+        return kind switch
+        {
+            Wx.Kind.Clear => day ? (C(0x1B4C88), C(0x3C7CC0)) : (C(0x070B1C), C(0x18224A)),
+            Wx.Kind.PartlyCloudy => day ? (C(0x255079), C(0x557FA8)) : (C(0x0B1024), C(0x222A44)),
+            Wx.Kind.Cloudy => day ? (C(0x323E4B), C(0x55616E)) : (C(0x13161C), C(0x292E37)),
+            Wx.Kind.Fog => day ? (C(0x393F47), C(0x5A616A)) : (C(0x181B20), C(0x2F333A)),
+            Wx.Kind.Rain => day ? (C(0x222E3B), C(0x3A4A5C)) : (C(0x0E131A), C(0x212A35)),
+            Wx.Kind.Snow => day ? (C(0x374760), C(0x6A7C99)) : (C(0x151C2B), C(0x2D3951)),
+            Wx.Kind.Storm => (C(0x16141E), C(0x332F48)),
+            _ => (C(0x1E2530), C(0x343D4A)),
+        };
+    }
+
+    /// <summary>
+    /// The "now" card on its sky: the hour's light (a sun glow by day, warm at sunrise and sunset; a moon's glow and a
+    /// few stars by night), drifting clouds, and rain, snow or a storm falling when it is. All of it moves only while the
+    /// card is on screen, and stays still on battery saver.
+    /// </summary>
+    FrameworkElement WxSky(Wx.Forecast f, FrameworkElement content)
+    {
+        var kind = Wx.Describe(f.Current.Code).Kind;
+        bool day = f.Current.IsDay, turning = f.Hours.Count > 1 && f.Hours[1].IsDay != day;
+        var (top, bottom) = WxSkyColors(kind, day, turning);
+        const double W = 152, H = 204;
+        var card = new Grid();
+        double radius = _cyber ? 0 : 14;
+        card.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1), BorderBrush = Frozen(A(WxInk, 0x16)),
+            Background = Frozen(new LinearGradientBrush(WxTint(top), WxTint(bottom), 90)),
+        });
+        var fx = new Canvas { IsHitTestVisible = false, ClipToBounds = true };
+        card.Children.Add(fx);
+        card.Children.Add(content);
+        card.SizeChanged += (_, e) => fx.Clip = new RectangleGeometry(new Rect(e.NewSize), radius, radius);
+        var moving = new List<(IAnimatable On, DependencyProperty P, AnimationTimeline A)>();
+        var rnd = new Random(f.Current.Code * 31 + (day ? 1 : 0)); // (the same sky each time it's drawn: no reshuffle)
+
+        Ellipse Glow(double x, double y, double size, Color c, byte alpha)
+        {
+            var g = new RadialGradientBrush(A(c, alpha), A(c, 0)); g.Freeze();
+            var e = new Ellipse { Width = size, Height = size, Fill = g };
+            Canvas.SetLeft(e, x - size / 2); Canvas.SetTop(e, y - size / 2);
+            fx.Children.Add(e);
+            return e;
+        }
+        // the light
+        if (kind is Wx.Kind.Clear or Wx.Kind.PartlyCloudy)
+        {
+            if (day || turning) Glow(W - 24, turning ? H - 10 : 10, turning ? 200 : 150, WxTint(turning ? Color.FromRgb(0xFF, 0xA8, 0x5C) : Color.FromRgb(0xFF, 0xE6, 0x9A)), (byte)(turning ? 0x80 : 0x5C));
+            else
+            {
+                Glow(W - 28, 22, 90, Color.FromRgb(0xC8, 0xD4, 0xFF), 0x40);
+                for (int i = 0; i < 16; i++)
+                {
+                    double s = rnd.NextDouble() < 0.25 ? 2 : 1.3;
+                    var star = new Ellipse { Width = s, Height = s, Fill = Brushes.White, Opacity = 0.25 + rnd.NextDouble() * 0.5 };
+                    Canvas.SetLeft(star, rnd.NextDouble() * W); Canvas.SetTop(star, rnd.NextDouble() * H * 0.62);
+                    fx.Children.Add(star);
+                    if (i % 3 == 0) moving.Add((star, OpacityProperty, new DoubleAnimation(0.15, 0.85, TimeSpan.FromSeconds(1.6 + rnd.NextDouble() * 2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromSeconds(rnd.NextDouble() * 2) }));
+                }
+            }
+        }
+        // clouds: big soft shapes drifting slowly across
+        int clouds = kind switch { Wx.Kind.PartlyCloudy => 2, Wx.Kind.Cloudy or Wx.Kind.Rain or Wx.Kind.Storm or Wx.Kind.Snow => 3, Wx.Kind.Fog => 4, _ => 0 };
+        for (int i = 0; i < clouds; i++)
+        {
+            var tone = kind == Wx.Kind.Storm || !day ? Color.FromRgb(0x8A, 0x92, 0xA6) : Colors.White;
+            var cl = Glow(30 + i * 52, 18 + (i % 2) * 34 + (kind == Wx.Kind.Fog ? 60 : 0), 120 + i * 14, tone, (byte)(kind == Wx.Kind.Fog ? 0x2C : 0x22));
+            var tt = new TranslateTransform();
+            cl.RenderTransform = tt;
+            moving.Add((tt, TranslateTransform.XProperty, new DoubleAnimation(-14 - i * 4, 14 + i * 4, TimeSpan.FromSeconds(14 + i * 5)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() }));
+        }
+        // falling: rain in slanted streaks, snow in slow swaying flakes
+        if (kind is Wx.Kind.Rain or Wx.Kind.Storm)
+        {
+            var drop = Frozen(Color.FromArgb(0x70, 0xB8, 0xD8, 0xFF));
+            for (int i = 0; i < 26; i++)
+            {
+                double len = 6 + rnd.NextDouble() * 5;
+                var l = new Line { X1 = 0, Y1 = 0, X2 = -len * 0.22, Y2 = len, Stroke = drop, StrokeThickness = 1, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Opacity = 0.5 + rnd.NextDouble() * 0.5 };
+                var tt = new TranslateTransform(rnd.NextDouble() * (W + 20), -20);
+                l.RenderTransform = tt;
+                fx.Children.Add(l);
+                double sec = 0.7 + rnd.NextDouble() * 0.45, x0 = tt.X;
+                var begin = TimeSpan.FromSeconds(rnd.NextDouble() * sec);
+                moving.Add((tt, TranslateTransform.YProperty, new DoubleAnimation(-16, H + 8, TimeSpan.FromSeconds(sec)) { RepeatBehavior = RepeatBehavior.Forever, BeginTime = begin }));
+                moving.Add((tt, TranslateTransform.XProperty, new DoubleAnimation(x0, x0 - (H + 24) * 0.22, TimeSpan.FromSeconds(sec)) { RepeatBehavior = RepeatBehavior.Forever, BeginTime = begin }));
+            }
+        }
+        if (kind == Wx.Kind.Snow)
+        {
+            for (int i = 0; i < 22; i++)
+            {
+                double s = 1.6 + rnd.NextDouble() * 2.2;
+                var flake = new Ellipse { Width = s, Height = s, Fill = Brushes.White, Opacity = 0.45 + rnd.NextDouble() * 0.45 };
+                var tt = new TranslateTransform(rnd.NextDouble() * W, -10);
+                flake.RenderTransform = tt;
+                fx.Children.Add(flake);
+                double sec = 5 + rnd.NextDouble() * 4, x0 = tt.X;
+                moving.Add((tt, TranslateTransform.YProperty, new DoubleAnimation(-8, H + 6, TimeSpan.FromSeconds(sec)) { RepeatBehavior = RepeatBehavior.Forever, BeginTime = TimeSpan.FromSeconds(-rnd.NextDouble() * sec) }));
+                moving.Add((tt, TranslateTransform.XProperty, new DoubleAnimation(x0 - 6, x0 + 6, TimeSpan.FromSeconds(1.8 + rnd.NextDouble() * 1.5)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } }));
+            }
+        }
+        if (kind == Wx.Kind.Storm)
+        {
+            // now and then, the sky lights up
+            var flash = new Border { Width = W, Height = H, Background = Brushes.White, Opacity = 0 };
+            fx.Children.Add(flash);
+            var k = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(7.5), RepeatBehavior = RepeatBehavior.Forever };
+            foreach (var (t, v) in new[] { (0.0, 0.0), (5.0, 0.0), (5.08, 0.16), (5.2, 0.0), (5.32, 0.09), (5.6, 0.0) }) k.KeyFrames.Add(new LinearDoubleKeyFrame(v, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t))));
+            moving.Add((flash, OpacityProperty, k));
+        }
+        // falling streaks start at their top before the first frame (none caught mid-screen while still)
+        if (moving.Count > 0 && !Eco)
+        {
+            void Run(bool on) { foreach (var (o, p, a) in moving) o.BeginAnimation(p, on ? a : null); }
+            fx.IsVisibleChanged += (_, e) => Run((bool)e.NewValue && !Eco);
+            if (fx.IsVisible) Run(true);
+        }
+        else if (kind is Wx.Kind.Rain or Wx.Kind.Storm or Wx.Kind.Snow)
+            foreach (var (o, p, a) in moving) if (o is TranslateTransform tt && p == TranslateTransform.YProperty) tt.Y = rnd.NextDouble() * H; // (still: drops spread over the sky)
+        return card;
+    }
+
+    /// <summary>
+    /// The hours' temperatures as one smooth line, each point coloured cold to warm, its degrees above it; the chance of
+    /// rain as faint blue bars underneath.
+    /// </summary>
+    FrameworkElement WxCurve(List<Wx.Hour> hs, Func<double, string> deg)
+    {
+        const double Hh = 46;
+        var c = new Canvas { Height = Hh, Margin = new Thickness(0, 2, 0, 0) };
+        if (hs.Count < 2) return c;
+        double lo = hs.Min(h => h.Temp), hi = Math.Max(hs.Max(h => h.Temp), lo + 1);
+        c.SizeChanged += (_, e) =>
+        {
+            double w = e.NewSize.Width;
+            if (w <= 0) return;
+            c.Children.Clear();
+            double cw = w / hs.Count;
+            var pts = hs.Select((h, i) => new Point(cw * (i + 0.5), Hh - 6 - (Hh - 26) * (h.Temp - lo) / (hi - lo))).ToList();
+            for (int i = 0; i < hs.Count; i++)
+                if (hs[i].Rain >= 10)
+                {
+                    double bh = 2 + 10 * hs[i].Rain / 100.0;
+                    var bar = new Rectangle { Width = 12, Height = bh, RadiusX = 2, RadiusY = 2, Fill = Frozen(A(WxTint(WxRainC), (byte)(0x30 + hs[i].Rain))) };
+                    Canvas.SetLeft(bar, pts[i].X - 6); Canvas.SetTop(bar, Hh - bh);
+                    c.Children.Add(bar);
+                }
+            var line = new StreamGeometry();
+            using (var g = line.Open())
+            {
+                g.BeginFigure(pts[0], false, false);
+                for (int i = 0; i < pts.Count - 1; i++)
+                {
+                    Point p0 = pts[Math.Max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.Min(pts.Count - 1, i + 2)];
+                    g.BezierTo(new Point(p1.X + (p2.X - p0.X) / 6, p1.Y + (p2.Y - p0.Y) / 6), new Point(p2.X - (p3.X - p1.X) / 6, p2.Y - (p3.Y - p1.Y) / 6), p2, true, true);
+                }
+            }
+            line.Freeze();
+            var ink = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(w, 0) };
+            for (int i = 0; i < hs.Count; i++) ink.GradientStops.Add(new GradientStop(WxTint(TempColor(hs[i].Temp)), pts[i].X / w));
+            ink.Freeze();
+            var area = new PathGeometry();
+            area.AddGeometry(line);
+            area.Figures[0].Segments.Add(new LineSegment(new Point(pts[^1].X, Hh), false));
+            area.Figures[0].Segments.Add(new LineSegment(new Point(pts[0].X, Hh), false));
+            area.Figures[0].IsClosed = true;
+            var mid = WxTint(TempColor((lo + hi) / 2));
+            c.Children.Add(new Path { Data = area, Fill = Frozen(new LinearGradientBrush(A(mid, 0x30), A(mid, 0x00), 90)) });
+            c.Children.Add(new Path { Data = line, Stroke = ink, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            for (int i = 0; i < hs.Count; i++)
+            {
+                double s = i == 0 ? 7 : 5;
+                var dot = new Ellipse { Width = s, Height = s, Fill = Frozen(WxTint(TempColor(hs[i].Temp))), Stroke = Frozen(Color.FromRgb(0x0C, 0x0C, 0x0E)), StrokeThickness = 1.5 };
+                Canvas.SetLeft(dot, pts[i].X - s / 2); Canvas.SetTop(dot, pts[i].Y - s / 2);
+                c.Children.Add(dot);
+                var t = WxText(deg(hs[i].Temp), 10.5, i == 0 ? WxInk : A(WxInk, 0xD0));
+                t.Width = cw; t.TextAlignment = TextAlignment.Center;
+                Canvas.SetLeft(t, pts[i].X - cw / 2); Canvas.SetTop(t, pts[i].Y - 17);
+                c.Children.Add(t);
+            }
+        };
+        return c;
     }
 
     // ───────────── finding the place ─────────────

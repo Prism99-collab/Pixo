@@ -152,6 +152,15 @@ public partial class NotchWindow
         var boxCell = new Grid { Children = { _termBox, ghost } };
         Grid.SetColumn(boxCell, 1);
         line.Children.Add(boxCell);
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var run = Keycaps(TermInk, "Enter");
+        var back = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Children = { Keycaps(TermInk, "↑"), new TextBlock { Text = Loc.T("history"), FontFamily = ThemeText, FontSize = 9.5, Foreground = Frozen(TermSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 1) } } };
+        var keys = new Grid { Margin = new Thickness(4, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, Children = { run, back } };
+        void ShowKeys() { bool typed = _termBox.Text.Length > 0; run.Visibility = typed ? Visibility.Visible : Visibility.Collapsed; back.Visibility = typed || _settings.TerminalHistory.Count == 0 ? Visibility.Collapsed : Visibility.Visible; }
+        _termBox.TextChanged += (_, _) => ShowKeys();
+        ShowKeys();
+        Grid.SetColumn(keys, 2);
+        line.Children.Add(keys);
         var lineFrame = new Border
         {
             Child = line, CornerRadius = new CornerRadius(_cyber ? 0 : 9), BorderThickness = new Thickness(1),

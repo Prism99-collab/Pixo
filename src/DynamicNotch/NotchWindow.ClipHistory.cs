@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -230,8 +230,22 @@ public partial class NotchWindow
             ClipList.Children.Add(ClipEmptyState(Loc.T("Nothing copied yet"), Loc.T("Copy text or a picture and it appears here.")));
             return;
         }
-        // pinned first (in the order they were pinned), then the rest, newest first
-        foreach (var c in _clips.Where(c => c.Pinned).Concat(_clips.Where(c => !c.Pinned)))
+        // pinned first (in the order they were pinned), then the rest, newest first; pictures as a grid of thumbnails
+        // on top, the texts as a list under them
+        var ordered = _clips.Where(c => c.Pinned).Concat(_clips.Where(c => !c.Pinned)).ToList();
+        var pics = ordered.Where(c => c.Image != null).Take(9).ToList();
+        if (pics.Count > 0)
+        {
+            var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 4) };
+            foreach (var c in pics)
+            {
+                var tile = ClipTile(c);
+                grid.Children.Add(tile);
+                if (ReferenceEquals(c, _clipFresh) && (DateTime.UtcNow - _clipFreshAt).TotalSeconds < 3) { _clipFresh = null; ClipGlow(tile); }
+            }
+            ClipList.Children.Add(grid);
+        }
+        foreach (var c in ordered.Where(c => c.Image == null))
         {
             var row = ClipRow(c);
             ClipList.Children.Add(row);
@@ -289,33 +303,118 @@ public partial class NotchWindow
             Style = (Style)FindResource("RowButton"), Content = row, Height = ClipRowHeight + 2,
             ToolTip = (c.Text != null ? (c.Text.Length > 300 ? c.Text[..300] + "…" : c.Text) + "\n\n" : "") + Loc.T("Click to copy it again"),
         };
-        btn.Click += (_, _) =>
-        {
-            // the list just moved under the pointer: the second click of a double-click would land on another item
-            if ((DateTime.UtcNow - _clipMovedAt).TotalMilliseconds < 450) return;
-            _ignoreClipboardUntil = DateTime.UtcNow.AddMilliseconds(600);
-            try
-            {
-                if (c.Text != null) Clipboard.SetText(c.Text);
-                else if (c.Image != null) Clipboard.SetImage(new BitmapImage(new Uri(Path.Combine(ClipFolder, c.Image))));
-            }
-            catch { }
-            FeelIt(Feel.Copy);
-            // copied again: it moves to the top (pinned ones keep their place). ClipsChanged draws the list once, with
-            // the glow on it: drawing it a second time would throw that row away.
-            if (!c.Pinned) { c.At = DateTime.Now; _clips.Remove(c); _clips.Insert(0, c); _clipFresh = c; _clipFreshAt = DateTime.UtcNow; _clipMovedAt = DateTime.UtcNow; ClipsChanged(); }
-            else ClipGlow(btn);
-        };
-        btn.MouseRightButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            if ((DateTime.UtcNow - _clipMovedAt).TotalMilliseconds < 450) return; // a quick second right-click: not the next item too
-            _clips.Remove(c);
-            _clipMovedAt = DateTime.UtcNow;
-            ClipsChanged();
-            FeelIt(Feel.Eat);
-        };
+        ClipDraggable(btn, c);
+        btn.Click += (_, _) => { if (!ClipDragged(btn)) ClipCopyAgain(c, btn); };
+        btn.MouseRightButtonUp += (_, e) => { e.Handled = true; ClipRemoveQuick(c); };
         return btn;
+    }
+
+    /// <summary>A click on an item: on the clipboard again, and it moves to the top (pinned ones keep their place).</summary>
+    void ClipCopyAgain(ClipEntry c, FrameworkElement el)
+    {
+        // the list just moved under the pointer: the second click of a double-click would land on another item
+        if ((DateTime.UtcNow - _clipMovedAt).TotalMilliseconds < 450) return;
+        _ignoreClipboardUntil = DateTime.UtcNow.AddMilliseconds(600);
+        try
+        {
+            if (c.Text != null) Clipboard.SetText(c.Text);
+            else if (c.Image != null) Clipboard.SetImage(new BitmapImage(new Uri(Path.Combine(ClipFolder, c.Image))));
+        }
+        catch { }
+        FeelIt(Feel.Copy);
+        // ClipsChanged draws the list once, with the glow on it: drawing it a second time would throw that row away
+        if (!c.Pinned) { c.At = DateTime.Now; _clips.Remove(c); _clips.Insert(0, c); _clipFresh = c; _clipFreshAt = DateTime.UtcNow; _clipMovedAt = DateTime.UtcNow; ClipsChanged(); }
+        else ClipGlow(el);
+    }
+
+    void ClipRemoveQuick(ClipEntry c)
+    {
+        if ((DateTime.UtcNow - _clipMovedAt).TotalMilliseconds < 450) return; // a quick second right-click: not the next item too
+        _clips.Remove(c);
+        _clipMovedAt = DateTime.UtcNow;
+        ClipsChanged();
+        FeelIt(Feel.Eat);
+    }
+
+    /// <summary>
+    /// Dragged up or down (sideways turns the page), an item goes into any app: a picture as its file, a text as text.
+    /// True once set up; <see cref="ClipDragged"/> says whether the last press became a drag (then it isn't a click).
+    /// </summary>
+    bool ClipDraggable(FrameworkElement el, ClipEntry c)
+    {
+        Point down = default;
+        el.PreviewMouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); el.Tag = null; };
+        el.PreviewMouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed || _swiping || _dragOut) return;
+            var at = e.GetPosition(this);
+            double dx = at.X - down.X, dy = at.Y - down.Y;
+            if (Math.Abs(dy) < 8 || Math.Abs(dy) < Math.Abs(dx)) return;
+            DataObject data;
+            if (c.Image != null)
+            {
+                string file = Path.Combine(ClipFolder, c.Image);
+                if (!File.Exists(file)) return;
+                data = new DataObject(DataFormats.FileDrop, new[] { file });
+            }
+            else if (c.Text != null) data = new DataObject(DataFormats.UnicodeText, c.Text);
+            else return;
+            _dragOut = true; _maybeSwipe = false; el.Tag = "dragged";
+            try { DragDrop.DoDragDrop(el, data, DragDropEffects.Copy); } catch { }
+            finally { _dragOut = false; }
+            e.Handled = true;
+        };
+        return true;
+    }
+
+    static bool ClipDragged(FrameworkElement el) => el.Tag is "dragged";
+
+    /// <summary>
+    /// A copied picture in the grid: the picture itself, filling its tile. Under the pointer, pin and remove come up in
+    /// its corners; a pinned one keeps a small pin. A click copies it again, a drag takes it into any app.
+    /// </summary>
+    FrameworkElement ClipTile(ClipEntry c)
+    {
+        double r = _cyber ? 0 : 8;
+        var pic = new Border { CornerRadius = new CornerRadius(r), Background = (Brush)FindResource("Tile") };
+        string name = c.Image!;
+        if (_clipThumbs.TryGetValue(name, out var known)) { if (known != null) pic.Background = new ImageBrush(known) { Stretch = Stretch.UniformToFill }; }
+        else
+            _ = Task.Run(() => LoadThumb(name)).ContinueWith(t =>
+            {
+                if (_clipThumbs.Count > 64) _clipThumbs.Clear();
+                _clipThumbs[name] = t.Result;
+                if (t.Result != null) pic.Background = new ImageBrush(t.Result) { Stretch = Stretch.UniformToFill };
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        var shade = new Border { CornerRadius = new CornerRadius(r), Opacity = 0, IsHitTestVisible = false, Background = Frozen(new LinearGradientBrush(Color.FromArgb(0x99, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 90)) };
+        var pin = ClipAction(c.Pinned ? "" : "", c.Pinned ? Loc.T("Unpin") : Loc.T("Pin to keep it at the top"), () =>
+        {
+            c.Pinned = !c.Pinned;
+            ClipsChanged();
+            FeelIt(c.Pinned ? Feel.Pin : Feel.Unpin);
+        });
+        var remove = ClipAction("", Loc.T("Remove"), () => { _clips.Remove(c); ClipsChanged(); FeelIt(Feel.Eat); }, DimBrush);
+        foreach (var b in new[] { pin, remove }) { b.Width = b.Height = 18; b.VerticalAlignment = VerticalAlignment.Top; b.Margin = new Thickness(3); }
+        pin.HorizontalAlignment = HorizontalAlignment.Left;
+        remove.HorizontalAlignment = HorizontalAlignment.Right;
+        var acts = new Grid { Opacity = 0, IsHitTestVisible = false, Children = { pin, remove } };
+        var badge = new Border
+        {
+            Width = 14, Height = 14, CornerRadius = new CornerRadius(7), Margin = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
+            Background = Frozen(Color.FromArgb(0xB0, 0, 0, 0)), Child = Glyph("", 7, Brushes.White), Visibility = c.Pinned ? Visibility.Visible : Visibility.Collapsed, IsHitTestVisible = false,
+        };
+        var tile = new Grid
+        {
+            Height = 44, Margin = new Thickness(2), Background = Brushes.Transparent, Cursor = Cursors.Hand,
+            ToolTip = (c.Pinned ? Loc.T("Pinned") : ShortAgo(c.At)) + " · " + Loc.T("Click to copy it again"),
+            Children = { pic, shade, acts, badge },
+        };
+        tile.MouseEnter += (_, _) => { shade.Opacity = 1; acts.Opacity = 1; acts.IsHitTestVisible = true; };
+        tile.MouseLeave += (_, _) => { shade.Opacity = 0; acts.Opacity = 0; acts.IsHitTestVisible = false; };
+        ClipDraggable(tile, c);
+        tile.MouseLeftButtonUp += (_, e) => { if (ClipDragged(tile) || e.OriginalSource is DependencyObject d && FindParent<Button>(d) != null) return; ClipCopyAgain(c, tile); };
+        tile.MouseRightButtonUp += (_, e) => { e.Handled = true; ClipRemoveQuick(c); };
+        return tile;
     }
 
     readonly Dictionary<string, BitmapImage?> _clipThumbs = new(); // (UI thread only)

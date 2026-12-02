@@ -418,6 +418,15 @@ if (File.Exists(feedback))
         string ft = System.Text.Encoding.ASCII.GetString(fresh);
         Check(fresh.Length == ex.Length && ft.Contains("2026:12:01 21:15:00 ..x..2026:12:01 21:15:00") && ft.Contains("not 2019-05-01"), $"photo dates become now, nothing else moves (got {ft})");
     }
+    // calls: only a real call notice rings, a message about calling doesn't
+    Check(CallText.IsNotice("Alex", "Incoming voice call", "WhatsApp") && CallText.IsNotice("Microsoft Teams", "Alex Smith is calling you", "Microsoft Teams")
+        && CallText.IsNotice("alex", "alex started a call.", "Discord") && CallText.IsNotice("Incoming call", "Mom", "Phone Link"), "call notices ring");
+    Check(!CallText.IsNotice("Sam", "who is calling you?", "Discord") && !CallText.IsNotice("Sam", "lol my mom is calling", "Discord")
+        && !CallText.IsNotice("Sam", "bro the incoming call thing in that game is so annoying when you play late at night", "Discord")
+        && !CallText.IsNotice("Sam", "Bob started a call", "Discord") && !CallText.IsNotice("Alex", "Missed call", "WhatsApp"), "messages that talk about calls don't");
+    Check(CallText.IsCallProgram(@"C:\Users\a\AppData\Local\Discord\app-1.0.9\Discord.exe") && CallText.IsCallProgram(@"C:\Program Files\WindowsApps\MSTeams\ms-teams.exe")
+        && CallText.IsCallProgram(@"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"), "calling apps known by their program");
+    Check(!CallText.IsCallProgram(@"C:\Users\signal\Games\game.exe") && !CallText.IsCallProgram(@"C:\Tools\ZoomIt64.exe") && !CallText.IsCallProgram(@"D:\Element\obs64.exe"), "not by the folder they sit in, not ZoomIt");
     // what's playing, as a person would say it
     Check(MediaTidy.Tidy("Adele - Hello (Official Music Video)", "AdeleVEVO", true) == ("Hello", "Adele"), $"a label channel's video: the song by the artist (got {MediaTidy.Tidy("Adele - Hello (Official Music Video)", "AdeleVEVO", true)})");
     Check(MediaTidy.Tidy("Daft Punk - Get Lucky [Lyrics] - YouTube", "", true) == ("Get Lucky", "Daft Punk"), $"a tab with no artist: split, the site and [Lyrics] gone (got {MediaTidy.Tidy("Daft Punk - Get Lucky [Lyrics] - YouTube", "", true)})");

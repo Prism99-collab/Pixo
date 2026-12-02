@@ -346,9 +346,11 @@ public partial class NotchWindow
     /// </summary>
     void CrossFade(int page, int from, int dir)
     {
-        _pageX.Configure(0.24, 1.0);
+        // the new page glides in from its side (a short way, with a soft landing), the old one drifts the other way
+        // as it fades: one motion, like the strip moved, at the cost of a fade
+        _pageX.Configure(0.3, 0.88);
         _pageX.Target = -PagePos(page) * PageWidth;
-        _pageX.Value = PagesShift.X = _pageX.Target + dir * 10;
+        _pageX.Value = PagesShift.X = _pageX.Target + dir * (Eco ? 10 : 44);
         _pageX.Velocity = 0;
         _pageX.Active = true;
         if (!Eco)
@@ -367,12 +369,15 @@ public partial class NotchWindow
                 _xfade.Height = Pager.ActualHeight + Pager.Margin.Top;
                 _xfade.Fill = new VisualBrush(leaving) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, PageWidth, _xfade.Height) };
                 _xfade.Visibility = Visibility.Visible;
-                var outFade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
+                var drift = new TranslateTransform();
+                _xfade.RenderTransform = drift;
+                drift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -dir * 32, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
+                var outFade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
                 var shown = _xfade;
                 outFade.Completed += (_, _) => { if (shown.Opacity < 0.01) { shown.Fill = null; shown.Visibility = Visibility.Collapsed; } };
                 _xfade.BeginAnimation(OpacityProperty, outFade);
             }
-            PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+            PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
         }
         StartAnimating();
     }

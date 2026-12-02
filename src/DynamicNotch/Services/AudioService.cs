@@ -358,6 +358,41 @@ public sealed class AudioService : IMMNotificationClient
     });
 
     /// <summary>
+    /// Does this app have a sound stream running on any speaker or headset (even a silent one)? An app in a call
+    /// always does: it plays the other side. One recording a voice message or testing the microphone doesn't.
+    /// </summary>
+    public static Task<bool> AppPlaysAsync(string path) => Task.Run(() =>
+    {
+        try
+        {
+            var en = LookEnum();
+            foreach (var dev in en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                using (dev)
+                {
+                    try
+                    {
+                        var sessions = dev.AudioSessionManager.Sessions;
+                        for (int i = 0; i < sessions.Count; i++)
+                        {
+                            using var s = sessions[i];
+                            try
+                            {
+                                if (s.State == AudioSessionState.AudioSessionStateActive
+                                    && string.Equals(Interop.Native.ProcessPathById(s.GetProcessID), path, StringComparison.OrdinalIgnoreCase)) return true;
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { ForgetLookEnum(); } // (a dead enumerator, after Windows audio restarted: a new one next time)
+        return false;
+    });
+
+    /// <summary>
     /// How loud your microphone hears you right now (0–1); 0 while it's muted. Never waits: Windows' meter is read on a
     /// thread of its own, 25 times a second, while someone asks (and for 1.5 s after), and this returns the latest
     /// reading. (Read here on the screen's thread, the first reading after a rest took 240 ms on a slow audio stack:

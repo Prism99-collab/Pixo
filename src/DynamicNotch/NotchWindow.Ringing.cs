@@ -16,18 +16,8 @@ namespace DynamicNotch;
 /// </summary>
 public partial class NotchWindow
 {
-    static readonly string[] CallWords =
-    {
-        "incoming call", "incoming voice call", "incoming video call", "is calling you", "is calling", "calling you",
-        "appel entrant", "vous appelle", "llamada entrante", "te está llamando", "chiamata in arrivo", "eingehender anruf",
-        "chamada recebida", "مكالمة واردة", "يتصل بك",
-        // Discord and others say who started it ("Alex started a call.")
-        "started a call", "started a video call", "a démarré un appel", "a lancé un appel", "a commencé un appel",
-        "inició una llamada", "ha iniziato una chiamata", "hat einen anruf gestartet", "iniciou uma chamada", "wants to call you",
-    };
-
-    // a call that's over or was missed is a message, not a ring
-    static readonly string[] NotRinging = { "missed", "manqué", "perdida", "persa", "verpasst", "فائتة", "ended", "terminé", "a duré", "lasted" };
+    // when each app last sent a notification: a taskbar flash that comes with one is a message, not a ring
+    readonly Dictionary<string, DateTime> _toastAt = new();
 
     string? _ringPath;              // the app ringing (exe path), when known
     DateTime _ringSince;
@@ -42,23 +32,21 @@ public partial class NotchWindow
         _ringTimer.Tick += async (_, _) => await RingTick();
     }
 
-    static bool LooksLikeCall(string text) =>
-        CallWords.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase)) && !NotRinging.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
-
     /// <summary>From a notification: does it announce a call? (Then it's shown as ringing, not as a message.)</summary>
     bool TryRingFromToast(ToastInfo t)
     {
-        if (!LooksLikeCall(t.Title + " " + t.Body))
+        // only a real call notice rings: a message that talks about calling ("who is calling you?") stays a message
+        if (!CallText.IsNotice(t.Title, t.Body, t.App))
         {
             // "Missed call" from the app that's ringing: it stopped (shown as a message, the ring card goes)
-            if (Ringing && ChatAppKey(t.App) == ChatAppKey(_ringWho.App) && NotRinging.Any(w => (t.Title + " " + t.Body).Contains(w, StringComparison.OrdinalIgnoreCase))) StopRinging();
+            if (Ringing && ChatAppKey(t.App) == ChatAppKey(_ringWho.App) && CallText.Over.Any(w => (t.Title + " " + t.Body).Contains(w, StringComparison.OrdinalIgnoreCase))) StopRinging();
             return false;
         }
         // already ringing, or it's about the call you're in: the card on screen says it all (no second pop-up)
         if (ChatAppKey(t.App) == _ringDeclined.App && (DateTime.UtcNow - _ringDeclined.At).TotalSeconds < 45) return true; // you declined it
-        if (Ringing) { if (_ringWho.Who == _ringWho.App && !string.IsNullOrWhiteSpace(t.Title) && !LooksLikeCall(t.Title)) RingNames(t.Title); return true; }
+        if (Ringing) { if (_ringWho.Who == _ringWho.App && !string.IsNullOrWhiteSpace(t.Title) && !CallText.IsLine(t.Title, t.Title, t.App)) RingNames(t.Title); return true; }
         if (OnCall) return _call is { } c && ChatAppKey(c.Name) == ChatAppKey(t.App);
-        string who = !string.IsNullOrWhiteSpace(t.Title) && !LooksLikeCall(t.Title) ? t.Title : t.App;
+        string who = !string.IsNullOrWhiteSpace(t.Title) && !CallText.IsLine(t.Title, t.Title, t.App) ? t.Title : t.App;
         StartRinging(RingAppPath(t.App), t.App, who, t.Icon, () => OpenApp(t.Aumid));
         return true;
     }
@@ -141,23 +129,29 @@ public partial class NotchWindow
     async Task<bool> TryRingFromFlash(IntPtr hwnd, string? path)
     {
         if (OnCall || Ringing || path == null || !IsCallApp(path) || IsBrowser(path)) return false;
-        // a ringtone keeps sounding; a message ping is over in half a second: listen for 2 s (8 samples),
-        // and count it only if it's actually audible in at least half of them (an open but silent stream doesn't count)
-        int audible = 0;
-        for (int i = 0; i < 8; i++)
+        var flashed = DateTime.UtcNow;
+        // a ringtone keeps sounding; a message ping is over in half a second, and a burst of messages in a busy chat
+        // stops within a couple of seconds: listen twice for 2 s (8 samples each, a second apart) and count it only if
+        // it's audible in at least half of the samples both times (an open but silent stream doesn't count)
+        for (int round = 0; round < 2; round++)
         {
-            if (await AudioService.AppPeakAsync(path) > 0.004f) audible++;
-            await Task.Delay(250);
+            if (round > 0) await Task.Delay(1000);
+            int audible = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                if (await AudioService.AppPeakAsync(path) > 0.004f) audible++;
+                await Task.Delay(250);
+            }
+            if (audible < 4 || OnCall || Ringing) return false;
         }
-        if (audible < 4) return false;
-        if (OnCall || Ringing) return false;
         var (app, icon) = await DescribeAppAsync(path);
+        // the app sent a notification with this flash: that was a message (its sound was the ping), not a ring
+        if (_toastAt.TryGetValue(ChatAppKey(app), out var said) && said > flashed.AddSeconds(-2)) return false;
         StartRinging(path, app, app, icon, () => FocusWindow(hwnd));
         return true;
     }
 
-    static bool IsBrowser(string path) =>
-        Path.GetFileNameWithoutExtension(path).ToLowerInvariant() is "chrome" or "msedge" or "brave" or "firefox" or "opera" or "vivaldi" or "arc";
+    static bool IsBrowser(string path) => CallText.IsBrowser(path);
 
     static async Task<bool> PlayingSound(string path) => await AudioService.AppPeakAsync(path) > 0.004f;
 

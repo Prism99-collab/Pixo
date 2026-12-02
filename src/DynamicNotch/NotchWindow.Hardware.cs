@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -21,11 +21,19 @@ namespace DynamicNotch;
 /// </summary>
 public partial class NotchWindow
 {
+    /// <summary>One part's tile: its name, a big number, a line of detail and a live graph of the last half minute.</summary>
     sealed class HwRow
     {
         public required Border Root;
-        public required TextBlock Detail, Value;
-        public required Grid Extra;       // what sits before the detail (the core bars, a level bar, a chip)
+        public required TextBlock Detail, Value, Side;
+        public required System.Windows.Documents.Run Num, Unit;
+        public required Path Line, Area;
+        public required TranslateTransform Slide;
+        public required Canvas Graph;
+        public readonly List<double> Hist = new();
+        public double Top;                // the graph's top now: eases toward what the readings need (no jumps)
+        public double Floor = 1;          // the graph's top at least this (0–1 parts: 1; speeds and pings grow with what's seen)
+        public Color Ink;
     }
 
     Grid? _hwPage;
@@ -37,8 +45,6 @@ public partial class NotchWindow
     bool _hwBusy, _hwByMemory;
     int _hwTick;
     HwRow? _hwCpu, _hwRam, _hwGpu, _hwNet, _hwBat, _hwPing;
-    Grid? _hwCores;
-    Rectangle? _hwRamFill;
     StackPanel? _hwApps, _hwDrives;
     Border? _hwCpuTab, _hwMemTab;
     SystemSnapshot? _hwSnap;
@@ -115,19 +121,12 @@ public partial class NotchWindow
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
-        // left: the parts
-        var rows = new StackPanel();
+        // left: the parts, a tile each (three across, two down)
+        var rows = new Grid();
+        for (int c = 0; c < 5; c++) rows.ColumnDefinitions.Add(new ColumnDefinition { Width = c % 2 == 1 ? new GridLength(6) : new GridLength(1, GridUnitType.Star) });
+        for (int r = 0; r < 3; r++) rows.RowDefinitions.Add(new RowDefinition { Height = r == 1 ? new GridLength(6) : new GridLength(1, GridUnitType.Star) });
         _hwCpu = HwRowMake("", "CPU");
-        _hwCores = new Grid { Height = 10, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        _hwCpu.Extra.Children.Add(_hwCores);
         _hwRam = HwRowMake("", Cap("Memory"));
-        _hwRamFill = new Rectangle { Fill = Frozen(HwAcc), RadiusX = 1.5, RadiusY = 1.5, HorizontalAlignment = HorizontalAlignment.Left, RenderTransform = new ScaleTransform(0, 1) };
-        _hwRam.Extra.Children.Add(new Grid
-        {
-            Width = 28, Height = 3, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center,
-            Children = { new Rectangle { Fill = Frozen(A(HwInk, 0x1C)), RadiusX = 1.5, RadiusY = 1.5 }, _hwRamFill },
-        });
-        _hwRamFill.Width = 28;
         _hwGpu = HwRowMake("", "GPU");
         _hwNet = HwRowMake("", Cap("Network"));
         _hwBat = HwRowMake("", Cap("Battery"));
@@ -141,10 +140,16 @@ public partial class NotchWindow
             PickCopy(ip);
             ShowOsd("copied-ip", "\uE8C8", null, Loc.T("Copied"), ip, null, seconds: 1.2, prio: Prio.High);
         };
-        var all = new[] { _hwCpu, _hwRam, _hwGpu, _hwNet, _hwBat, _hwPing };
-        foreach (var r in all) rows.Children.Add(r.Root);
-        all[^1].Root.BorderThickness = new Thickness(0); // (no line under the last row)
-        root.Children.Add(HwCard(rows, new Thickness(12, 2, 12, 2)));
+        _hwNet.Floor = 256 * 1024; _hwPing.Floor = 100;
+        _hwCpu.Floor = _hwGpu.Floor = 0.5; // (a light load still makes a shape: the scale is half until it's needed whole) // (a graph of speeds or pings: tall enough that a trickle stays low)
+        var all = new[] { _hwCpu, _hwGpu, _hwRam, _hwNet, _hwBat, _hwPing };
+        for (int i = 0; i < all.Length; i++)
+        {
+            Grid.SetColumn(all[i].Root, i % 3 * 2);
+            Grid.SetRow(all[i].Root, i / 3 * 2);
+            rows.Children.Add(all[i].Root);
+        }
+        root.Children.Add(rows);
 
         // right: the apps, then the drives
         var right = new Grid();
@@ -177,32 +182,132 @@ public partial class NotchWindow
 
     HwRow HwRowMake(string glyph, string label)
     {
-        var g = new Grid { Height = 31 };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
-        g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // top: the part's icon and name, and on the right one small reading (the heat); then the number, big; a line of
+        // detail; and at the bottom the last half minute as a soft graph that slides in with each reading
+        var g = new Grid();
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition());
+        var top = new Grid();
         var name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        name.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = Frozen(HwSoft), Width = 20, VerticalAlignment = VerticalAlignment.Center });
-        name.Children.Add(HwText(label, _cyber ? 9 : 11.5, HwInk, weight: FontWeights.Medium));
-        g.Children.Add(name);
-        var extra = new Grid { VerticalAlignment = VerticalAlignment.Center };
-        var detail = HwText("", 10.5, HwSoft);
-        var dock = new Grid { VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
-        dock.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        dock.ColumnDefinitions.Add(new ColumnDefinition());
-        dock.Children.Add(extra);
-        Grid.SetColumn(detail, 1);
-        dock.Children.Add(detail);
-        Grid.SetColumn(dock, 1);
-        g.Children.Add(dock);
-        var value = HwText("–", 12, HwInk, mono: true, weight: FontWeights.Medium);
-        value.Margin = new Thickness(10, 0, 0, 0);
-        value.TextAlignment = TextAlignment.Right;
-        value.MinWidth = 38;
-        Grid.SetColumn(value, 2);
+        name.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(HwSoft), Margin = new Thickness(0, 1, 5, 0), VerticalAlignment = VerticalAlignment.Center });
+        name.Children.Add(HwText(label, _cyber ? 8.5 : 10.5, HwSoft, weight: FontWeights.Medium));
+        top.Children.Add(name);
+        var side = HwText("", 10, HwSoft, mono: true);
+        side.HorizontalAlignment = HorizontalAlignment.Right;
+        top.Children.Add(side);
+        g.Children.Add(top);
+        var num = new System.Windows.Documents.Run("–") { FontSize = _cyber ? 17 : 19 };
+        var unit = new System.Windows.Documents.Run("") { FontSize = 10.5, Foreground = Frozen(HwSoft) };
+        var value = HwText("", 19, HwInk, mono: true, weight: FontWeights.Medium);
+        value.Inlines.Add(num);
+        value.Inlines.Add(unit);
+        value.Margin = new Thickness(0, 2, 0, 0);
+        Grid.SetRow(value, 1);
         g.Children.Add(value);
-        var root = new Border { Child = g, BorderBrush = Frozen(A(HwInk, 0x0A)), BorderThickness = new Thickness(0, 0, 0, 1), Background = Brushes.Transparent };
-        return new HwRow { Root = root, Detail = detail, Value = value, Extra = extra };
+        var detail = HwText("", 10, HwSoft);
+        detail.Margin = new Thickness(0, 0, 0, 0);
+        Grid.SetRow(detail, 2);
+        g.Children.Add(detail);
+        var slide = new TranslateTransform();
+        var area = new Path { Fill = Brushes.Transparent };
+        var line = new Path { StrokeThickness = 1.5, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+        // the shape moves as one picture: drawn once a second, then only slid by the graphics card every frame
+        // (the cost of a moving image, not of redrawing a curve 60 times a second)
+        var shape = new Canvas { RenderTransform = slide, CacheMode = new BitmapCache(), Children = { area, line } };
+        // the graph fills the tile's lower half, behind the words: a shape, not a line along the bottom
+        var graph = new Canvas { ClipToBounds = true, Height = 40, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(-10, 0, -10, 0), IsHitTestVisible = false, Children = { shape } };
+        Grid.SetRowSpan(graph, 4);
+        g.Children.Insert(0, graph);
+        var root = HwCard(g, new Thickness(10, 7, 10, 0));
+        root.ClipToBounds = true;
+        // the graph runs to the tile's edges: the tile's own rounded shape cuts it
+        root.SizeChanged += (_, e) => root.Clip = _cyber ? null : new RectangleGeometry(new Rect(e.NewSize), 12, 12);
+        var row = new HwRow { Root = root, Detail = detail, Value = value, Side = side, Num = num, Unit = unit, Line = line, Area = area, Slide = slide, Graph = graph, Ink = HwAcc };
+        graph.SizeChanged += (_, _) => HwDrawGraph(row, slide: false);
+        return row;
+    }
+
+    /// <summary>A reading for a tile: its number and unit, its colour, and one more point on its graph (0–Floor or more).</summary>
+    void HwSet(HwRow r, string num, string unit, Color ink, double? point)
+    {
+        r.Num.Text = num;
+        r.Unit.Text = unit;
+        r.Value.Foreground = HwB(ink == HwSoft ? HwSoft : HwInk);
+        r.Ink = ink == HwInk || ink == HwSoft ? HwAcc : ink; // (the graph keeps the accent until a part runs hot)
+        if (point is not { } p) return;
+        r.Hist.Add(Math.Max(0, p));
+        if (r.Hist.Count > HwSpan + 2) r.Hist.RemoveAt(0);
+        HwDrawGraph(r, slide: true);
+    }
+
+    /// <summary>The graph shows the last dozen seconds: short enough that it visibly glides as it runs.</summary>
+    const int HwSpan = 12;
+
+    /// <summary>
+    /// The graph: a soft filled shape with a smooth edge, the newest reading at the right edge. It glides left all the
+    /// time, each new reading coming in from the right as the last one settles (no stop, no jump), unless saving power.
+    /// </summary>
+    void HwDrawGraph(HwRow r, bool slide)
+    {
+        double w = r.Graph.ActualWidth, h = r.Graph.ActualHeight;
+        if (w <= 0 || h <= 0 || r.Hist.Count < 2) { r.Line.Data = r.Area.Data = null; return; }
+        const int n = HwSpan;
+        // the scale follows the readings: quickly up for a peak, slowly back down after it
+        double want = Math.Max(r.Floor, r.Hist.Max() * 1.15);
+        r.Top = r.Top <= 0 || !slide ? want : r.Top + (want - r.Top) * (want > r.Top ? 0.6 : 0.2);
+        double step = w / (n - 1), top = r.Top;
+        var pts = new List<Point>();
+        for (int i = 0; i < r.Hist.Count; i++)
+        {
+            // each reading softened with its neighbours (1-2-1): the shape breathes instead of jittering
+            double v = (r.Hist[Math.Max(0, i - 1)] + 2 * r.Hist[i] + r.Hist[Math.Min(r.Hist.Count - 1, i + 1)]) / 4;
+            pts.Add(new Point(w - (r.Hist.Count - 1 - i) * step + step, h - 2 - (h - 6) * Math.Clamp(v / top, 0, 1)));
+        }
+        var line = new StreamGeometry();
+        using (var c = line.Open())
+        {
+            c.BeginFigure(pts[0], false, false);
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                // Catmull-Rom as Béziers: a curve through every reading, no corners
+                Point p0 = pts[Math.Max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.Min(pts.Count - 1, i + 2)];
+                c.BezierTo(new Point(p1.X + (p2.X - p0.X) / 6, p1.Y + (p2.Y - p0.Y) / 6), new Point(p2.X - (p3.X - p1.X) / 6, p2.Y - (p3.Y - p1.Y) / 6), p2, true, true);
+            }
+        }
+        line.Freeze();
+        var area = new PathGeometry();
+        area.AddGeometry(line);
+        var fig = area.Figures[0];
+        fig.Segments.Add(new LineSegment(new Point(pts[^1].X, h + 1), false));
+        fig.Segments.Add(new LineSegment(new Point(pts[0].X, h + 1), false));
+        fig.IsClosed = true;
+        area.Freeze();
+        r.Line.Data = line;
+        r.Area.Data = area;
+        r.Line.Stroke = HwB(A(r.Ink, 0xC8));
+        r.Area.Fill = HwFill(r.Ink);
+        // the graph rolls on without a stop or a jump: the new line is one step further left, so it starts where the
+        // old one had got to (plus that step) and glides on to its place; a reading that comes a bit early or late
+        // only changes the pace a little (it used to start over from 0 each time, a hitch every second)
+        if (slide && !Eco)
+        {
+            double from = Math.Clamp(r.Slide.X + step, -step, step);
+            var ms = Math.Max(250, _hwTimer.Interval.TotalMilliseconds * 1.05);
+            r.Slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, -step, TimeSpan.FromMilliseconds(ms)));
+        }
+        else { r.Slide.BeginAnimation(TranslateTransform.XProperty, null); r.Slide.X = -step; }
+    }
+
+    readonly Dictionary<Color, Brush> _hwFills = new();
+    Brush HwFill(Color c)
+    {
+        if (_hwFills.TryGetValue(c, out var b)) return b;
+        if (_hwFills.Count > 16) _hwFills.Clear();
+        var g = new LinearGradientBrush(A(c, 0xA0), A(c, 0x18), 90);
+        g.Freeze();
+        return _hwFills[c] = g;
     }
 
     Border HwTab(string text, bool memory)
@@ -299,35 +404,33 @@ public partial class NotchWindow
         var l = _hwLive;
         var chip = _hw.Names;
         string ghz = l?.Ghz is { } g ? $"{g:0.0} GHz" : "";
-        string temp = r?.CpuTemp is { } ct ? $"{ct:0}°" : "";
-        _hwCpu.Detail.Text = temp.Length > 0 ? temp : ghz;
-        _hwCpu.Detail.Foreground = HwB(HwHeat(r?.CpuTemp, 80, 92));
+        _hwCpu.Side.Text = r?.CpuTemp is { } ct ? $"{ct:0}°" : "";
+        _hwCpu.Side.Foreground = HwB(HwHeat(r?.CpuTemp, 80, 92));
+        _hwCpu.Detail.Text = ghz.Length > 0 ? ghz : chip.Cores > 0 ? $"{chip.Cores} " + Loc.T("cores") : "";
         _hwCpu.Root.ToolTip = $"{chip.Cpu}\n{chip.Cores} " + Loc.T("cores") + $", {chip.Threads} " + Loc.T("threads") + (ghz.Length > 0 ? " · " + ghz : "");
-        if (s != null) { _hwCpu.Value.Text = $"{s.Cpu * 100:0}%"; _hwCpu.Value.Foreground = HwB(HwLevel(s.Cpu)); }
-        HwCoreBars(l?.Cores);
+        if (s != null) HwSet(_hwCpu, $"{s.Cpu * 100:0}", "%", HwLevel(s.Cpu), s.Cpu);
 
         if (s != null)
         {
             double used = s.MemUsed / 1073741824.0, total = s.MemTotal / 1073741824.0;
-            _hwRam.Detail.Text = $"{used:0.0} / {total:0} GB";
-            _hwRam.Value.Text = $"{s.Memory * 100:0}%";
-            _hwRam.Value.Foreground = HwB(HwLevel(s.Memory));
-            HwBar(_hwRamFill, s.Memory);
+            _hwRam.Detail.Text = string.Format(Loc.T("{0:0.0} of {1:0} GB"), used, total);
+            HwSet(_hwRam, $"{s.Memory * 100:0}", "%", HwLevel(s.Memory), s.Memory);
             if (l != null) _hwRam.Root.ToolTip = string.Format(Loc.T("Cache {0:0.0} GB · commit {1:0.0} of {2:0.0} GB"), l.CacheGb, l.CommitGb, l.CommitLimitGb);
         }
 
         bool gpuKnown = r?.GpuKnown != false && _hwStrain?.GpuAvailable != false;
-        _hwGpu.Root.Visibility = gpuKnown ? Visibility.Visible : Visibility.Collapsed;
-        string gtemp = r?.GpuTemp is { } gt ? $" · {gt:0}°" : "";
-        _hwGpu.Detail.Text = (chip.GpuShort ?? "") + gtemp;
-        _hwGpu.Detail.Foreground = HwB(HwHeat(r?.GpuTemp, 78, 88));
+        _hwGpu.Root.Opacity = gpuKnown ? 1 : 0.45;
+        _hwGpu.Side.Text = gpuKnown && r?.GpuTemp is { } gt ? $"{gt:0}°" : "";
+        _hwGpu.Side.Foreground = HwB(HwHeat(r?.GpuTemp, 78, 88));
+        _hwGpu.Detail.Text = gpuKnown ? chip.GpuShort ?? "" : Loc.T("Not readable");
         _hwGpu.Root.ToolTip = chip.Gpu;
-        if (r != null) { _hwGpu.Value.Text = $"{r.Gpu:0}%"; _hwGpu.Value.Foreground = HwB(HwLevel(r.Gpu / 100)); }
+        if (r != null && gpuKnown) HwSet(_hwGpu, $"{r.Gpu:0}", "%", HwLevel(r.Gpu / 100), r.Gpu / 100);
 
         if (s != null)
         {
-            _hwNet.Detail.Text = $"↓ {SystemMonitor.Bytes(s.DownBps)}/s   ↑ {SystemMonitor.Bytes(s.UpBps)}/s";
-            _hwNet.Value.Text = SystemMonitor.Bytes(s.DownBps + s.UpBps) + "/s";
+            _hwNet.Detail.Text = $"↓{SystemMonitor.Bytes(s.DownBps).Replace(" ", "")} ↑{SystemMonitor.Bytes(s.UpBps).Replace(" ", "")}";
+            var (n, u) = HwSplit(SystemMonitor.Bytes(s.DownBps + s.UpBps));
+            HwSet(_hwNet, n, " " + u + "/s", HwInk, s.DownBps + s.UpBps);
         }
         _hwNet.Root.ToolTip = l?.LocalIp is { } ip ? string.Format(Loc.T("This PC on your network: {0} · click to copy"), ip) : null;
 
@@ -335,46 +438,11 @@ public partial class NotchWindow
         if (_hwDrives != null && l != null) HwRenderDrives(l.Drives);
     }
 
-    void HwBar(Rectangle? fill, double v)
+    /// <summary>"808 KB" → ("808", "KB"): the number big, its unit small.</summary>
+    static (string Num, string Unit) HwSplit(string s)
     {
-        if (fill?.RenderTransform is not ScaleTransform st) return;
-        v = Math.Clamp(v, 0, 1);
-        fill.Fill = HwB(v >= 0.9 ? HwHot : HwAcc);
-        if (Eco) { st.BeginAnimation(ScaleTransform.ScaleXProperty, null); st.ScaleX = v; return; }
-        st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(v, TimeSpan.FromMilliseconds(320)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-    }
-
-    /// <summary>One thin bar per core (up to 32), its height the core's load: the CPU row's own small picture.</summary>
-    void HwCoreBars(double[]? cores)
-    {
-        if (_hwCores == null || cores == null || cores.Length == 0) return;
-        int n = Math.Min(cores.Length, 12); // (12 bars say it; more only crowd the row)
-        if (_hwCores.Children.Count != n * 2)
-        {
-            _hwCores.Children.Clear();
-            _hwCores.ColumnDefinitions.Clear();
-            double w = 2;
-            _hwCores.Width = n * (w + 1) - 1;
-            for (int i = 0; i < n; i++)
-            {
-                _hwCores.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w + (i < n - 1 ? 1 : 0)) });
-                var bar = new Rectangle { Width = w, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Height = 12, RenderTransformOrigin = new Point(0.5, 1), RenderTransform = new ScaleTransform(1, 0.08) };
-                Grid.SetColumn(bar, i);
-                _hwCores.Children.Add(new Rectangle { Width = w, HorizontalAlignment = HorizontalAlignment.Left, Fill = HwB(A(HwInk, 0x14)) }.Also(b => Grid.SetColumn(b, i)));
-                _hwCores.Children.Add(bar);
-            }
-        }
-        var ink = HwB(A(HwInk, 0xD0));
-        for (int i = 0; i < n; i++)
-        {
-            if (_hwCores.Children[i * 2 + 1] is not Rectangle bar || bar.RenderTransform is not ScaleTransform st) continue;
-            int from = i * cores.Length / n, to = Math.Max(from + 1, (i + 1) * cores.Length / n);
-            double load = 0;
-            for (int k = from; k < to; k++) load = Math.Max(load, cores[k]);
-            double v = Math.Max(0.08, load);
-            bar.Fill = load >= 0.9 ? HwB(HwHot) : ink;
-            st.ScaleY = v; // (no tween: a second apart, the bars read as a live meter)
-        }
+        int sp = s.LastIndexOf(' ');
+        return sp > 0 ? (s[..sp], s[(sp + 1)..]) : (s, "");
     }
 
     void HwRenderBattery()
@@ -384,20 +452,19 @@ public partial class NotchWindow
         if (!_power.HasBattery || b is { Present: false })
         {
             _hwBat.Detail.Text = Loc.T("Plugged in");
-            _hwBat.Value.Text = "AC";
-            _hwBat.Value.Foreground = HwB(HwSoft);
+            HwSet(_hwBat, "AC", "", HwSoft, null);
             return;
         }
         var parts = new List<string>();
         if (b?.Full == true || (_power.PluggedIn && _power.Percent >= 100)) parts.Add(Loc.T("Full"));
         else if (_power.PluggedIn) parts.Add(b?.TimeToFull is { } tf ? string.Format(Loc.T("Full in {0}"), SystemMonitor.Duration(tf)) : Loc.T("Charging"));
         else if (b?.TimeLeft is { } tl) parts.Add(string.Format(Loc.T("{0} left"), SystemMonitor.Duration(tl)));
-        if (b?.WattsNow is { } w && Math.Abs(w) >= 0.5 && !_power.PluggedIn) parts.Add($"{Math.Abs(w):0.0} W");
-        if (b?.HealthPercent is { } h) parts.Add(string.Format(Loc.T("health {0:0}%"), h));
+        // the draw beside the name, the health in the tooltip (the tile has one line for what matters now)
+        _hwBat.Side.Text = b?.WattsNow is { } w && Math.Abs(w) >= 0.5 ? $"{Math.Abs(w):0.0} W" : "";
         _hwBat.Detail.Text = string.Join(" · ", parts);
         _hwBat.Detail.Foreground = HwB(b?.HealthPercent is < 70 ? HwWarm : HwSoft);
-        _hwBat.Value.Text = $"{_power.Percent}%";
-        _hwBat.Value.Foreground = HwB(_power.Percent <= 20 && !_power.PluggedIn ? HwHot : HwInk); // (colour only when it's low)
+        _hwBat.Root.ToolTip = b?.HealthPercent is { } h ? string.Format(Loc.T("health {0:0}%"), h) : null;
+        HwSet(_hwBat, $"{_power.Percent}", "%", _power.Percent <= 20 && !_power.PluggedIn ? HwHot : _power.PluggedIn ? HwGood : HwInk, _power.Percent / 100.0);
     }
 
     void HwRenderPing()
@@ -405,14 +472,12 @@ public partial class NotchWindow
         if (_hwPing == null) return;
         var c = _hwConn;
         if (c == null) return;
-        if (!c.Online) { _hwPing.Detail.Text = Loc.T("Offline"); _hwPing.Value.Text = "–"; _hwPing.Value.Foreground = HwB(HwHot); return; }
-        var parts = new List<string> { c.Name };
-        if (c.JitterMs is { } j) parts.Add(string.Format(Loc.T("jitter {0} ms"), j));
-        if (c.Captive) parts.Add(Loc.T("sign-in needed"));
-        _hwPing.Detail.Text = string.Join(" · ", parts.Where(p => p.Length > 0));
+        if (!c.Online) { _hwPing.Detail.Text = Loc.T("Offline"); HwSet(_hwPing, "–", "", HwHot, null); return; }
+        _hwPing.Detail.Text = c.Captive ? Loc.T("sign-in needed") : c.Name;
+        _hwPing.Side.Text = c.JitterMs is { } j ? $"±{j}" : "";
+        _hwPing.Root.ToolTip = c.JitterMs is { } jt ? $"{c.Name} · " + string.Format(Loc.T("jitter {0} ms"), jt) : c.Name;
         long? ms = c.TypicalMs ?? c.PingMs;
-        _hwPing.Value.Text = ms is { } m ? $"{m} ms" : "–";
-        _hwPing.Value.Foreground = HwB(ms is > 150 ? HwHot : ms is > 80 ? HwWarm : HwInk);
+        HwSet(_hwPing, ms is { } m ? $"{m}" : "–", ms != null ? " ms" : "", ms is > 150 ? HwHot : ms is > 80 ? HwWarm : HwInk, ms);
     }
 
     void HwRenderApps()

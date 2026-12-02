@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.5] — 2026-12-02
+
+- Call alerts only show for real calls. A message, a missed call or a call that already ended no longer rings.
+- Fresh page designs:
+  - Hardware: a tile for each part with a big number and a soft live graph.
+  - Weather: a sky that follows the hour and the weather, and the next hours as a smooth curve.
+  - Clipboard: pictures as a grid, text as a list. Pin, remove or drag one out on hover.
+  - AI usage: a ring for each provider, with the closest limit in front and when it resets.
+  - Downloads: each job as a card with its cover, its speed and the time left.
+  - Converter: one big number, every unit or currency updating as you type.
+  - Calls: the people you called last, one tap to open the app again.
+  - Search, Terminal and the reply boxes show their keys as small keycaps.
+- Pages glide in from their side when you switch.
+
 ## [1.0.4] — 2026-12-01
 
 - A new Phone page. Scan its code with your phone's camera, and photos, videos, files, text and links come to your PC

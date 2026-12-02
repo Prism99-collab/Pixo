@@ -135,6 +135,9 @@ public partial class NotchWindow
             });
             return;
         }
+        // the provider closest to a limit first
+        var at = DateTime.UtcNow;
+        shown = shown.OrderByDescending(p => AiLimits.Cached(p.Id).Last is { } lr && lr.Windows.Count > 0 ? lr.Windows.Max(w => AiuRisk(w, lr.ReadAt, at)) : -1).ToList();
         _aiuCards.Columns = shown.Count;
         for (int i = 0; i < shown.Count; i++)
         {
@@ -170,13 +173,18 @@ public partial class NotchWindow
         DockPanel.SetDock(titleRow, Dock.Top);
         body.Children.Add(titleRow);
 
-        if (r != null)
+        if (r != null && r.Windows.Count > 0)
         {
-            foreach (var w in r.Windows.Take(id == "claude" ? 2 : 3))
+            // the limit closest to running out in front, as a ring with the time to its reset; the others in a line each
+            var ordered = r.Windows.OrderByDescending(w => AiuRisk(w, r.ReadAt, now)).ToList();
+            var front = AiuFront(id, ordered[0], r.ReadAt, now, stale);
+            DockPanel.SetDock(front, Dock.Top);
+            body.Children.Add(front);
+            foreach (var w in ordered.Skip(1).Take(2))
             {
-                var row = AiuWindow(w, r.ReadAt, now, stale);
-                DockPanel.SetDock(row, Dock.Top);
-                body.Children.Add(row);
+                var mini = AiuMini(id, w, r.ReadAt, now, stale);
+                DockPanel.SetDock(mini, Dock.Top);
+                body.Children.Add(mini);
             }
         }
         // what went wrong, or how old the numbers are (they stay, dimmed, until a new answer comes)
@@ -216,6 +224,78 @@ public partial class NotchWindow
         };
         if (_cyber) NeonCorner(card, 7, 0);
         return card;
+    }
+
+    /// <summary>How close a limit is to running out: where it ends up at this pace (past the limit: first), else how much is used.</summary>
+    static double AiuRisk(AiLimits.Window w, DateTime readAt, DateTime now)
+    {
+        var (atReset, limitAt) = AiLimits.Pace(w, readAt, now);
+        return limitAt != null ? 1000 + w.Used : atReset ?? w.Used;
+    }
+
+    Color AiuLevel(double used) => used >= 90 ? AiuHot : used >= 70 ? AiuWarm : AiuAcc;
+
+    // the rings' last values: drawn again (each answer, each minute), a ring glides from where it was, not from empty
+    readonly Dictionary<string, double> _aiuRingAt = new();
+
+    Controls.RingGauge AiuRing(string key, double used, double size, bool fine)
+    {
+        double v = Math.Clamp(used / 100, 0, 1);
+        var ring = new Controls.RingGauge { Width = size, Height = size, Soft = true, Fine = fine, RingBrush = Frozen(AiuLevel(used)), Value = _aiuRingAt.TryGetValue(key, out var was) ? was : 0 };
+        _aiuRingAt[key] = v;
+        if (Eco) ring.Value = v; else ring.Loaded += (_, _) => ring.AnimateTo(v);
+        return ring;
+    }
+
+    /// <summary>The front limit: a ring with how much is used in it, and beside it the time to its reset, what's left, and the pace.</summary>
+    FrameworkElement AiuFront(string id, AiLimits.Window w, DateTime readAt, DateTime now, bool stale)
+    {
+        var g = new Grid { Margin = new Thickness(0, 2, 0, 6), Opacity = stale ? 0.55 : 1 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        var ringBox = new Grid { Width = 72, Height = 72 };
+        ringBox.Children.Add(AiuRing(id + "|" + w.Label, w.Used, 72, fine: false));
+        var mid = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        mid.Children.Add(AiuText($"{w.Used:0}%", 16, w.Used >= 70 ? AiuLevel(w.Used) : AiuInk, mono: true, weight: FontWeights.Medium).Also(t => t.HorizontalAlignment = HorizontalAlignment.Center));
+        mid.Children.Add(AiuText(Loc.T(w.Label), 9.5, AiuSoft).Also(t => { t.HorizontalAlignment = HorizontalAlignment.Center; t.MaxWidth = 54; }));
+        ringBox.Children.Add(mid);
+        g.Children.Add(ringBox);
+        var side = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+        bool resets = w.ResetsAt is { } reset && reset > now;
+        side.Children.Add(AiuText(resets ? Loc.T("Resets in") : Loc.T("Used"), 10, AiuSoft));
+        side.Children.Add(AiuText(resets ? AiuIn(w.ResetsAt!.Value - now) : $"{w.Used:0}%", 15, AiuInk, mono: true, weight: FontWeights.Medium).Also(t => t.Margin = new Thickness(0, 0, 0, 2)));
+        side.Children.Add(AiuText(string.Format(Loc.T("{0:0}% left"), Math.Max(0, 100 - w.Used)), 10, AiuSoft));
+        var (atReset, limitAt) = AiLimits.Pace(w, readAt, now);
+        if (AiLimits.Projection && limitAt is { } at)
+            side.Children.Add(AiuText(string.Format(Loc.T("Limit around {0}"), at.ToLocalTime().ToString(at.ToLocalTime().Date == DateTime.Today ? "HH:mm" : "ddd HH:mm")), 10, AiuWarm));
+        else if (AiLimits.Projection && atReset is { } p)
+            side.Children.Add(AiuText(string.Format(Loc.T("On pace for {0:0}% at reset"), p), 10, A(AiuSoft, 0xB0)).Also(t => t.TextWrapping = TextWrapping.Wrap));
+        Grid.SetColumn(side, 1);
+        g.Children.Add(side);
+        return g;
+    }
+
+    /// <summary>Another limit of the same provider, in one line: a small ring, its name, how much is used and when it resets.</summary>
+    FrameworkElement AiuMini(string id, AiLimits.Window w, DateTime readAt, DateTime now, bool stale)
+    {
+        var g = new Grid { Height = 22, Opacity = stale ? 0.55 : 1, Margin = new Thickness(0, 1, 0, 0) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.Children.Add(AiuRing(id + "|" + w.Label, w.Used, 16, fine: true).Also(r => r.HorizontalAlignment = HorizontalAlignment.Left));
+        var name = AiuText(Loc.T(w.Label), 10.5, AiuInk);
+        Grid.SetColumn(name, 1);
+        g.Children.Add(name);
+        var right = new TextBlock { FontFamily = ThemeText, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
+        System.Windows.Documents.Typography.SetNumeralAlignment(right, FontNumeralAlignment.Tabular);
+        right.Inlines.Add(new System.Windows.Documents.Run($"{w.Used:0}%") { Foreground = Frozen(w.Used >= 70 ? AiuLevel(w.Used) : AiuInk) });
+        if (w.ResetsAt is { } reset && reset > now) right.Inlines.Add(new System.Windows.Documents.Run("  ·  " + AiuIn(reset - now)) { Foreground = Frozen(AiuSoft) });
+        Grid.SetColumn(right, 2);
+        g.Children.Add(right);
+        var (atReset, limitAt) = AiLimits.Pace(w, readAt, now);
+        g.ToolTip = string.Format(Loc.T("{0:0}% left"), Math.Max(0, 100 - w.Used))
+            + (limitAt is { } at ? " · " + string.Format(Loc.T("Limit around {0}"), at.ToLocalTime().ToString("ddd HH:mm")) : atReset is { } p ? " · " + string.Format(Loc.T("On pace for {0:0}% at reset"), p) : "");
+        return g;
     }
 
     FrameworkElement AiuWindow(AiLimits.Window w, DateTime readAt, DateTime now, bool stale)

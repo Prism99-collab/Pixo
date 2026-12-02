@@ -152,6 +152,7 @@ public partial class NotchWindow
 
         _notifications.Received += t =>
         {
+            _toastAt[ChatAppKey(t.App)] = DateTime.UtcNow; // (its taskbar flash is then this message, not a ring: NotchWindow.Ringing)
             if (NotifHistory.IsMuted(t.App)) return; // set to Off in Notifs & alerts: not shown, not kept (not even for the AI)
             KeepToast(t); // for the AI ("what did I miss?"): the last few, in memory only
             if (!_settings.NotificationAlerts) return;

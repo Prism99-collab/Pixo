@@ -81,12 +81,7 @@ public partial class NotchWindow
         _spBarHint = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(_spBarHint, 1);
         barRow.Children.Add(_spBarHint);
-        var keys = new Border
-        {
-            CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center,
-            Background = Frozen(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)), BorderBrush = Frozen(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
-            Child = new TextBlock { Text = "Alt + Space", FontSize = 10, Foreground = Frozen(Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF)) },
-        };
+        var keys = Keycaps(Colors.White, "Alt", "Space").Also(k => k.Margin = new Thickness(0, 0, 10, 0));
         Grid.SetColumn(keys, 2);
         barRow.Children.Add(keys);
         _spBar = new Border
