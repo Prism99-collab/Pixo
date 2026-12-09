@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.7] — 2026-12-09
+
+- Your Wi-Fi name stays off screen by default. The Home tile, search and the "connected" pop-up just say Wi-Fi,
+  so a stream or a screen share never shows your network. Turn it back on in Settings → General.
+- The Hardware page's network row no longer shows this PC's address when you point at it. A click still copies it.
+
 ## [1.0.6] — 2026-12-09
 
 - New look: a fresh logo across the app, the installer and the extension.

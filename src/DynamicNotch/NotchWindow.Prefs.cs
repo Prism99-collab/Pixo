@@ -17,6 +17,7 @@ public partial class NotchWindow
     internal void PrefChanged()
     {
         PhPaintAddress(); // (the Phone page's address shown or hidden)
+        RefreshToggles(); // (the Wi-Fi name shown or hidden)
         _settings.Save();
         OnSettingsChanged();
         SyncSmartPage();

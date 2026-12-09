@@ -85,6 +85,8 @@ public sealed class Settings
     public bool PhoneOpenLinks { get; set; }
     /// <summary>Show this PC's local address on the Phone page (off: hidden, so a stream or a screen share never shows it).</summary>
     public bool PhoneShowAddress { get; set; }
+    /// <summary>Show the Wi-Fi network's name on the Home tile, in search and in the "connected" pop-up (off: just "Wi-Fi").</summary>
+    public bool ShowWifiName { get; set; }
     public bool PhoneNotify { get; set; } = true;
     /// <summary>Minutes of quiet (the page not open) before it stops receiving; 0: never.</summary>
     public int PhoneStopAfter { get; set; } = 15;

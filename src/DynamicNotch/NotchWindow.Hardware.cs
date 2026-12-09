@@ -131,14 +131,14 @@ public partial class NotchWindow
         _hwNet = HwRowMake("", Cap(Loc.T("Network")));
         _hwBat = HwRowMake("", Cap(Loc.T("Battery")));
         _hwPing = HwRowMake("", "Ping");
-        // the network row: its tooltip says this PC's local address, a click copies it
+        // the network row: a click copies this PC's local address (never shown on screen)
         _hwNet.Root.Cursor = Cursors.Hand;
         _hwNet.Root.MouseLeftButtonUp += (_, e) =>
         {
             if (_hwLive?.LocalIp is not { } ip) return;
             e.Handled = true;
             PickCopy(ip);
-            ShowOsd("copied-ip", "\uE8C8", null, Loc.T("Copied"), ip, null, seconds: 1.2, prio: Prio.High);
+            ShowOsd("copied-ip", "\uE8C8", null, Loc.T("Copied"), Loc.T("This PC's address"), null, seconds: 1.2, prio: Prio.High);
         };
         _hwNet.Floor = 256 * 1024; _hwPing.Floor = 100;
         _hwCpu.Floor = _hwGpu.Floor = 0.5; // (a light load still makes a shape: the scale is half until it's needed whole) // (a graph of speeds or pings: tall enough that a trickle stays low)
@@ -434,7 +434,7 @@ public partial class NotchWindow
             var (n, u) = HwSplit(SystemMonitor.Bytes(s.DownBps + s.UpBps));
             HwSet(_hwNet, n, " " + u + "/s", HwInk, s.DownBps + s.UpBps);
         }
-        _hwNet.Root.ToolTip = l?.LocalIp is { } ip ? string.Format(Loc.T("This PC on your network: {0} · click to copy"), ip) : null;
+        _hwNet.Root.ToolTip = l?.LocalIp != null ? Loc.T("Click to copy this PC's address") : null; // never the address itself: it would show in a stream
 
         HwRenderBattery();
         if (_hwDrives != null && l != null) HwRenderDrives(l.Drives);

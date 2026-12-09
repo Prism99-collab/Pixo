@@ -698,9 +698,10 @@ public partial class NotchWindow
         var before = _lastNetwork;
         _lastNetwork = now;
         if (!_settings.SystemAlerts) return;
-        if (now != null) ShowOsd("wifi", "", null, now, "Wi-Fi connected", null, glyphBrush: Blue, seconds: 2, onClick: () => Launch("ms-settings:network-wifi"));
+        bool named = _settings.ShowWifiName; // off: the network's name stays off screen (streams, screen shares)
+        if (now != null) ShowOsd("wifi", "", null, named ? now : Loc.T("Wi-Fi connected"), named ? "Wi-Fi connected" : null, null, glyphBrush: Blue, seconds: 2, onClick: () => Launch("ms-settings:network-wifi"));
         else if (before != null && _radio.WifiOn)
-            ShowOsd("wifi", "", null, "Wi-Fi disconnected", before, null, glyphBrush: Red, seconds: 2.4, motion: Motion.Shake, onClick: () => Launch("ms-settings:network-wifi"));
+            ShowOsd("wifi", "", null, "Wi-Fi disconnected", named ? before : null, null, glyphBrush: Red, seconds: 2.4, motion: Motion.Shake, onClick: () => Launch("ms-settings:network-wifi"));
     }
 
     void CheckBatteryLow()

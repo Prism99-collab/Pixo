@@ -238,7 +238,7 @@ public partial class NotchWindow
     {
         WifiTile.Visibility = _radio.HasWifi ? Visibility.Visible : Visibility.Collapsed;
         WifiTile.IsOn = _radio.WifiOn;
-        WifiTile.Label = !_radio.WifiOn ? "Wi-Fi off" : _radio.NetworkName ?? "Wi-Fi";
+        WifiTile.Label = !_radio.WifiOn ? "Wi-Fi off" : (_settings.ShowWifiName ? _radio.NetworkName : null) ?? "Wi-Fi";
 
         BtTile.Visibility = _radio.HasBluetooth ? Visibility.Visible : Visibility.Collapsed;
         BtTile.IsOn = _radio.BluetoothOn;

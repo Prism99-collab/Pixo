@@ -145,7 +145,7 @@ public partial class NotchWindow
                     : new("Nothing playing", "Start a song and ask again", G.Music, null, false);
             case Do.Wifi:
                 if (!_radio.HasWifi) return new("Wi-Fi", "No Wi-Fi on this PC", G.Wifi, null, false);
-                return Switch("Wi-Fi", t.On ?? !_radio.WifiOn, _radio.WifiOn, G.Wifi, _radio.WifiOn && !string.IsNullOrEmpty(_radio.NetworkName) ? "on " + _radio.NetworkName : null);
+                return Switch("Wi-Fi", t.On ?? !_radio.WifiOn, _radio.WifiOn, G.Wifi, _radio.WifiOn && _settings.ShowWifiName && !string.IsNullOrEmpty(_radio.NetworkName) ? "on " + _radio.NetworkName : null);
             case Do.Bluetooth:
                 if (!_radio.HasBluetooth) return new("Bluetooth", "No Bluetooth on this PC", G.Bt, null, false);
                 return Switch("Bluetooth", t.On ?? !_radio.BluetoothOn, _radio.BluetoothOn, G.Bt, null);

@@ -504,6 +504,7 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.General, "", "Start with Windows", "Opens by itself when you sign in", () => _s.StartWithWindows, v => { _s.StartWithWindows = v; KeepAlive.Sync(_s); }),
         new(Sec.General, "", "Always keep running", "Comes back after a crash, a sleep or a lock", () => _s.KeepRunning, v => { _s.KeepRunning = v; KeepAlive.Sync(_s); }),
         new(Sec.General, "\uE7B3", "Hide from screen sharing", "Pixo stays on your screen but out of calls, recordings and screenshots (Teams, Zoom, Discord, OBS)", () => _s.HideFromCapture, v => { _s.HideFromCapture = v; CaptureGuard.Set(v); }),
+        new(Sec.General, "\uE701", "Show the Wi-Fi name", "On the Home tile, in search and when you connect. Off, it just says Wi-Fi, so a stream or a screen share never shows your network", () => _s.ShowWifiName, v => { _s.ShowWifiName = v; _notch.PrefChanged(); }),
         new(Sec.General, "\uE756", "Notices from scripts", "Your scripts and builds can show a notice: Pixo.exe --notify \"Build done\" --icon ok (or fail, warn, info)", () => _s.ScriptNotices, v => _notch.SetScriptNotices(v)),
         new(Sec.General, "\uE82F", "Hints on hover", "A short line about a button when the pointer rests on it in the open notch", () => _s.HoverHints, v => { _s.HoverHints = v; if (!v) _notch.PrefHideTip(); }),
         new(Sec.General, "", "Battery mode", "Lighter animations while Windows battery saver is on, fewer checks when unplugged", () => _s.EcoOnBattery, v => _s.EcoOnBattery = v),
