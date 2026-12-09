@@ -4,7 +4,7 @@
 
 # Pixo
 
-A notch for Windows: live activity at the top of the screen, a control center under it, and a search that gets things done.
+A notch for Windows: live activity at the top of the screen, a control center under it, and a search that gets things done. [See it on the website](https://prism99-collab.github.io/Pixo/).
 
 [![Latest release](https://img.shields.io/github/v/release/Prism99-collab/Pixo?label=download&color=0A84FF)](https://github.com/Prism99-collab/Pixo/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)](#requirements)

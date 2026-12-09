@@ -20,3 +20,5 @@ desktop.ini
 
 # the Downloads page tools, fetched at build time
 src/DynamicNotch/Tools/Downloads/
+
+.playwright-mcp/
