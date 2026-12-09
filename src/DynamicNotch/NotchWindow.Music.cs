@@ -289,10 +289,13 @@ public partial class NotchWindow
         {
             if (!_media.CanSeek || _media.Duration <= TimeSpan.Zero) return;
             e.Handled = true;
-            var to = _media.Position + TimeSpan.FromSeconds(e.Delta > 0 ? 5 : -5);
+            int step = MuSeekStep;
+            var to = _media.Position + TimeSpan.FromSeconds(e.Delta > 0 ? step : -step);
             MuSeek(to < TimeSpan.Zero ? TimeSpan.Zero : to > _media.Duration ? _media.Duration : to);
         };
-        bar.ToolTip = Loc.T("Click or drag to move in the song · the wheel steps 5 s");
+        string SeekTip() => string.Format(Loc.T("Click or drag to move in the song · the wheel steps {0} s"), MuSeekStep);
+        bar.ToolTip = SeekTip();
+        bar.ToolTipOpening += (_, _) => bar.ToolTip = SeekTip(); // (the step can change in Settings while the page is built)
         Grid.SetColumn(bar, 1);
         progress.Children.Add(bar);
         Grid.SetRow(progress, 1);
@@ -417,7 +420,7 @@ public partial class NotchWindow
         if (_muPage == null || _muTitle == null) return;
         bool has = _media.HasSession && _media.Title.Length > 0;
         _muTitle.Text = has ? _media.Title : Loc.T("Nothing playing");
-        _muArtist.Text = has ? _media.Artist : Loc.T("Play something: it shows here");
+        _muArtist.Text = has ? _media.Artist : ""; // (nothing playing: the lyrics side already says what shows here)
         _muBigTitle.Text = _muTitle.Text;
         _muBigArtist.Text = _muArtist.Text;
         _muBigAlbum.Text = has ? _media.Album : "";
@@ -591,6 +594,9 @@ public partial class NotchWindow
                 }
             }
     }
+
+    /// <summary>One notch of the wheel on the song's bar, in seconds (Settings → Pages: 5 unless changed).</summary>
+    int MuSeekStep => Math.Clamp(_settings.MusicSeekStep, 1, 60);
 
     void MuSeek(TimeSpan to)
     {
@@ -1033,7 +1039,8 @@ public partial class NotchWindow
         if (_media.Title.Length > 0)
             acts.Children.Add(Chip("", Loc.T("On the web"), () =>
             {
-                Launch("https://www.google.com/search?q=" + Uri.EscapeDataString($"{LyricsService.Clean(_media.Artist, artist: true)} {LyricsService.Clean(_media.Title)} lyrics"));
+                // with the web search chosen in Settings → Search
+                Launch(Engine(_settings.SearchEngine).Url + Uri.EscapeDataString($"{LyricsService.Clean(_media.Artist, artist: true)} {LyricsService.Clean(_media.Title)} lyrics"));
                 MuSheet(false);
             }));
         rows.Children.Add(acts);

@@ -121,7 +121,7 @@ public partial class NotchWindow
         switch (key)
         {
             case "clock": return ("", DateTime.Now.ToString("t"));
-            case "date": return ("", DateTime.Now.ToString("ddd d"));
+            case "date": return ("", DateTime.Now.ToString("ddd d", WxCulture));
             case "battery":
                 if (!_power.HasBattery) return null;
                 return (_power.PluggedIn ? "" : "", $"{_power.Percent}%");

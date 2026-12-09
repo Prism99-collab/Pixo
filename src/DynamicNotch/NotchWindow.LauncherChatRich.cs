@@ -96,7 +96,7 @@ public partial class NotchWindow
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 3, 2, 0) };
         foreach (var (label, act) in buttons)
         {
-            var b = new TextBlock { Text = _cyber ? label.ToUpperInvariant() : label, FontSize = _cyber ? 9.5 : 10, Foreground = DimBrush, Cursor = Cursors.Hand, Margin = new Thickness(10, 0, 0, 0), FontFamily = ThemeText };
+            var b = new TextBlock { Text = _cyber ? Loc.T(label).ToUpperInvariant() : Loc.T(label), FontSize = _cyber ? 9.5 : 10, Foreground = DimBrush, Cursor = Cursors.Hand, Margin = new Thickness(10, 0, 0, 0), FontFamily = ThemeText };
             b.MouseEnter += (_, _) => b.Foreground = Frozen(ChatAccent);
             b.MouseLeave += (_, _) => b.Foreground = DimBrush;
             b.MouseLeftButtonUp += (_, e) => { e.Handled = true; try { act(); } catch { Toast("That didn't work. Try again"); } _launchBox?.Focus(); };

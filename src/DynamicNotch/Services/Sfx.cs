@@ -23,8 +23,16 @@ public static class Sfx
     public static bool Enabled { get; set; } = true;
     public static bool Hushed { get; set; }
 
+    /// <summary>Preferences → Sounds: how loud (1 = as made), which set ("theme" follows the theme, "soft" the
+    /// recorded ones, "warm" the ones made here in code, "synth" the 80s synth), and the sounds turned off one by one
+    /// (a cue's name, or "Wheel" and "Scroll" for the ticks).</summary>
+    public static float Volume { get; set; } = 1f;
+    public static float TypingVolume { get; set; } = 1f;
+    public static string Kit { get; set; } = "theme";
+    public static HashSet<string> Off { get; set; } = new();
+
     const int Rate = SoundOut.Rate;
-    static readonly Dictionary<Cue, float[]> Made = new();
+    static readonly Dictionary<(Cue, bool), float[]> Made = new();
     static readonly float[][] Ticks = new float[9][];
     static readonly object Gate = new();
     static readonly Dictionary<Cue, long> Last = new();
@@ -45,6 +53,7 @@ public static class Sfx
     public static void Play(Cue cue, bool always = false)
     {
         if (!always && (!Enabled || Hushed)) return;
+        if (Off.Contains(cue.ToString())) return;
         long now = Environment.TickCount64;
         lock (Gate)
         {
@@ -52,14 +61,31 @@ public static class Sfx
             if (Last.TryGetValue(cue, out var at) && now - at < 70) return;
             Last[cue] = now;
         }
-        SoundOut.Play(Get(cue));
+        SoundOut.Play(Loud(Get(cue), Volume));
+    }
+
+    /// <summary>A sound played from the preferences to hear it, whatever is on or off.</summary>
+    public static void Preview(string name)
+    {
+        if (name == "Wheel") { SoundOut.Play(Loud(TickOf(.5), Volume)); return; }
+        if (name == "Scroll") { SoundOut.Play(Loud(TickOf(.5), Volume * .55f)); return; } // as a list's tick: the wheel's, quieter
+        if (Enum.TryParse<Cue>(name, out var c)) SoundOut.Play(Loud(Get(c), Volume));
+    }
+
+    /// <summary>A sound at a volume (the same one when it's 1).</summary>
+    static float[] Loud(float[] s, float v)
+    {
+        if (Math.Abs(v - 1) < .01f) return s;
+        var o = new float[s.Length];
+        for (int i = 0; i < s.Length; i++) o[i] = Math.Clamp(s[i] * v, -1f, 1f);
+        return o;
     }
 
     /// <summary>A wooden tick whose pitch follows a value (0..1): the wheel on the timer, a level being set.</summary>
     public static void Tick(double level)
     {
-        if (!Enabled || Hushed) return;
-        SoundOut.Play(TickOf(level));
+        if (!Enabled || Hushed || Off.Contains("Wheel")) return;
+        SoundOut.Play(Loud(TickOf(level), Volume));
     }
 
     static readonly float[][] Soft = new float[9][];
@@ -68,7 +94,7 @@ public static class Sfx
     /// <summary>Scrolling a list: the same wooden tick, quieter, at most one every 90 ms, its pitch the place in the list.</summary>
     public static void ScrollTick(double place)
     {
-        if (!Enabled || Hushed) return;
+        if (!Enabled || Hushed || Off.Contains("Scroll")) return;
         long now = Environment.TickCount64;
         if (now - _lastScroll < 90) return;
         _lastScroll = now;
@@ -81,7 +107,7 @@ public static class Sfx
             for (int k = 0; k < t.Length; k++) s[k] = t[k] * 0.55f;
             Soft[i] = s;
         }
-        SoundOut.PlayLight(s);
+        SoundOut.PlayLight(Loud(s, Volume));
     }
 
     public enum Key { Letter, Space, Back, Enter, CapsOn, CapsOff }
@@ -105,7 +131,7 @@ public static class Sfx
         float[]? s;
         lock (Gate) Keys.TryGetValue((k, v), out s);
         if (s == null) { s = MakeKey(k, v); lock (Gate) Keys[(k, v)] = s; }
-        SoundOut.PlayLight(s);
+        SoundOut.PlayLight(Loud(s, TypingVolume));
     }
 
     /// <summary>Off in the preferences ("Typing sounds").</summary>
@@ -148,11 +174,12 @@ public static class Sfx
 
     static float[] Get(Cue c)
     {
-        if (Theme == "g6" && DuskSound(c) is { } synth) return synth;
-        lock (Gate) if (Made.TryGetValue(c, out var have)) return have;
+        if ((Kit == "synth" || Kit == "theme" && Theme == "g6") && DuskSound(c) is { } synth) return synth;
+        bool rec = Kit != "warm";
+        lock (Gate) if (Made.TryGetValue((c, rec), out var have)) return have;
         // a recorded sound (Assets/Sounds: Kenney's Interface Sounds, CC0) when there is one, else made in code
-        var made = Recorded(c.ToString()) ?? SoundOut.FinishF(Make(c), c switch { Cue.Tap or Cue.Copy or Cue.Press => 0.085, Cue.Timer or Cue.Done => 0.16, Cue.Scan or Cue.Open => 0.07, _ => 0.12 });
-        lock (Gate) Made[c] = made;
+        var made = (rec ? Recorded(c.ToString()) : null) ?? SoundOut.FinishF(Make(c), c switch { Cue.Tap or Cue.Copy or Cue.Press => 0.085, Cue.Timer or Cue.Done => 0.16, Cue.Scan or Cue.Open => 0.07, _ => 0.12 });
+        lock (Gate) Made[(c, rec)] = made;
         return made;
     }
 
@@ -460,11 +487,12 @@ public static class SoundOut
         return o;
     }
 
-    public static void Play(short[] pcm)
+    public static void Play(short[] pcm, float volume = 1f)
     {
         if (pcm.Length == 0) return;
         var f = new float[pcm.Length];
-        for (int i = 0; i < f.Length; i++) f[i] = pcm[i] / 32768f;
+        float k = volume / 32768f;
+        for (int i = 0; i < f.Length; i++) f[i] = Math.Clamp(pcm[i] * k, -1f, 1f);
         Play(f);
     }
 

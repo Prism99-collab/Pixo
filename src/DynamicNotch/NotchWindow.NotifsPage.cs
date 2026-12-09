@@ -72,7 +72,7 @@ public partial class NotchWindow
             RenderWorkTab(animate: false);
         }, 11, managing ? WorkAcc : null).Also(b => b.Margin = new Thickness(0, 0, clearAll != null ? 10 : 0, 0)));
         if (clearAll != null) right.Children.Add(clearAll);
-        WorkHead(today > 0 ? $"{today} today" : all.Count > 0 ? $"{all.Count} kept" : "", right);
+        WorkHead(today > 0 ? string.Format(Loc.T("{0} today"), today) : all.Count > 0 ? string.Format(Loc.T("{0} kept"), all.Count) : "", right);
 
         // the views (an app's own, when one is picked), and how they come in
         var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
@@ -319,7 +319,9 @@ public partial class NotchWindow
         var acts = new WrapPanel { Margin = new Thickness(26, 4, 0, 0) };
         acts.Children.Add(WorkChip("Open " + n.App, async () => await OpenNotifApp(n.App), "Go to the conversation's app"));
         acts.Children.Add(WorkChip("✓ Done", () => { NotifHistory.Done(n); WorkSay("Done"); RenderWorkTab(animate: false); }, "Answered: take it off the list"));
-        acts.Children.Add(WorkChip("Later", () => { NotifHistory.Snooze(n, TimeSpan.FromHours(3)); WorkSay("Back in 3 hours"); RenderWorkTab(animate: false); }, "Hide it for 3 hours"));
+        int later = Math.Clamp(_settings.SnoozeHours, 1, 48); // (Settings → Pages → Flow: 3 unless changed)
+        string hours = later == 1 ? "1 hour" : $"{later} hours";
+        acts.Children.Add(WorkChip("Later", () => { NotifHistory.Snooze(n, TimeSpan.FromHours(later)); WorkSay("Back in " + hours); RenderWorkTab(animate: false); }, "Hide it for " + hours));
         body.Children.Add(acts);
         return WorkCard(body, hot: DateTime.Now - n.At < TimeSpan.FromHours(1));
     }

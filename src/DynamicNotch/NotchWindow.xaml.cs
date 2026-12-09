@@ -27,7 +27,9 @@ public partial class NotchWindow : Window
     static double SlimRadius => SlimSize.Height / 2;
     static Size MediaSize = new(252, 30), ActivitySize = new(230, 30); // (they follow your size: NotchWindow.NotchSize)
     static double MediaRadius => MediaSize.Height / 2;
-    static readonly Size ExpandedSize = new(440, 272), DropSize = new(440, 92),
+    // the drop zone: wider when it holds both the Toolbox and Pixo next to the shelf (NotchWindow.Toolbox)
+    Size DropSize => new(DropToolOn && _settings.AiChat ? 520 : 440, 92);
+    static readonly Size ExpandedSize = new(440, 272),
         GameSize = new(54, 18); // in a game: just the frame rate, as small as it can be
     const double ExpandedRadius = 30, DropRadius = 28;
     const int HotkeyId = 0x4E01;
@@ -76,7 +78,13 @@ public partial class NotchWindow : Window
     public NotchWindow(Settings settings)
     {
         _settings = settings;
+        NotifHistory.KeepDays = () => settings.NotifKeepDays; // (before anything reads the history: what's older goes then)
         InitializeComponent();
+        LocTiles();
+        foreach (var fe in new[] { ClockText.Parent as FrameworkElement, BatteryPanel, PageTitle.Parent as FrameworkElement })
+            if (fe != null) fe.SizeChanged += (_, _) => FitPageTitle();
+        Localized(ClipTitle, "Clipboard");
+        Localized(ClipEmpty, ClipEmpty.Text);
 
         _media = new MediaService(Dispatcher);
         _webLink = new WebMediaLink(Dispatcher);
@@ -427,6 +435,7 @@ public partial class NotchWindow : Window
         ApplyPowerProfile();
         SyncSettingsPage();
         ApplyShape(); // the floating island on or off
+        TimerSettingsChanged(); // the timer's lengths (Settings → Pages)
     }
 
     /// <summary>Battery mode: on battery (or Windows battery saver) do the same job with fewer wake-ups.</summary>
@@ -741,6 +750,7 @@ public partial class NotchWindow : Window
         TipFollow();
 
         if (!done) return;
+        if (_proxySlide) ProxyEnd(); // a far page lent beside the one in view goes back to its own slot (NotchWindow.Pages)
         PageCache(false); // settled: every page is drawn live again (crisp text, live content)
         if (Math.Abs(PagesShift.X + PagePos(_page) * PageWidth) < 1) PagesSleep(); // and the ones out of view sleep
         CompositionTarget.Rendering -= OnFrame;
@@ -866,9 +876,13 @@ public partial class NotchWindow : Window
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, () => BusyWith(""));
     }
 
+    /// <summary>Dev picture runs only: the notch stays open whatever else asks it to close (the reason is logged).</summary>
+    bool _devHold;
+
     void Collapse()
     {
         if (_mode != Mode.Expanded) return;
+        if (_devHold) { Services.AppLog.Write("dev hold: kept open against " + new System.Diagnostics.StackTrace(1, false).GetFrame(0)?.GetMethod()?.Name); return; }
         _lastClosedAt = DateTime.UtcNow;
         EndHint();
         FlushNote(); // a note being written is kept

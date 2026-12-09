@@ -48,7 +48,7 @@ public static class Grab
     /// <param name="Mode">"auto" (Pixo picks), "video", "audio", "images" (every picture on a page), "page" (the page itself) or "file" (the link as it is).</param>
     /// <param name="PageFormat">A page saved as "pdf" or "html".</param>
     /// <param name="LargeImagesOnly">Pictures: leave out icons and other small ones.</param>
-    public sealed record Options(string Folder, bool Audio, string Quality, string AudioFormat, string Mode = "auto", string PageFormat = "pdf", bool LargeImagesOnly = true);
+    public sealed record Options(string Folder, bool Audio, string Quality, string AudioFormat, string Mode = "auto", string PageFormat = "pdf", bool LargeImagesOnly = true, bool Playlist = false);
 
     /// <summary>Sites known to be pages of videos or music: straight to yt-dlp, no need to look first.</summary>
     static readonly string[] MediaHosts =
@@ -488,12 +488,15 @@ public static class Grab
         if (!Ready) throw new GrabException("The download tools are missing from Pixo's folder: install Pixo again");
         var args = new List<string>
         {
-            "--ignore-config", "--no-colors", "--newline", "--encoding", "utf-8", "--no-mtime", "--windows-filenames", "--no-playlist",
+            "--ignore-config", "--no-colors", "--newline", "--encoding", "utf-8", "--no-mtime", "--windows-filenames",
             "--retries", "5", "--fragment-retries", "5", "--concurrent-fragments", "8", "--http-chunk-size", "10M", "--throttled-rate", "100K",
             "--ffmpeg-location", Ffmpeg, "-P", o.Folder, "-o", "%(title).120B [%(id)s].%(ext)s",
             "--progress-template", "download:PIXO|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--print", "before_dl:PIXOTITLE|%(title)s", "--print", "before_dl:PIXOINFO|%(thumbnail)s|%(duration)s|%(height)s|%(width)s", "--print", "after_move:PIXOFILE|%(filepath)s", "--no-simulate", "--progress", "--no-quiet", "--embed-metadata",
         };
+        // a playlist link: only its one video, or the whole list if chosen in Settings (one that can't be had doesn't stop the rest)
+        if (o.Playlist) args.AddRange(new[] { "--yes-playlist", "--ignore-errors" });
+        else args.Add("--no-playlist");
         if (File.Exists(Qjs)) { args.Add("--js-runtimes"); args.Add("quickjs:" + Qjs); }
         if (o.Audio)
         {
@@ -564,7 +567,7 @@ public static class Grab
             proc.WaitForExit();
         }
         ct.ThrowIfCancellationRequested();
-        if (proc.ExitCode != 0 || lastFile.Length == 0)
+        if (proc.ExitCode != 0 && !(o.Playlist && lastFile.Length > 0) || lastFile.Length == 0) // (a list with some saved: done)
         {
             bool noMedia = lastError.Contains("Unsupported URL", StringComparison.OrdinalIgnoreCase) || lastError.Contains("No video", StringComparison.OrdinalIgnoreCase)
                            || lastError.Contains("no media", StringComparison.OrdinalIgnoreCase) || lastError.Contains("There's no video", StringComparison.OrdinalIgnoreCase);

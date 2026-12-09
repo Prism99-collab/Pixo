@@ -121,10 +121,10 @@ public partial class NotchWindow
             int i = WorkOrder[pos];
             int idx = i;
             var glyph = new TextBlock { Text = tabs[i].Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
-            var label = new TextBlock { Text = Cap(tabs[i].Name), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 9.5, FontWeight = _cyber ? FontWeights.SemiBold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) }; // (9.5: "Projects" fits its tile)
+            var label = new TextBlock { Text = Cap(Loc.T(tabs[i].Name + " (rail tab)", tabs[i].Name)), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 9.5, FontWeight = _cyber ? FontWeights.SemiBold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) }; // (9.5: "Projects" fits its tile)
             var line = new Border { Width = 0, Opacity = 0 }; // (the pill's bar shows the tab you're on now)
             var cell = new Grid();
-            cell.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { glyph, label } });
+            cell.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { glyph, new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = label } } }); // (a long word shrinks to the rail)
             if (i == ChatsTab)
             {
                 // new messages from people since you last looked: a count on the tab (NotchWindow.WorkChats)
@@ -269,7 +269,7 @@ public partial class NotchWindow
     /// <summary>The tab's quiet count beside its title, and its one action on the right.</summary>
     void WorkHead(string count, UIElement? right = null)
     {
-        if (_workCount != null) _workCount.Text = Cap(count);
+        if (_workCount != null) _workCount.Text = Cap(Loc.T(count));
         if (_workHeadRight != null) _workHeadRight.Content = right;
     }
 
@@ -328,7 +328,7 @@ public partial class NotchWindow
         if (_workTitle != null)
         {
             string[] titles = { "Now", "Projects", "Notifs & alerts", "Chats" };
-            _workTitle.Text = _cyber ? titles[_workTab].ToUpperInvariant() + " //" : titles[_workTab];
+            _workTitle.Text = _cyber ? Loc.T(titles[_workTab]).ToUpperInvariant() + " //" : Loc.T(titles[_workTab]);
         }
         int waiting = NotifHistory.Waiting().Count;
         if (_inboxBadge?.Parent is Border b) { _inboxBadge.Text = waiting.ToString(); b.Visibility = waiting > 0 ? Visibility.Visible : Visibility.Collapsed; }
@@ -435,7 +435,7 @@ public partial class NotchWindow
     static string WorkAgo(DateTime at)
     {
         var d = DateTime.Now - at;
-        return d.TotalMinutes < 1 ? "now" : d.TotalMinutes < 60 ? $"{(int)d.TotalMinutes} min ago" : d.TotalHours < 24 && at.Date == DateTime.Today ? at.ToString("HH:mm") : at.Date == DateTime.Today.AddDays(-1) ? "yesterday " + at.ToString("HH:mm") : at.ToString("ddd d MMM");
+        return d.TotalMinutes < 1 ? Loc.T("now") : d.TotalMinutes < 60 ? string.Format(Loc.T("{0} min ago"), (int)d.TotalMinutes) : d.TotalHours < 24 && at.Date == DateTime.Today ? at.ToString("HH:mm") : at.Date == DateTime.Today.AddDays(-1) ? string.Format(Loc.T("yesterday {0}"), at.ToString("HH:mm")) : at.ToString("ddd d MMM", WxCulture);
     }
 
     // ───────────────────────────── typing on the page ─────────────────────────────
@@ -727,7 +727,7 @@ public partial class NotchWindow
         if (subject == null || subject.Name.Length == 0)
         {
             _nowShownKey = null;
-            stack.Children.Add(WorkEmpty(null, "Nothing open right now", "Open a document, a PDF or a page: it shows up here, with what's worth doing with it."));
+            stack.Children.Add(WorkEmpty(null, Loc.T("Nothing open right now"), Loc.T("Open a document, a PDF or a page: it shows up here, with what's worth doing with it.")));
             stack.Children.Add(RecentStrip());
             return stack;
         }
@@ -753,13 +753,13 @@ public partial class NotchWindow
         var dot = new Ellipse { Width = 6, Height = 6, Fill = Frozen(_cyber ? CyCyan : Color.FromRgb(0x4C, 0xD9, 0x64)), VerticalAlignment = VerticalAlignment.Center };
         if (!Eco) dot.BeginAnimation(OpacityProperty, Capped(new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(900)), 20));
         if (subject.InFront) live.Children.Add(dot); // not in front: what you worked on last, no live dot
-        live.Children.Add(WorkText(Cap(subject.InFront ? (_cyber ? "LIVE" : "Now") : "Last worked on"), 10, A(TextTone, 0xA0), wrap: false).Also(t => t.Margin = new Thickness(4, 0, 0, 0)));
+        live.Children.Add(WorkText(Cap(subject.InFront ? (_cyber ? "LIVE" : Loc.T("Now")) : Loc.T("Last worked on")), 10, A(TextTone, 0xA0), wrap: false).Also(t => t.Margin = new Thickness(4, 0, 0, 0)));
         Grid.SetColumn(live, 2);
         top.Children.Add(live);
         body.Children.Add(top);
 
-        var meta = new List<string> { kind == "app" && name == app ? "The app in front" : app };
-        if (item != null && item.Seconds > 0) meta.Add(Spent(item.Seconds) + " on it");
+        var meta = new List<string> { kind == "app" && name == app ? Loc.T("The app in front") : app };
+        if (item != null && item.Seconds > 0) meta.Add(string.Format(Loc.T("{0} on it"), Spent(item.Seconds)));
         if (!subject.InFront && item != null) meta.Add(WorkAgo(item.Last));
         var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
         sub.Children.Add(WorkText(string.Join(" · ", meta), 10, A(TextTone, 0x90), wrap: false));
@@ -790,9 +790,9 @@ public partial class NotchWindow
             AskOnCard(body, asked, prompt, context, a => { _nowAnswers[ctxKey] = (asked, a, DateTime.Now); Answered(); }, Cleared);
         }
         foreach (var (label, prompt) in NowActions.GetValueOrDefault(kind) ?? NowActions["app"])
-            acts.Children.Add(WorkChip(label, () => Ask(label, prompt), prompt));
+            acts.Children.Add(WorkChip(Loc.T(label), () => Ask(Loc.T(label), prompt), prompt));
         body.Children.Add(acts);
-        body.Children.Add(BoxHost(WorkBox(_cyber ? "ASK ABOUT IT…" : "Ask anything about it…", q => Ask(q, q))).Also(g => g.Margin = new Thickness(0, 2, 0, 0)));
+        body.Children.Add(BoxHost(WorkBox(_cyber ? "ASK ABOUT IT…" : Loc.T("Ask anything about it…"), q => Ask(q, q))).Also(g => g.Margin = new Thickness(0, 2, 0, 0)));
         // the last answer about it, still here (until you clear it)
         bool hasAnswer = _nowAnswers.TryGetValue(ctxKey, out var kept) && DateTime.Now - kept.At < TimeSpan.FromHours(6);
         if (hasAnswer) body.Children.Add(AnswerBlock(kept.Q, kept.Md, Cleared));
@@ -838,7 +838,7 @@ public partial class NotchWindow
     {
         int n = WorkLog.Recent(8).Count;
         var row = new Grid { Margin = new Thickness(2, 0, 0, 2) };
-        row.Children.Add(WorkText(Cap(n > 0 ? $"Recent · {n}" : "Recent"), 10, A(TextTone, 0x70), bold: true, wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
+        row.Children.Add(WorkText(Cap(n > 0 ? string.Format(Loc.T("Recent · {0}"), n) : Loc.T("Recent")), 10, A(TextTone, 0x70), bold: true, wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
         if (n > 0) row.Children.Add(SmallButtons(("Show", open)).Also(b => b.Margin = new Thickness(0)));
         return row;
     }
@@ -849,7 +849,7 @@ public partial class NotchWindow
         var panel = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
         // the line over it: what it is, and what you can do with it (clear, hide, pause noting)
         var head = new Grid { Margin = new Thickness(2, 0, 0, 4) };
-        string what = _settings.WorkPaused ? "Recent · paused" : _settings.WorkRecentHidden ? $"Recent · {recent.Count} hidden" : "Recent";
+        string what = _settings.WorkPaused ? Loc.T("Recent · paused") : _settings.WorkRecentHidden ? string.Format(Loc.T("Recent · {0} hidden"), recent.Count) : Loc.T("Recent");
         head.Children.Add(WorkText(Cap(what), 10, _settings.WorkPaused ? WorkHot : A(TextTone, 0x80), bold: true, wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
         var tools = new List<(string, Action)>();
         if (!_settings.WorkRecentHidden && recent.Count > 0)
@@ -877,7 +877,7 @@ public partial class NotchWindow
         if (_settings.WorkRecentHidden) return panel;
         if (recent.Count == 0)
         {
-            panel.Children.Add(WorkText(_settings.WorkPaused ? "Paused: documents, PDFs and pages you open aren't noted until you resume." : "The documents, PDFs and pages you work on show up here.", 11, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 0, 0, 2)));
+            panel.Children.Add(WorkText(Loc.T(_settings.WorkPaused ? "Paused: documents, PDFs and pages you open aren't noted until you resume." : "The documents, PDFs and pages you work on show up here."), 11, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 0, 0, 2)));
             return panel;
         }
         var row = new WrapPanel();
@@ -1023,7 +1023,7 @@ public partial class NotchWindow
             FeelSound(Sfx.Cue.Pick);
         }, "A new, empty project: drag files or tabs into it");
         add.Margin = new Thickness(0);
-        WorkHead(active.Count == 0 ? "none active" : $"{active.Count} active", add);
+        WorkHead(active.Count == 0 ? "none active" : string.Format(Loc.T("{0} active"), active.Count), add);
 
         if (projects.Count == 0)
         {

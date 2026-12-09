@@ -16,10 +16,12 @@ public partial class NotchWindow
     /// <summary>A switch flipped in Preferences: saved, and the notch catches up.</summary>
     internal void PrefChanged()
     {
+        PhPaintAddress(); // (the Phone page's address shown or hidden)
         _settings.Save();
         OnSettingsChanged();
         SyncSmartPage();
         _notificationSound.Choice = _settings.AlertSound;
+        ApplySounds();
         if (_devices.HubEnabled != _settings.DeviceHub) { _devices.HubEnabled = _settings.DeviceHub; _devices.Refresh(); OnDevicesChanged(); }
     }
 
@@ -89,7 +91,7 @@ public partial class NotchWindow
     // ───────────── optional pages ─────────────
 
 
-    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage || page == DownloadsPage || page == PhonePage) && _settings.HiddenPages.Contains(page);
+    bool PageHidden(int page) => (page is > 0 and < 5 || page == CallsPage || page == WorkPage || page == SearchPage || page == TerminalPage || page == ConverterPage || page == WeatherPage || page == AiUsagePage || page == MusicPage || page == DownloadsPage || page == PhonePage || page == ToolboxPage) && _settings.HiddenPages.Contains(page);
 
     /// <summary>The pages after Home, in your order (Preferences → Pages).</summary>
     internal IReadOnlyList<int> PrefPageOrder => PageOrder.Skip(1).ToList();
@@ -174,8 +176,49 @@ public partial class NotchWindow
         return tb;
     }
 
+    readonly Dictionary<Controls.QuickToggle, string> _tileEn = new();
+
+    /// <summary>A page's name for the header: a short form where the language's full one is long.</summary>
+    static string HeaderName(int page) => Loc.T("title:" + PageNames[page], PageNames[page]);
+
+    /// <summary>
+    /// The header's page name gets the room between the clock and date on the left and the icons on the right (it is
+    /// centred, with the little face just left of it): longer than that, it is cut short instead of running over the date.
+    /// </summary>
+    void FitPageTitle()
+    {
+        if (ClockText.Parent is not FrameworkElement left || PageTitle.Parent is not FrameworkElement line || line.ActualWidth <= 0) return;
+        double mid = line.ActualWidth / 2;
+        double room = Math.Min(mid - left.ActualWidth - 6 - 26, line.ActualWidth - BatteryPanel.ActualWidth - 6 - mid);
+        double max = Math.Max(40, Math.Floor(room * 2));
+        if (Math.Abs(PageTitle.MaxWidth - max) > 0.5) PageTitle.MaxWidth = max;
+    }
+
+    /// <summary>The Tools page's tiles in the language (their English kept, so a switch back works).</summary>
+    void LocTiles()
+    {
+        foreach (var q in ActionsGrid.Children.OfType<Controls.QuickToggle>())
+        {
+            if (q == AwakeTile) { AwakeTile.Label = Loc.T(_keepAwake ? "Awake" : "Keep awake"); AwakeSub.Text = Loc.T(_keepAwake ? "Screen stays on" : "Off"); continue; } // (as SetKeepAwake names it)
+            _tileEn.TryAdd(q, q.Label);
+            if (_tileEn[q].Length > 0) q.Label = Loc.T(_tileEn[q]);
+        }
+        RecentTab.Content = Loc.T("Recent");
+        ShelfTab.Content = ShelfTabText;
+        // the timer's tabs: their own keys ("Focus" alone reads "Concentration", too long for the tab), each as wide as its word
+        foreach (var (tab, key, en) in new[] { (FocusTab, "Focus (timer tab)", "Focus"), (BreakTab, "Break", "Break") })
+        {
+            string word = Loc.T(key, en);
+            tab.Content = word;
+            var ft = new System.Windows.Media.FormattedText(word, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new System.Windows.Media.Typeface(FontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), tab.FontSize, System.Windows.Media.Brushes.White, 1.0);
+            tab.Width = Math.Max(40, Math.Ceiling(ft.Width) + 12);
+        }
+    }
+
     internal void PrefRelabel()
     {
+        LocTiles();
         foreach (var (tb, en) in _locTexts) tb.Text = Loc.T(en);
         foreach (var (b, i) in SettingsTabs.Children.OfType<System.Windows.Controls.Button>().Take(SettingsTabNames.Length).Select((b, i) => (b, i)))
             b.Content = Loc.T(SettingsTabNames[i]);

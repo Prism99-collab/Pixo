@@ -612,11 +612,49 @@ public partial class NotchWindow
                     SearchTab(2, animate: false);
                     return;
                 }
+                if (open.StartsWith("toolbox-look:"))
+                {
+                    // the Toolbox page in each of its states, as pictures (DYNAMICNOTCH_OPEN=toolbox-look:<folder>|<picture>|<pdf>); the notch never opens
+                    var parts = open[13..].Split('|');
+                    System.IO.Directory.CreateDirectory(parts[0]);
+                    Expand(byHotkey: true);
+                    After(1500, () => { _expandedAt = DateTime.UtcNow.AddSeconds(60); GoToPage(ToolboxPage, instant: true); });
+                    After(2500, () => TbLook(parts[0], parts.Length > 1 ? parts[1] : "", parts.Length > 2 ? parts[2] : ""));
+                    return;
+                }
                 if (open.StartsWith("phone-look:"))
                 {
                     // the Phone page as pictures, ready and receiving (DYNAMICNOTCH_OPEN=phone-look:<folder>); nothing shows, nothing listens
                     string pdir = open[11..];
                     After(3000, () => PhoneLook(pdir));
+                    return;
+                }
+                if (open.StartsWith("slide-test:"))
+                {
+                    // the strip slid page to page on screen, timed (DYNAMICNOTCH_FRAMELOG=1 writes frames.log), with
+                    // each step logged to the millisecond (for a recording made from outside): DYNAMICNOTCH_OPEN=slide-test:<folder>
+                    string dir = open[11..];
+                    bool slideWas = _settings.PageSlide;
+                    if (dir.EndsWith("|fade")) { dir = dir[..^5]; _settings.PageSlide = false; } // (this run only, never saved)
+                    else if (dir.EndsWith("|slide")) { dir = dir[..^6]; _settings.PageSlide = true; }
+                    System.IO.Directory.CreateDirectory(dir);
+                    Expand(byHotkey: true);
+                    _expandedAt = DateTime.UtcNow.AddSeconds(40);
+                    After(900, () => GoToPage(0, instant: true));
+                    int t = 1800;
+                    // one page along at a time (never the Phone page: it starts its server), then a far jump
+                    var steps = Enumerable.Range(1, Math.Min(6, VisiblePageCount - 1)).Select(PageAtPos).Where(p => p != PhonePage).Take(4).ToList();
+                    if (VisiblePageCount > 9) { steps.Add(PageAtPos(1)); steps.Add(PageAtPos(VisiblePageCount - 2) is var fp && fp != PhonePage ? fp : PageAtPos(VisiblePageCount - 3)); }
+                    for (int i = 1; i <= steps.Count; i++)
+                    {
+                        int p = steps[i - 1];
+                        int step = i;
+                        After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(40); Services.AppLog.Write($"slide test: step {step} to page {p} ({PageNames[p]}) at {DateTime.Now:HH:mm:ss.fff}"); GoToPage(p); });
+                        t += i == 3 || i == steps.Count ? 1400 : 900;
+                    }
+                    After(t, () => { GoToPage(0); });
+                    _devHold = true;
+                    After(t + 900, () => { _devHold = false; Collapse(); _settings.PageSlide = slideWas; Services.AppLog.Write("slide test done"); });
                     return;
                 }
                 if (open.StartsWith("pages-look:"))
@@ -627,6 +665,7 @@ public partial class NotchWindow
                     System.IO.Directory.CreateDirectory(dir);
                     var list = parts.Length > 1 ? parts[1].Split(',').Select(int.Parse).ToList() : PageOrder.ToList();
                     Expand(byHotkey: true);
+                    _devHold = true;
                     int t = 1500;
                     foreach (int pgi in list)
                     {
@@ -635,7 +674,7 @@ public partial class NotchWindow
                         After(t + 2600, () => SurveyShot(System.IO.Path.Combine(dir, $"{p:00}-{PageNames[p].Replace(' ', '-').Replace("&", "and")}.png")));
                         t += 2800;
                     }
-                    After(t, () => { GoToPage(0, instant: true); Collapse(); Services.AppLog.Write("pages look done"); });
+                    After(t, () => { GoToPage(0, instant: true); _devHold = false; Collapse(); Services.AppLog.Write("pages look done"); });
                     return;
                 }
                 void DrawPageOff(int p, string file)
@@ -687,7 +726,7 @@ public partial class NotchWindow
                     After(2500, () => Render("00-closed"));
                     After(2700, () => { Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(120); });
                     int t = 3800;
-                    var pages = PageOrder.Where(x => !PageHidden(x)).ToList();
+                    var pages = PageOrder.Where(x => !PageHidden(x) && x != PhonePage).ToList(); // (not the Phone page: it starts its server)
                     for (int k = 0; k < pages.Count; k++)
                     {
                         int shotPage = pages[k], n = k + 1;

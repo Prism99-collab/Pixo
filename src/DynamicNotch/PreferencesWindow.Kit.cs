@@ -477,7 +477,9 @@ public sealed partial class PreferencesWindow
         bool sentences = options.Length <= 6 && options.Any(o => o.Name.Length > 26);
         if (sentences)
         {
-            Label(title);
+            // right under a group's own label ("When one is done"), a second label ("Then") is one header too many
+            bool underLabel = _content.Children.Count > 0 && _content.Children[^1] is TextBlock { FontWeight: var fw } last && fw == FontWeights.SemiBold && Equals(last.Tag, last.Text);
+            if (!underLabel) Label(title);
             if (desc != null) Note(desc, top: -4);
             _content.Children.Add(RadioList(options, now, Pick));
             return;
@@ -497,6 +499,25 @@ public sealed partial class PreferencesWindow
         var right = new Border { Child = control, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(right, 1);
         row.Children.Add(right);
+        // long options (a language, a narrow window) would squeeze the title to a letter a line: they go under it
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bool under = false;
+        row.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width <= 0) return;
+            control.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            bool want = e.NewSize.Width - control.DesiredSize.Width - 26 < 200;
+            if (want == under) return;
+            under = want;
+            Grid.SetRow(right, want ? 1 : 0);
+            Grid.SetColumn(right, want ? 0 : 1);
+            Grid.SetColumnSpan(right, want ? 2 : 1);
+            right.Margin = want ? new Thickness(16, 0, 12, 12) : new Thickness(0, 0, 10, 0);
+            control.Margin = want ? new Thickness(0) : new Thickness(12, 0, 0, 0);
+            control.HorizontalAlignment = want ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            words.Margin = want ? new Thickness(16, 10, 16, 8) : new Thickness(16, 10, 0, 10);
+        };
 
         // right after another choice's group: the same group, a hairline between
         if (_choiceRows != null && _content.Children.Count > 0 && ReferenceEquals((_content.Children[^1] as Border)?.Child, _choiceRows))

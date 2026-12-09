@@ -88,7 +88,7 @@ public partial class NotchWindow
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 300));
         fade.Completed += (_, _) =>
         {
-            if (PageTitle.Text == said) PageTitle.Text = Services.Loc.T(PageNames[_page]);
+            if (PageTitle.Text == said) PageTitle.Text = HeaderName(_page);
             PageTitle.BeginAnimation(OpacityProperty, null);
         };
         PageTitle.BeginAnimation(OpacityProperty, fade);

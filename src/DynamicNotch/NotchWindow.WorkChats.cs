@@ -89,7 +89,7 @@ public partial class NotchWindow
             FeelSound(Sfx.Cue.Clear);
             RenderWorkTab(animate: false);
         }, 10));
-        WorkHead(threads.Count == 1 ? "1 conversation" : $"{threads.Count} conversations", tools);
+        WorkHead(threads.Count == 1 ? "1 conversation" : string.Format(Loc.T("{0} conversations"), threads.Count), tools);
         _chatsBox = null;
         foreach (var t in threads.Take(12)) stack.Children.Add(ChatCard(t, t.Key == _chatOpenKey));
         // a Reply from a pop-up: the bar takes the keyboard as soon as it's on screen

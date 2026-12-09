@@ -796,8 +796,11 @@ public partial class NotchWindow
         if (text == null && kind == null) return;
 
         if (version != _clipVersion) return;
-        if (text != null) AddClipboardText(text);
-        if (picture != null) AddClipboardImage(picture);
+        if (_settings.ClipHistoryOn) // (off in Settings → Pages: nothing new is kept, the "Copied" nod stays)
+        {
+            if (text != null) AddClipboardText(text);
+            if (picture != null) AddClipboardImage(picture);
+        }
         if (!_settings.ClipboardAlerts || _mode == Mode.Expanded || !_alertsReady) return;
         if (kind == "Image")
         {

@@ -756,7 +756,7 @@ public partial class NotchWindow
 
     void WatchMutedTalk(float peak, double seconds)
     {
-        if (!_appMuted || _audio.MicMuted || _pttTalking) { _mutedTalk = 0; return; }
+        if (!_settings.MutedTalkWarning || !_appMuted || _audio.MicMuted || _pttTalking) { _mutedTalk = 0; return; } // (off in Settings → Calls)
         if (peak > 0.09f) _mutedTalk += seconds; else _mutedTalk = Math.Max(0, _mutedTalk - seconds * 0.5);
         if (_mutedTalk < 0.6 || DateTime.UtcNow - _lastMutedWarning < TimeSpan.FromSeconds(20)) return;
         _mutedTalk = 0;
@@ -934,7 +934,7 @@ public partial class NotchWindow
 
     readonly Dictionary<string, float> _ducked = new();
 
-    /// <summary>Every other app turned down to a quarter (and back exactly where it was).</summary>
+    /// <summary>Every other app turned down to a quarter, or the level chosen in Settings → Calls (and back exactly where it was).</summary>
     async Task SetQuietOthersAsync(bool on)
     {
         var apps = await _audio.MixerAppsAsync();
@@ -944,7 +944,7 @@ public partial class NotchWindow
             {
                 if (a.IsSystem || IsCallMix(a) || a.Volume < 0.05f || _ducked.ContainsKey(a.Key)) continue;
                 _ducked[a.Key] = a.Volume;
-                _audio.SetMixerVolume(a.Key, a.Volume * 0.25f);
+                _audio.SetMixerVolume(a.Key, a.Volume * (Math.Clamp(_settings.CallQuietLevel, 0, 100) / 100f));
             }
         }
         else

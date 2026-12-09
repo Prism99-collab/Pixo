@@ -139,6 +139,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="DropArrow" Text="&#xE896;" FontFamily="{StaticResource IconFont}" FontSize="22" Foreground="#0A84FF"
                                        HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -147,13 +148,24 @@
                                 </TextBlock.RenderTransform>
                             </TextBlock>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-                                <TextBlock x:Name="DropTitle" Text="Drop to keep it here" FontSize="13.5" FontWeight="SemiBold" />
-                                <TextBlock x:Name="DropSub" Text="On the shelf until you drag it out" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,2,0,0" />
+                                <TextBlock x:Name="DropTitle" Text="Drop to keep it here" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="DropSub" Text="On the shelf until you drag it out" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <!-- what's already on the shelf, fanned out like cards -->
                             <Canvas x:Name="DropStack" Grid.Column="2" Width="58" Height="40" VerticalAlignment="Center" />
+                            <!-- or: open it in the Toolbox, to shrink, convert, turn or zip it (NotchWindow.Toolbox) -->
+                            <Border x:Name="DropTool" Grid.Column="3" Width="96" Height="58" Margin="8,0,0,0" CornerRadius="14" VerticalAlignment="Center"
+                                    BorderThickness="1" BorderBrush="#33FFFFFF" Background="#0DFFFFFF" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xEC7A;" FontFamily="{StaticResource IconFont}" FontSize="15" VerticalAlignment="Center" Margin="0,1,0,0" />
+                                    <StackPanel VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <TextBlock x:Name="DropToolTitle" Text="Toolbox" FontSize="12" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="DropToolSub" Text="change it" FontSize="11" Foreground="{StaticResource Dim}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                             <!-- or: hand it to Pixo, to ask about it (NotchWindow.DropAsk) -->
-                            <Border x:Name="DropAsk" Grid.Column="3" Width="118" Height="58" Margin="8,0,0,0" CornerRadius="14" VerticalAlignment="Center"
+                            <Border x:Name="DropAsk" Grid.Column="4" Width="118" Height="58" Margin="8,0,0,0" CornerRadius="14" VerticalAlignment="Center"
                                     BorderThickness="1" BorderBrush="#33FFFFFF" Background="#0DFFFFFF">
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Grid x:Name="DropAskFace" Width="30" Height="30" VerticalAlignment="Center" />
@@ -191,7 +203,7 @@
                                 <!-- mouse / headset batteries: tiny rings (Home only) -->
                                 <StackPanel x:Name="DeviceRings" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
                             </StackPanel>
-                            <TextBlock x:Name="PageTitle" Grid.ColumnSpan="3" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Dim}"
+                            <TextBlock x:Name="PageTitle" Grid.ColumnSpan="3" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <!-- with several things live: pick which one the notch shows -->
                             <Grid x:Name="LiveSwitch" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
@@ -684,7 +696,7 @@
                                                 <c:QuickToggle Grid.Row="4" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="pick" Glyph="&#xEF3C;" Label="Pick colour"
                                                                ToolTip="Pick a colour on the screen · right-click: Windows Terminal" />
                                                 <c:QuickToggle Grid.Row="4" Grid.Column="4" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="calc" Glyph="&#xE8EF;" Label="Calculator" />
-                                                <c:QuickToggle Grid.Row="6" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="taskmgr" Glyph="&#xE9D9;" Label="Task Manager" />
+                                                <c:QuickToggle Grid.Row="6" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="taskmgr" Glyph="&#xE9D9;" Label="Tasks" ToolTip="Task Manager (Ctrl+Shift+Esc)" />
                                                 <c:QuickToggle x:Name="LockTile" Grid.Row="6" Grid.Column="4" Style="{StaticResource ToolKey}" Tag="lock" Glyph="&#xE72E;" Label="" ToolTip="Lock (Win+L)" />
                                                 <c:QuickToggle x:Name="SleepTile" Grid.Row="6" Grid.Column="6" Style="{StaticResource ToolKey}" Tag="sleep" Glyph="&#xE7E8;" Label="" ToolTip="Sleep · click twice" />
                                             </Grid>
@@ -704,7 +716,7 @@
                                                     <RowDefinition Height="26" />
                                                     <RowDefinition Height="*" />
                                                 </Grid.RowDefinitions>
-                                                <TextBlock Text="Clipboard" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="4,0" />
+                                                <TextBlock x:Name="ClipTitle" Text="Clipboard" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="4,0" />
                                                 <Button x:Name="ClipClear" Style="{StaticResource CircleButton}" Width="24" Height="24" HorizontalAlignment="Right" ToolTip="Clear (pinned items stay)">
                                                     <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource Dim}" />
                                                 </Button>

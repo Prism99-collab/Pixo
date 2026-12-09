@@ -8,7 +8,7 @@ A notch for Windows: live activity at the top of the screen, a control center un
 
 [![Latest release](https://img.shields.io/github/v/release/Prism99-collab/Pixo?label=download&color=0A84FF)](https://github.com/Prism99-collab/Pixo/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)](#requirements)
-[![License: MIT](https://img.shields.io/badge/license-MIT-30D158)](LICENSE)
+[![License: PolyForm Strict](https://img.shields.io/badge/license-PolyForm%20Strict-8E8E93)](LICENSE)
 
 <img src="docs/shots/music.png" alt="Pixo's control center on the Music page: the song's cover, its words in time, the wavy progress and the controls" width="820" />
 
@@ -48,6 +48,7 @@ open the control center, then swipe between its pages:
 | Converter | Units and currencies, both ways at once, rates kept for offline |
 | Downloads | Videos, music, pictures, pages and files from a link, with a picture and progress for each |
 | Phone | Scan a code with your phone: its photos, videos, files and links come over your Wi-Fi, and files go back |
+| Toolbox | Drop a file and pick what to do: shrink, resize or convert pictures, videos to MP4, MP3 or GIF, join or split PDFs, a QR code, a zip. All on your PC |
 | Clipboard & Files | Shelf, clipboard history, recent downloads and screenshots |
 | Colors | The notch's colour studio |
 | Settings | Every option |
@@ -128,6 +129,8 @@ Anything risky waits for your OK first, and you can turn off web use or PC actio
 - **Notices from your scripts**: `Pixo.exe --notify "Build done" --icon ok`.
 - **Companion**: an optional little character that sits on a swing under the notch.
 - **Touch and pen** gestures.
+- **Sounds your way**: a volume for each kind, a sound set, the face's voice, and any single sound switched off.
+- **Options on every page**: timer lengths, history size, °C or °F, units, what happens after a download, and more.
 
 ## Requirements
 
@@ -157,6 +160,7 @@ No account, no ads, no telemetry. See the [privacy policy](PRIVACY.md).
 
 ## License
 
-The code is under the [MIT license](LICENSE). The name, logo and companion are covered by
-[TRADEMARKS.md](TRADEMARKS.md). Open-source components are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Pixo is free to download and use, at home or at work. The source code is shared to read, not to reuse: copying,
+changing or redistributing it isn't allowed. See [LICENSE](LICENSE) (PolyForm Strict, with the right to use the
+official builds). The name, logo and companion are covered by [TRADEMARKS.md](TRADEMARKS.md). Open-source components are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 Other product names belong to their owners.

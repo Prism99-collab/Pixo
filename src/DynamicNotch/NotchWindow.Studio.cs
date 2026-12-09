@@ -222,9 +222,10 @@ public partial class NotchWindow
                 Width = 22, Height = 22, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1), BorderBrush = Frozen(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)),
                 HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = pop,
             };
-            _paintLabel[i] = new TextBlock { Text = Loc.T(PaintNames[i]), FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            _paintLabel[i] = new TextBlock { Text = Loc.T("swatch:" + PaintNames[i], PaintNames[i]), FontSize = 10 }; // (a swatch's own short word where the usual one is long)
             cell.Children.Add(_paintSwatch[i]);
-            cell.Children.Add(_paintLabel[i]);
+            // a long name ("Panneau") shrinks a little to its column rather than being cut
+            cell.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(2, 6, 2, 0), Child = _paintLabel[i] });
             cell.MouseLeftButtonUp += (_, e) => { e.Handled = true; SelectPaint(p); };
             cell.MouseEnter += (_, _) => { ShowTip(cell, Loc.T(PaintHints[(int)p])); StudioPop(pop, 1.12); };
             cell.MouseLeave += (_, _) => StudioPop(pop, 1);

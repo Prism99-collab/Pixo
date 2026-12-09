@@ -46,6 +46,8 @@ public sealed class Settings
     public int MusicBgClear { get; set; } = 58;
     public bool LyricsOnline { get; set; } = true;
     public bool MusicRemaining { get; set; } = true;
+    /// <summary>How far one notch of the wheel on the song's bar moves, in seconds.</summary>
+    public int MusicSeekStep { get; set; } = 5;
     /// <summary>What the closed notch shows beside the face, in this order (clock, date, battery, weather, cpu, claude); and the order of all of them in Preferences.</summary>
     public List<string> ClosedParts { get; set; } = new();
     public List<string> ClosedPartOrder { get; set; } = new();
@@ -79,6 +81,10 @@ public sealed class Settings
     /// <summary>When something arrives: "nothing", "open" (it opens) or "folder" (its folder, with it selected).</summary>
     public string PhoneOpen { get; set; } = "nothing";
     public bool PhoneCopyText { get; set; } = true;
+    /// <summary>A link sent from the phone also opens in the browser (only http and https).</summary>
+    public bool PhoneOpenLinks { get; set; }
+    /// <summary>Show this PC's local address on the Phone page (off: hidden, so a stream or a screen share never shows it).</summary>
+    public bool PhoneShowAddress { get; set; }
     public bool PhoneNotify { get; set; } = true;
     /// <summary>Minutes of quiet (the page not open) before it stops receiving; 0: never.</summary>
     public int PhoneStopAfter { get; set; } = 15;
@@ -86,6 +92,32 @@ public sealed class Settings
     public bool PhoneKeepCode { get; set; }
     public string PhoneToken { get; set; } = "";
     public int PhonePort { get; set; } = 48654;
+
+    // ── the Toolbox page (NotchWindow.Toolbox, Services/Toolbox)
+    /// <summary>Where results go: "beside" (next to the original), "downloads", or "folder" (<see cref="ToolboxFolder"/>).</summary>
+    public string ToolboxSaveTo { get; set; } = "beside";
+    public string ToolboxFolder { get; set; } = "";
+    /// <summary>When a file is made: "nothing", "open" (it opens) or "folder" (its folder, with it selected).</summary>
+    public string ToolboxThen { get; set; } = "nothing";
+    /// <summary>Text results (tidy JSON, a case, Base64, a PDF's text, a fingerprint) go straight on the clipboard; off: a Copy button.</summary>
+    public bool ToolboxCopyText { get; set; } = true;
+    /// <summary>Pictures and videos: "small" (lighter files), "balanced" or "best" (closest to the original).</summary>
+    public string ToolboxPictureQuality { get; set; } = "balanced";
+    public string ToolboxVideoQuality { get; set; } = "balanced";
+    /// <summary>How much of a video a GIF takes, from the start, in seconds.</summary>
+    public int ToolboxGifSeconds { get; set; } = 10;
+    /// <summary>A GIF's frames a second, and its widest (a smaller video stays its size).</summary>
+    public int ToolboxGifFps { get; set; } = 15;
+    public int ToolboxGifWidth { get; set; } = 480;
+    /// <summary>The page offers what you copied (a file, a picture, some text).</summary>
+    public bool ToolboxOfferCopied { get; set; } = true;
+    /// <summary>The page lists what you made lately; <see cref="ToolboxKeep"/>: the list is kept when Pixo restarts.</summary>
+    public bool ToolboxShowRecent { get; set; } = true;
+    public bool ToolboxKeep { get; set; } = true;
+    /// <summary>What was made lately, newest first: "path\tnote".</summary>
+    public List<string> ToolboxRecent { get; set; } = new();
+    /// <summary>The drop zone offers the Toolbox next to the shelf.</summary>
+    public bool ToolboxInDrop { get; set; } = true;
     /// <summary>Every alert and notification stays the same time (<see cref="AlertSeconds"/>); off: each its own.</summary>
     public bool AlertSame { get; set; }
     /// <summary>How long each alert stays when <see cref="AlertSame"/> is on, in seconds (0.1 to 30).</summary>
@@ -95,6 +127,12 @@ public sealed class Settings
     /// <summary>Apps whose notifications never pop up (kept in Notifs &amp; alerts; the face glances), in lower case.</summary>
     public List<string> QuietApps { get; set; } = new();
     public bool ClipboardAlerts { get; set; } = true;
+    /// <summary>Clipboard &amp; Files: what you copy is kept in the history (off: nothing new, what's there stays); how many texts (pictures: 12).</summary>
+    public bool ClipHistoryOn { get; set; } = true;
+    public int ClipKeepTexts { get; set; } = 40;
+    /// <summary>Flow: how many days of notifications are kept, and how many hours "Later" hides one.</summary>
+    public int NotifKeepDays { get; set; } = 14;
+    public int SnoozeHours { get; set; } = 3;
     public bool SystemAlerts { get; set; } = true;
     /// <summary>"Opening Spotify" when an app starts.</summary>
     public bool AppLaunchAlerts { get; set; } = true;
@@ -143,6 +181,22 @@ public sealed class Settings
     /// <summary>How many download at the same time (the others wait their turn).</summary>
     public int DlAtOnce { get; set; } = 2;
     public bool DlNotify { get; set; } = true;
+    /// <summary>When one is done: "nothing", "open" (it opens) or "folder" (its folder, with it selected).</summary>
+    public string DlThen { get; set; } = "nothing";
+    /// <summary>A link to a playlist takes the whole list (off: only the video the link is on).</summary>
+    public bool DlPlaylist { get; set; }
+
+    // ── the Tools page's timer (NotchWindow.Pages): its lengths in minutes, the rounds before the long break, and
+    // what starts by itself ("off": the next one waits for a click, "breaks", or "both")
+    public int TimerFocusMin { get; set; } = 25;
+    public int TimerBreakMin { get; set; } = 5;
+    public int TimerLongBreakMin { get; set; } = 15;
+    public int TimerRounds { get; set; } = 4;
+    public string TimerAutoNext { get; set; } = "off";
+    /// <summary>The Hardware page's temperatures in "c" or "f".</summary>
+    public string TempUnit { get; set; } = "c";
+    /// <summary>The Weather page's wind: "auto" (km/h, or mph with °F), "kmh", "mph", "ms" or "kn".</summary>
+    public string WindUnit { get; set; } = "auto";
     /// <summary>Strain warnings ("Overload risk" in Neon) and what they watch.</summary>
     public bool StrainWarnings { get; set; } = true;
     public bool StrainCpu { get; set; } = true;
@@ -213,6 +267,16 @@ public sealed class Settings
     public bool FaceSounds { get; set; } = true;
     /// <summary>Small sounds for what you do in the notch (pick, copy, pin, delete, done...).</summary>
     public bool UiSounds { get; set; } = true;
+    /// <summary>Preferences → Sounds: the set the interface sounds come from (theme, soft, warm or synth).</summary>
+    public string SoundKit { get; set; } = "theme";
+    /// <summary>The face's voice: look (follows the face's look), warm or robot.</summary>
+    public string FaceVoice { get; set; } = "look";
+    /// <summary>How loud, in percent (100 = as made, up to 200).</summary>
+    public int UiVolume { get; set; } = 100;
+    public int FaceVolume { get; set; } = 100;
+    public int TypingVolume { get; set; } = 100;
+    /// <summary>Sounds turned off one by one: an interface sound's name, or "face:" and a feeling.</summary>
+    public List<string> SoundsOff { get; set; } = new();
     /// <summary>Now and then a one-line tip from the face, each said once (NotchWindow.FaceTips).</summary>
     public bool FaceTips { get; set; } = true;
     public List<string> FaceTipsSeen { get; set; } = new();
@@ -232,7 +296,11 @@ public sealed class Settings
     /// <summary>When a call starts: pause the music, quiet the other apps, hold notifications.</summary>
     public bool CallPauseMusic { get; set; }
     public bool CallQuietOthers { get; set; }
+    /// <summary>How low the other apps go then, in percent of where they were.</summary>
+    public int CallQuietLevel { get; set; } = 25;
     public bool CallFocus { get; set; }
+    /// <summary>"You're muted" when you talk with the call's mic off.</summary>
+    public bool MutedTalkWarning { get; set; } = true;
     /// <summary>Presenter mode also hides the desktop icons.</summary>
     public bool PresenterHidesIcons { get; set; } = true;
     /// <summary>A short list of past calls (app, when, how long) on the Calls page.</summary>

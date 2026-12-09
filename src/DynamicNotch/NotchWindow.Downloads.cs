@@ -515,7 +515,7 @@ public partial class NotchWindow
         job.St = new Grab.State { Title = job.Title };
         var cts = job.Cts = new CancellationTokenSource();
         DlPaint(job);
-        var o = new Grab.Options(DlFolder, job.Audio, _settings.DlQuality, _settings.DlAudio, job.Mode, _settings.DlPage, _settings.DlLargeImages);
+        var o = new Grab.Options(DlFolder, job.Audio, _settings.DlQuality, _settings.DlAudio, job.Mode, _settings.DlPage, _settings.DlLargeImages, _settings.DlPlaylist);
         try
         {
             job.File = await Task.Run(() => Grab.RunAsync(job.Url, o, st => { job.St = st; DlReport(job); }, cts.Token)); // (the state it reports is the one drawn)
@@ -550,6 +550,8 @@ public partial class NotchWindow
         DlPaint(job);
         DlPump();
         DlIslandFollow();
+        // your choice in Settings → Downloads: it opens, or its folder with it selected (a folder of pictures: opened)
+        if (job.Status == "done" && _settings.DlThen is "open" or "folder") DlOpen(job.File, select: _settings.DlThen == "folder");
         if (_settings.DlNotify && job.Status is "done" or "failed" && !(_mode == Mode.Expanded && _page == DownloadsPage))
         {
             string file = job.File;

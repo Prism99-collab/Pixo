@@ -32,6 +32,10 @@ public static class NotifHistory
     static string? _folder;
 
     static string Folder => _folder ?? Settings.Folder;
+
+    /// <summary>How many days are kept (Settings → Pages → Flow): set by the notch before the history is first read.</summary>
+    public static Func<int> KeepDays = () => 14;
+    static int Days => Math.Clamp(KeepDays(), 1, 365);
     static string FilePath => Path.Combine(Folder, "notifications-history.jsonl");
     static string StateFile => Path.Combine(Folder, "notifications-state.json");
 
@@ -162,7 +166,7 @@ public static class NotifHistory
             else
             {
                 d.Read = true;
-                var cut = DateTime.Now.AddDays(-14);
+                var cut = DateTime.Now.AddDays(-Days);
                 int unreadable = 0;
                 for (int i = 0; i < lines.Count; i++)
                 {
@@ -282,9 +286,10 @@ public static class NotifHistory
             }
             // the notch can run for weeks without a restart: the two weeks are kept then too (checked against a day more,
             // so the file is written again at most once a day, not with every notification)
-            if (all[0].At < DateTime.Now.AddDays(-15))
+            int days = Days;
+            if (all[0].At < DateTime.Now.AddDays(-(days + 1)))
             {
-                var cut = DateTime.Now.AddDays(-14);
+                var cut = DateTime.Now.AddDays(-days);
                 all.RemoveAll(x => x.At < cut);
                 if (CanRewrite) WriteLater(all);
             }

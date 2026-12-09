@@ -105,7 +105,7 @@ public partial class App : Application
         _settings = Settings.Load();
         DynamicNotch.Services.ChatStore.KeepDays = _settings.AiKeepDays;
         _ = System.Threading.Tasks.Task.Run(DynamicNotch.Services.ChatStore.Trim); // old chats go, off the start-up path
-        Loc.Set(_settings.Language);
+        Loc.Set(Environment.GetEnvironmentVariable("DYNAMICNOTCH_LANG") is { Length: > 0 } devLang ? devLang : _settings.Language); // (dev: a language for pictures, never saved)
         // WPF caps every animation at 60 fps unless told otherwise: let them run at the screen's real refresh
         // rate (144 / 180 / 240 Hz...). Animations that pick their own rate (visualizer, glow) keep theirs.
         // A PC without graphics hardware (or one starting in battery saver) keeps them at 60: each frame of a

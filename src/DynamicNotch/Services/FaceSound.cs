@@ -16,6 +16,15 @@ public static class FaceSound
     /// <summary>Off in the preferences ("Face sounds").</summary>
     public static bool Enabled { get; set; } = true;
 
+    /// <summary>Preferences → Sounds: how loud (1 = as made), its voice ("look" follows the face's look, "warm" always
+    /// the round one, "robot" always Neon's), and the feelings it keeps quiet about.</summary>
+    public static float Volume { get; set; } = 1f;
+    public static string Voice { get; set; } = "look";
+    public static HashSet<string> Off { get; set; } = new();
+
+    /// <summary>The feelings it has a sound for, in the order the preferences list them.</summary>
+    public static IReadOnlyList<string> Feelings => All;
+
     const int Rate = SoundOut.Rate, Variants = 3;
     static readonly Dictionary<(string, bool, int), short[]> Made = new();
     static readonly object Gate = new();
@@ -61,6 +70,7 @@ public static class FaceSound
     /// </summary>
     public static void Warm(bool neon, int afterMs = 12_000) => Services.Quiet.Later(afterMs, () =>
     {
+        neon = VoiceOf(neon);
         foreach (var w in All)
             for (int v = 0; v < Variants; v++) Get(w, neon, v);
     });
@@ -70,6 +80,8 @@ public static class FaceSound
     {
         if (!Enabled) return;
         string w = what.ToLowerInvariant() == "wave" ? "hello" : what.ToLowerInvariant();
+        if (Off.Contains(w)) return;
+        neon = VoiceOf(neon);
         long now = Environment.TickCount64;
         lock (Gate)
         {
@@ -81,8 +93,18 @@ public static class FaceSound
         int variant = Rand.Next(Variants);
         short[]? ready;
         lock (Gate) Made.TryGetValue((w, neon, variant), out ready);
-        if (ready != null) { SoundOut.Play(ready); return; } // made ahead: it starts right now
-        Task.Run(() => { try { var pcm = Get(w, neon, variant); if (pcm.Length > 0) SoundOut.Play(pcm); } catch { } });
+        if (ready != null) { SoundOut.Play(ready, Volume); return; } // made ahead: it starts right now
+        Task.Run(() => { try { var pcm = Get(w, neon, variant); if (pcm.Length > 0) SoundOut.Play(pcm, Volume); } catch { } });
+    }
+
+    static bool VoiceOf(bool neon) => Voice switch { "warm" => false, "robot" => true, _ => neon };
+
+    /// <summary>A feeling said from the preferences to hear it, whatever is on or off.</summary>
+    public static void Preview(string what, bool neon)
+    {
+        neon = VoiceOf(neon);
+        int variant = Rand.Next(Variants);
+        Task.Run(() => { try { var pcm = Get(what, neon, variant); if (pcm.Length > 0) SoundOut.Play(pcm, Volume); } catch { } });
     }
 
     static string _lastWord = "";

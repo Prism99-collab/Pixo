@@ -112,8 +112,15 @@ public partial class NotchWindow
         temp.Margin = new Thickness(-2, -2, 0, -4);
         System.Windows.Documents.Typography.SetNumeralAlignment(temp, FontNumeralAlignment.Tabular);
         now.Children.Add(temp);
-        now.Children.Add(WxText(Loc.T(Wx.Describe(f.Current.Code).Label), 12.5, WxInk).Also(t => t.FontWeight = FontWeights.Medium));
-        string wind = fh ? $"{Math.Round(f.Current.Wind * 0.621371):0} mph" : $"{Math.Round(f.Current.Wind):0} km/h";
+        now.Children.Add(WxText(WxSays(f.Current.Code), 12.5, WxInk).Also(t => t.FontWeight = FontWeights.Medium));
+        // the wind in the unit chosen in Settings → Pages ("auto": km/h, or mph with °F)
+        string wind = (_settings.WindUnit is "kmh" or "mph" or "ms" or "kn" ? _settings.WindUnit : fh ? "mph" : "kmh") switch
+        {
+            "mph" => $"{Math.Round(f.Current.Wind * 0.621371):0} mph",
+            "ms" => $"{Math.Round(f.Current.Wind / 3.6):0} m/s",
+            "kn" => $"{Math.Round(f.Current.Wind * 0.539957):0} kn",
+            _ => $"{Math.Round(f.Current.Wind):0} km/h",
+        };
         var detail = WxText(string.Format(Loc.T("Feels {0} · wind {1} · humidity {2}%"), Deg(f.Current.Feels), wind, f.Current.Humidity), 10.5, WxSoft);
         detail.TextWrapping = TextWrapping.Wrap;
         detail.Margin = new Thickness(0, 3, 0, 0);
@@ -161,9 +168,9 @@ public partial class NotchWindow
         {
             var h = hourList[i];
             var cell = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent };
-            cell.Children.Add(WxText(i == 0 ? Loc.T("Now") : WxHour(h.At), 10, i == 0 ? WxInk : WxSoft).Also(t => t.HorizontalAlignment = HorizontalAlignment.Center));
+            cell.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Child = WxText(i == 0 ? Loc.T("Now (hourly forecast)", "Now") : WxHour(h.At), 10, i == 0 ? WxInk : WxSoft) });
             cell.Children.Add(WxIcon(Wx.Describe(h.Code).Kind, h.IsDay, 15).Also(v => v.Margin = new Thickness(0, 3, 0, 0)));
-            cell.ToolTip = $"{Deg(h.Temp)} · {Loc.T(Wx.Describe(h.Code).Label)}" + (h.Rain > 0 ? " · " + string.Format(Loc.T("{0}% rain"), h.Rain) : "");
+            cell.ToolTip = $"{Deg(h.Temp)} · {WxSays(h.Code)}" + (h.Rain > 0 ? " · " + string.Format(Loc.T("{0}% rain"), h.Rain) : "");
             heads.Children.Add(cell);
         }
         hours.Children.Add(heads);
@@ -192,9 +199,8 @@ public partial class NotchWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
-        var name = WxText(index == 0 ? Loc.T("Today") : Cap(d.Date.ToString("ddd", WxCulture)), 10.5, WxInk);
-        name.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(name);
+        var name = WxText(index == 0 ? Loc.T("Today (daily forecast)", "Today") : Cap(d.Date.ToString("ddd", WxCulture)), 10.5, WxInk);
+        row.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = name });
         var icon = WxIcon(Wx.Describe(d.Code).Kind, true, 13);
         icon.HorizontalAlignment = HorizontalAlignment.Left;
         Grid.SetColumn(icon, 1);
@@ -535,6 +541,9 @@ public partial class NotchWindow
     // ───────────── small pieces ─────────────
 
     static readonly Color WxRainC = Color.FromRgb(0x6C, 0xB4, 0xFF), WxSunC = Color.FromRgb(0xF5, 0xC4, 0x51);
+
+    /// <summary>The sky in words ("Clear" has its own key: alone it reads "empty" in the other languages).</summary>
+    static string WxSays(int code) => Wx.Describe(code).Label is var l && l == "Clear" ? Loc.T("Clear sky", l) : Loc.T(l);
 
     static CultureInfo WxCulture => Loc.Lang == "en" ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(Loc.Lang);
 

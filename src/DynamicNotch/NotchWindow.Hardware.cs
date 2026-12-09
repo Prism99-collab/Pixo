@@ -126,10 +126,10 @@ public partial class NotchWindow
         for (int c = 0; c < 5; c++) rows.ColumnDefinitions.Add(new ColumnDefinition { Width = c % 2 == 1 ? new GridLength(6) : new GridLength(1, GridUnitType.Star) });
         for (int r = 0; r < 3; r++) rows.RowDefinitions.Add(new RowDefinition { Height = r == 1 ? new GridLength(6) : new GridLength(1, GridUnitType.Star) });
         _hwCpu = HwRowMake("", "CPU");
-        _hwRam = HwRowMake("", Cap("Memory"));
+        _hwRam = HwRowMake("", Cap(Loc.T("Memory")));
         _hwGpu = HwRowMake("", "GPU");
-        _hwNet = HwRowMake("", Cap("Network"));
-        _hwBat = HwRowMake("", Cap("Battery"));
+        _hwNet = HwRowMake("", Cap(Loc.T("Network")));
+        _hwBat = HwRowMake("", Cap(Loc.T("Battery")));
         _hwPing = HwRowMake("", "Ping");
         // the network row: its tooltip says this PC's local address, a click copies it
         _hwNet.Root.Cursor = Cursors.Hand;
@@ -395,6 +395,8 @@ public partial class NotchWindow
 
     Color HwLevel(double v) => v >= 0.9 ? HwHot : v >= 0.75 ? HwWarm : HwInk;
     Color HwHeat(double? t, double warm, double hot) => t is not { } c ? HwSoft : c >= hot ? HwHot : c >= warm ? HwWarm : HwSoft;
+    /// <summary>A temperature as shown: °C, or °F if chosen in Settings → Pages (the heat colours still read °C).</summary>
+    string HwDeg(double c) => $"{(_settings.TempUnit == "f" ? c * 9 / 5 + 32 : c):0}°";
 
     void RenderHardware()
     {
@@ -404,7 +406,7 @@ public partial class NotchWindow
         var l = _hwLive;
         var chip = _hw.Names;
         string ghz = l?.Ghz is { } g ? $"{g:0.0} GHz" : "";
-        _hwCpu.Side.Text = r?.CpuTemp is { } ct ? $"{ct:0}°" : "";
+        _hwCpu.Side.Text = r?.CpuTemp is { } ct ? HwDeg(ct) : "";
         _hwCpu.Side.Foreground = HwB(HwHeat(r?.CpuTemp, 80, 92));
         _hwCpu.Detail.Text = ghz.Length > 0 ? ghz : chip.Cores > 0 ? $"{chip.Cores} " + Loc.T("cores") : "";
         _hwCpu.Root.ToolTip = $"{chip.Cpu}\n{chip.Cores} " + Loc.T("cores") + $", {chip.Threads} " + Loc.T("threads") + (ghz.Length > 0 ? " · " + ghz : "");
@@ -420,7 +422,7 @@ public partial class NotchWindow
 
         bool gpuKnown = r?.GpuKnown != false && _hwStrain?.GpuAvailable != false;
         _hwGpu.Root.Opacity = gpuKnown ? 1 : 0.45;
-        _hwGpu.Side.Text = gpuKnown && r?.GpuTemp is { } gt ? $"{gt:0}°" : "";
+        _hwGpu.Side.Text = gpuKnown && r?.GpuTemp is { } gt ? HwDeg(gt) : "";
         _hwGpu.Side.Foreground = HwB(HwHeat(r?.GpuTemp, 78, 88));
         _hwGpu.Detail.Text = gpuKnown ? chip.GpuShort ?? "" : Loc.T("Not readable");
         _hwGpu.Root.ToolTip = chip.Gpu;

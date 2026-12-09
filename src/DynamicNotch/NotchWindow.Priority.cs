@@ -421,7 +421,7 @@ public partial class NotchWindow
     {
         LiveActivity.Media when item.Player is { } p => p.AppName + (string.IsNullOrEmpty(p.Artist) ? "" : " · " + p.Artist),
         LiveActivity.Media => "Playing",
-        LiveActivity.Call => _audio.MicMuted ? "Muted" : "On a call" + (_call is { } c ? " · " + FormatTimer(DateTime.UtcNow - c.Started) : ""),
+        LiveActivity.Call => _audio.MicMuted ? Loc.T("Muted") : Loc.T("On a call") + (_call is { } c ? " · " + FormatTimer(DateTime.UtcNow - c.Started) : ""),
         LiveActivity.Timer => FormatTimer(TimerShown) + (_stopwatch ? "" : " left"),
         LiveActivity.Focus => "Notifications held",
         LiveActivity.Game => _gameFps is { } f ? $"{f:0} fps" : "Playing",

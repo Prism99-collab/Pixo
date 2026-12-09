@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.0.6] — 2026-12-09
+
+- New look: a fresh logo across the app, the installer and the extension.
+- A Toolbox page. Drop a file (or use what you copied) and it offers only what fits: shrink, resize or convert
+  pictures, turn videos into MP4, MP3 or GIF, join or split PDFs, tidy text, make a QR code, zip anything. It all
+  happens on your PC and never touches the original.
+- A Sounds section in Settings. Set how loud each kind of sound is, pick a sound set and the face's voice, and switch
+  any single sound off.
+- Page options in Settings: timer lengths and auto-start, how much copy history to keep, °C or °F, how long
+  notifications stay, the wind unit, the music seek step, how quiet other apps get in a call, what happens after a
+  download, whole playlists, GIF size and frame rate, and links from your phone opening in the browser.
+- Smoother pages. A page is ready before it moves, far pages slide in from right beside you, and the fade uses the
+  real pages, so there's no flash or reshaping.
+- The Phone page no longer shows your PC's address on screen. The code still works, and you can copy the address or
+  turn it back on in Settings.
+- French and Arabic now cover every page and every setting, and long words fit.
+- Settings: long choices drop under their title, and every section uses the full window.
+- The license is now PolyForm Strict: free to install and use, not to copy or redistribute. Earlier versions stay MIT.
+
 ## [1.0.5] — 2026-12-02
 
 - Call alerts only show for real calls. A message, a missed call or a call that already ended no longer rings.

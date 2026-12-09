@@ -1,10 +1,10 @@
 # Third-party notices
 
-Dynamic Notch includes the following open-source components. Each is used under its own license, reproduced below.
+Pixo includes the following open-source components. Each is used under its own license, reproduced below.
 
 ## .NET runtime and Windows Desktop (WPF, Windows Forms)
 
-Dynamic Notch ships with its own copy of the .NET runtime so it runs without installing anything else.
+Pixo ships with its own copy of the .NET runtime so it runs without installing anything else.
 
 - Project: https://github.com/dotnet/runtime, https://github.com/dotnet/wpf, https://github.com/dotnet/winforms
 - License: MIT
@@ -78,7 +78,7 @@ those releases publish.
 
 ## Fonts and icons
 
-Dynamic Notch uses fonts that come with Windows (Segoe UI, Segoe Fluent Icons / Segoe MDL2 Assets, Bahnschrift,
+Pixo uses fonts that come with Windows (Segoe UI, Segoe Fluent Icons / Segoe MDL2 Assets, Bahnschrift,
 Consolas). They aren't included in the app; Windows provides them.
 
 The Coffee theme includes three fonts, each under the SIL Open Font License 1.1 (the license texts are next to them in

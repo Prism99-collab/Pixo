@@ -17,9 +17,9 @@ namespace DynamicNotch;
 /// <summary>Swipeable pages: Home, Flow, Search, Calls, System, Tools, Terminal, Clipboard &amp; Files, Colors and Settings.</summary>
 public partial class NotchWindow
 {
-    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone" };
+    static readonly string[] PageNames = { "", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox" };
     /// <summary>The order pages come in by default, left to right (each keeps its own number: Calls is 6, shown fourth).</summary>
-    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 15, 6, 1, 12, 11, 2, 9, 10, 14, 3, 4, 5 };
+    static readonly int[] DefaultPageOrder = { 0, 13, 7, 8, 15, 6, 1, 12, 11, 2, 9, 10, 14, 16, 3, 4, 5 };
     int[]? _pageOrder;
     /// <summary>The order you chose in Preferences (Home always first; pages new since then take their usual place).</summary>
     int[] PageOrder => _pageOrder ??= MakePageOrder();
@@ -101,7 +101,8 @@ public partial class NotchWindow
         _pageEls[MusicPage] = BuildMusicPage();         // the song and its lyrics (NotchWindow.Music), second in the order
         _pageEls[DownloadsPage] = BuildDownloadsPage(); // any link to a file (NotchWindow.Downloads)
         _pageEls[PhonePage] = BuildPhonePage(); // photos and files from your phone, over Wi-Fi (NotchWindow.PhoneLink)
-        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage, DownloadsPage, PhonePage }) PagesStrip.Children.Add(_pageEls[p]);
+        _pageEls[ToolboxPage] = BuildToolboxPage(); // a file in, the right change out, all on this PC (NotchWindow.Toolbox)
+        foreach (int p in new[] { TerminalPage, ConverterPage, WeatherPage, AiUsagePage, MusicPage, DownloadsPage, PhonePage, ToolboxPage }) PagesStrip.Children.Add(_pageEls[p]);
         // every page in a slot of its own width: out of view, its content sleeps (no layout, nothing drawn), the slot holds
         // its place in the strip (thirteen pages laid out on every pass made the first opening and big layouts slow)
         for (int p = 0; p < _pageEls.Length; p++)
@@ -193,8 +194,11 @@ public partial class NotchWindow
         StopTab.Click += (_, _) => SetStopwatchMode();
         TimerFace.MouseLeftButtonUp += (_, e) => { ToggleTimer(); e.Handled = true; };
         TimerFace.MouseWheel += (_, e) => { e.Handled = true; foreach (int step in _timerWheel.Notches(e.Delta)) NudgeTimer(step); }; // one minute per notch (a touchpad's many small turns add up)
-        for (int i = 0; i < 4; i++)
-            RoundDots.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(2, 0, 2, 0) }); // even both sides: the row is centred
+        // the lengths and rounds from Settings → Pages (25 min, 4 rounds unless changed)
+        SetTimerChips(breakTime: false);
+        _timerTotal = _timerLeft = TimeSpan.FromMinutes(TimerMinutesFor(breakTime: false));
+        _timerKey = TimerKey();
+        SyncRoundDots();
         foreach (var tile in ActionsGrid.Children.OfType<QuickToggle>())
         {
             tile.Click += (_, _) => RunAction((string)tile.Tag, tile);
@@ -233,6 +237,7 @@ public partial class NotchWindow
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
         if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
         if (changed && _page == CallsPage && _call != null) _leftCallsPage = true; // you moved on: the next opening stays where you are
+        ProxyEnd(); // a page borrowed for the last move goes home first (nothing on screen changes)
         // passing through (sliding over the bar, a fast wheel): only the page you stop on gets its refresh
         var nowAt = DateTime.UtcNow;
         bool quick = changed && !instant && (_scrubbing || (nowAt - _lastPageAt).TotalMilliseconds < 200);
@@ -246,42 +251,55 @@ public partial class NotchWindow
         // fading in place (a click, a key, the wheel) only the page you go to is seen: the one beside it stays asleep
         // (waking it laid out and drew a whole page nobody saw, in the first frame of the move)
         bool fadeInPlace = !instant && changed && velocity == 0 && !_scrubbing && !_settings.PageSlide;
-        if (fadeInPlace) PageAwake(page); else PageAwake(page, passing);
-        // fading in place, and stopping here (not passing through): the page is brought up to date first, out of view,
-        // and the crossfade starts once it's laid out; it arrives complete, nothing in it moves into place afterwards
-        // (the refresh used to wait until the motion had settled, then redrew the page in view)
-        bool readyFirst = fadeInPlace && !quick;
+        // a page more than one away (a click three icons along) slides in from right beside the page you're on, a
+        // single page's trip (the pages between are asleep: they'd pass as empty space). It used to jump half a page
+        // short and flash the strip in, a flicker.
+        bool farSlide = !instant && changed && velocity == 0 && !_scrubbing && _settings.PageSlide && Math.Abs(PagePos(page) + PagesShift.X / PageWidth) > 1.4;
+        if (fadeInPlace || farSlide) PageAwake(page); else PageAwake(page, passing);
+        // stopping here (a click, a key, the wheel; not passing through, not a swipe): the page is brought up to date
+        // first, out of view, and the move starts once it's laid out. It arrives complete and moves as one piece:
+        // nothing in it redraws or slides into place once it has landed (the refresh used to wait for the landing,
+        // then redrew the page in view: it changed shape a moment after it stopped)
+        bool readyFirst = !instant && changed && !quick && velocity == 0 && !_scrubbing;
         if (readyFirst)
         {
             _pageShowSoon.Stop();
             _showAfterMove = -1;
-            bool again = _pagesShownOnce.Contains(page);
-            _lateShow = again; // (a page seen before doesn't play its own entrance again: it fades in whole)
+            _lateShow = true; // (no entrance of its own: the page arrives whole)
+            var prep = System.Diagnostics.Stopwatch.StartNew();
             try { OnPageShown(page); } finally { _lateShow = false; }
+            if (FrameLog != null && prep.ElapsedMilliseconds >= 12) Services.AppLog.Write($"page {PageNames[page]}: ready in {prep.ElapsedMilliseconds} ms");
         }
-        if (!instant && changed) { if (fadeInPlace) PageCache(true, page); else PageCache(true, passing, page); }
+        if (!instant && changed) { if (fadeInPlace) PageCache(true, page, from); else if (farSlide) PageCache(true, page); else PageCache(true, passing, page); }
         if (instant) { _pageX.Snap(-PagePos(page) * PageWidth); PagesShift.X = _pageX.Value; PagesSleep(); }
         else if (fadeInPlace)
         {
             int token = ++_fadeToken;
-            if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) CrossFade(page, from, dir); });
-            else CrossFade(page, from, dir);
+            if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) FadeTo(page, dir); });
+            else FadeTo(page, dir);
         }
         else
         {
-            _pageX.Value = PagesShift.X;
-            _pageX.Velocity = Math.Clamp(velocity, -5000, 5000);
-            _pageX.Target = -PagePos(page) * PageWidth;
-            // a far page (a click three icons away): no long trip across every page between, the strip blinks to
-            // half a page short of it and glides the rest, like turning straight to it
-            double at = -PagesShift.X / PageWidth, to = PagePos(page);
-            if (Math.Abs(to - at) > 1.4 && velocity == 0 && !_scrubbing && _settings.PageSlide)
+            int token = ++_fadeToken;
+            void Slide()
             {
-                _pageX.Value = PagesShift.X = -(to - Math.Sign(to - at) * 0.5) * PageWidth;
-                _pageX.Velocity = 0;
-                if (!Eco) PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                ProxyEnd();
+                _pageX.Value = PagesShift.X;
+                _pageX.Velocity = Math.Clamp(velocity, -5000, 5000);
+                _pageX.Target = -PagePos(page) * PageWidth;
+                if (farSlide)
+                {
+                    // the far page is lent to the slot beside the one in view, and the strip goes just there
+                    double at = -PagesShift.X / PageWidth;
+                    int to = PagePos(page), next = (int)Math.Round(at) + Math.Sign(to - at);
+                    if (next != to && ProxyLend(page, next, fade: false)) _pageX.Target = -next * PageWidth;
+                }
+                StartAnimating();
             }
-            StartAnimating();
+            // ready first: the slide starts on the next frame, once the page is laid out, so its first frames aren't
+            // spent drawing it (the motion would start late and jump)
+            if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) Slide(); });
+            else Slide();
         }
         var sw = FrameLog != null ? System.Diagnostics.Stopwatch.StartNew() : null;
         BusyWith($"page {page}: the bar");
@@ -290,9 +308,7 @@ public partial class NotchWindow
         if (changed && quick) ShowPageSoon(); else if (changed && !readyFirst) { _pageShowSoon.Stop(); ShowPageNowOrLanded(page); }
         double tShown = sw?.Elapsed.TotalMilliseconds ?? 0;
         BusyWith($"page {page}: arriving");
-        // (the rows trailing in one after another: only with the slide; with the fade the page arrives whole, and fading
-        // a heavy page row by row on top of the page's own fade made Home stutter)
-        if (changed && !instant && !_swipeLanding && !quick && _settings.PageSlide) PageArrive(page, dir); // a swiped page was already in view as it moved
+        // (no rows trailing in one after another any more: the page moves as one piece, nothing in it shifts)
         if (sw != null) Services.AppLog.Write($"page {page}: dots {tDots:0.0} ms, shown {tShown - tDots:0.0} ms, arrive {sw.Elapsed.TotalMilliseconds - tShown:0.0} ms");
         // the same light tick as the Work page's side bar, for every page; passing through, a softer one whose pitch
         // climbs with the page (it never piles up)
@@ -322,6 +338,7 @@ public partial class NotchWindow
     /// <summary>The strip's pages and the bar's icons, in <see cref="PageOrder"/>; the current page stays in view.</summary>
     void OrderPages()
     {
+        ProxyEnd();
         _pageOrder = null;
         var els = PageOrder.Select(p => (UIElement?)_pageCells[p] ?? _pageEls[p]).Where(e => e != null).ToList();
         foreach (var e in els) PagesStrip.Children.Remove(e);
@@ -337,49 +354,79 @@ public partial class NotchWindow
     }
 
     int _fadeToken;
-    System.Windows.Shapes.Rectangle? _xfade;
+
+    // ───────────── a page lent to another slot for one move ─────────────
+
+    Border? _proxy;                 // the page's slot, drawn over another slot for now
+    TranslateTransform? _proxyT;    // how far it's moved
+    UIElement? _proxyHid;           // what that other slot held (hidden meanwhile)
+    bool _proxySlide;               // lent for a slide (it goes home when the strip settles), else for a fade
 
     /// <summary>
-    /// A page appears where you look: the page you leave fades out on top (drawn live from itself, nothing copied) while
-    /// the new one fades in under it with a small glide from its side. Only opacity and one transform move, so it keeps
-    /// the screen's pace on any graphics card.
+    /// Lends page's slot to the slot at position pos: drawn there, live, for one move; what was there is hidden (or, for
+    /// a fade, fades out under it). <see cref="ProxyEnd"/> gives it back.
     /// </summary>
-    void CrossFade(int page, int from, int dir)
+    bool ProxyLend(int page, int pos, bool fade)
     {
-        // the new page glides in from its side (a short way, with a soft landing), the old one drifts the other way
-        // as it fades: one motion, like the strip moved, at the cost of a fade
-        _pageX.Configure(0.3, 0.88);
-        _pageX.Target = -PagePos(page) * PageWidth;
-        _pageX.Value = PagesShift.X = _pageX.Target + dir * (Eco ? 10 : 44);
-        _pageX.Velocity = 0;
-        _pageX.Active = true;
-        if (!Eco)
+        if (page < 0 || page >= _pageCells.Length || _pageCells[page] is not { } cell || pos < 0 || pos >= VisiblePageCount) return false;
+        _proxy = cell;
+        _proxyT = new TranslateTransform((pos - PagePos(page)) * PageWidth, 0);
+        cell.RenderTransform = _proxyT;
+        _proxySlide = !fade;
+        int there = PageAtPos(pos);
+        _proxyHid = there != page && there >= 0 && there < _pageCells.Length ? _pageCells[there] : null;
+        if (_proxyHid != null && !fade) { _proxyHid.BeginAnimation(OpacityProperty, null); _proxyHid.Opacity = 0; }
+        return true;
+    }
+
+    /// <summary>The lent page goes back to its own slot and the strip shifts by the same amount: nothing on screen moves.</summary>
+    void ProxyEnd()
+    {
+        if (_proxy == null || _proxyT == null) return;
+        double dx = _proxyT.X;
+        _proxyT.BeginAnimation(TranslateTransform.XProperty, null);
+        _proxy.RenderTransform = null;
+        _proxy.BeginAnimation(OpacityProperty, null);
+        _proxy.Opacity = 1;
+        if (_proxyHid != null) { _proxyHid.BeginAnimation(OpacityProperty, null); _proxyHid.Opacity = 1; }
+        PagesShift.X += dx;
+        _pageX.Value += dx;
+        _pageX.Target += dx;
+        _proxy = null; _proxyT = null; _proxyHid = null;
+    }
+
+    /// <summary>
+    /// A page appears where you look: lent to the slot in view, it fades in over the page you leave (which fades out under
+    /// it) with a small glide from its side. Both are the real pages, live; only opacity and one transform move.
+    /// </summary>
+    void FadeTo(int page, int dir)
+    {
+        ProxyEnd();
+        int at = Math.Clamp((int)Math.Round(-PagesShift.X / PageWidth), 0, VisiblePageCount - 1);
+        _pageX.Snap(-at * PageWidth);
+        PagesShift.X = _pageX.Value;
+        if (Eco || at == PagePos(page) || !ProxyLend(page, at, fade: true))
         {
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var leaving = from >= 0 && from < _pageEls.Length ? (UIElement?)_pageCells[from] ?? _pageEls[from] : null;
-            if (leaving is { IsVisible: true } && Pager.Parent is Grid host)
-            {
-                if (_xfade == null)
-                {
-                    _xfade = new System.Windows.Shapes.Rectangle { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
-                    Grid.SetRow(_xfade, Grid.GetRow(Pager));
-                    host.Children.Insert(host.Children.IndexOf(Pager) + 1, _xfade);
-                }
-                _xfade.Width = PageWidth;
-                _xfade.Height = Pager.ActualHeight + Pager.Margin.Top;
-                _xfade.Fill = new VisualBrush(leaving) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, PageWidth, _xfade.Height) };
-                _xfade.Visibility = Visibility.Visible;
-                var drift = new TranslateTransform();
-                _xfade.RenderTransform = drift;
-                drift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -dir * 32, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
-                var outFade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease };
-                var shown = _xfade;
-                outFade.Completed += (_, _) => { if (shown.Opacity < 0.01) { shown.Fill = null; shown.Visibility = Visibility.Collapsed; } };
-                _xfade.BeginAnimation(OpacityProperty, outFade);
-            }
-            PagesStrip.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
+            _pageX.Snap(-PagePos(page) * PageWidth); // light mode: it's simply there
+            PagesShift.X = _pageX.Value;
+            PageCache(false);
+            PagesSleep();
+            return;
         }
-        StartAnimating();
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        double home = _proxyT!.X;
+        _proxyT.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(home + dir * 36, home, TimeSpan.FromMilliseconds(300)) { EasingFunction = ease });
+        _proxy!.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+        _proxyHid?.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+        var lent = _proxy;
+        int token = _fadeToken;
+        After(320, () =>
+        {
+            if (token != _fadeToken || !ReferenceEquals(_proxy, lent)) return;
+            ProxyEnd();
+            PageCache(false);
+            PagesSleep();
+        });
     }
 
     /// <summary>Wakes pages about to be seen (their content laid out and drawn again).</summary>
@@ -427,7 +474,7 @@ public partial class NotchWindow
 
     void UpdateDots(bool animate)
     {
-        PageTitle.Text = Loc.T(PageNames[_page]);
+        PageTitle.Text = HeaderName(_page);
         RenderSwitch();
         RenderDeviceRings();
         var lit = BarAccent();
@@ -491,7 +538,7 @@ public partial class NotchWindow
     // ───────────── the page bar ─────────────
 
     /// <summary>One icon per page, by page number (Home, System, Tools, Clipboard &amp; Files, Colors, Settings, Calls, Work).</summary>
-    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896", "\uE8EA" };
+    static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896", "\uE8EA", "\uEC7A" };
 
     Border? _barLit, _barPlate, _barTag;
     int _barShown = -1;
@@ -583,7 +630,7 @@ public partial class NotchWindow
         {
             t.Stop();
             if (_scrubbing) { t.Start(); return; }
-            if (_settings.PageSlide) { ShowPageNowOrLanded(_page); PageArrive(_page, _lastPageDir); return; }
+            if (_settings.PageSlide) { ShowPageNowOrLanded(_page); return; }
             // fading: the fade is over by now; the page is brought up to date in place, without an entrance
             _showAfterMove = -1;
             _lateShow = _pagesShownOnce.Contains(_page);
@@ -741,6 +788,7 @@ public partial class NotchWindow
         if (page == MusicPage) OnMusicShown(); else MusicHidden();
         if (page == DownloadsPage) OnDownloadsShown();
         if (page == PhonePage) OnPhoneShown();
+        if (page == ToolboxPage) OnToolboxShown();
         BusyWith(""); // done: a later freeze isn't this page's (the log names what was really running)
     }
 
@@ -766,6 +814,7 @@ public partial class NotchWindow
             if (Math.Abs(dx) < 8 || Math.Abs(dx) < Math.Abs(dy) * 1.2) return;
             _swiping = true;
             Pager.CaptureMouse(); // steals capture from any button, so it won't "click"
+            ProxyEnd();
             _pageX.Active = false; // the finger drives the strip now
             PageAwake(StepPage(-1), StepPage(1));
             PageCache(true, _page, StepPage(-1), StepPage(1)); // the page under the finger and both neighbours
@@ -953,7 +1002,7 @@ public partial class NotchWindow
         RefreshBase();
     }
 
-    void StartTimer()
+    void StartTimer(bool quiet = false)
     {
         _ringLit = true;
         if (_stopwatch)
@@ -970,7 +1019,7 @@ public partial class NotchWindow
         _timerEnd = DateTime.UtcNow + _timerLeft;
         _timerRunning = true;
         _timerTick.Start();
-        FeelSound(Services.Sfx.Cue.Start);
+        if (!quiet) FeelSound(Services.Sfx.Cue.Start);
         UpdateTimerUi();
         RefreshBase();
     }
@@ -1054,14 +1103,54 @@ public partial class NotchWindow
         _stopwatch = false;
         _timerBreak = breakTime;
         _ringLit = false;
-        var presets = breakTime ? BreakPresets : FocusPresets;
+        SetTimerChips(breakTime);
+        SetTimer(TimeSpan.FromMinutes(TimerMinutesFor(breakTime)));
+    }
+
+    // the lengths and rounds chosen in Settings → Pages (a hand-edited file can't make a 0-minute timer)
+    int RoundsPerSet => Math.Clamp(_settings.TimerRounds, 2, 6);
+    int TimerMinutesFor(bool breakTime) => Math.Clamp(breakTime ? (_focusRounds >= RoundsPerSet ? _settings.TimerLongBreakMin : _settings.TimerBreakMin) : _settings.TimerFocusMin, 1, 180);
+    string TimerKey() => $"{_settings.TimerFocusMin}|{_settings.TimerBreakMin}|{_settings.TimerLongBreakMin}|{_settings.TimerRounds}";
+    string _timerKey = "";
+
+    /// <summary>The chips for focus or a break, with the length chosen in Settings among them (in the nearest one's place).</summary>
+    void SetTimerChips(bool breakTime)
+    {
+        var presets = (int[])(breakTime ? BreakPresets : FocusPresets).Clone();
+        int want = TimerMinutesFor(breakTime);
+        if (Array.IndexOf(presets, want) < 0)
+        {
+            presets[Array.IndexOf(presets, presets.MinBy(p => Math.Abs(p - want)))] = want;
+            Array.Sort(presets);
+        }
         int i = 0;
         foreach (var chip in TimerChips.Children.OfType<Button>())
         {
             chip.Tag = presets[i];
             chip.Content = presets[i++].ToString();
         }
-        SetTimer(TimeSpan.FromMinutes(breakTime ? (_focusRounds >= 4 ? 15 : 5) : 25));
+    }
+
+    /// <summary>One dot per focus round of the set.</summary>
+    void SyncRoundDots()
+    {
+        int n = RoundsPerSet;
+        if (RoundDots.Children.Count == n) return;
+        while (RoundDots.Children.Count > n) RoundDots.Children.RemoveAt(RoundDots.Children.Count - 1);
+        while (RoundDots.Children.Count < n)
+            RoundDots.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(2, 0, 2, 0) }); // even both sides: the row is centred
+        RoundDots.ToolTip = string.Format(Loc.T("Focus rounds · long break after {0}"), n);
+    }
+
+    /// <summary>The timer's lengths changed in Settings: a timer at rest takes them at once (one under way keeps its own).</summary>
+    internal void TimerSettingsChanged()
+    {
+        string key = TimerKey();
+        if (_timerKey.Length == 0 || key == _timerKey) return; // (the page not built yet, or another setting changed: a length picked on a chip stays)
+        _timerKey = key;
+        if (_stopwatch || _timerRunning || _timerLeft < _timerTotal) { UpdateTimerUi(); return; }
+        SetTimerChips(_timerBreak);
+        SetTimer(TimeSpan.FromMinutes(TimerMinutesFor(_timerBreak)));
     }
 
     /// <summary>Scroll on the ring: a minute more or less (while running it moves the end time).</summary>
@@ -1100,20 +1189,26 @@ public partial class NotchWindow
             {
                 // a focus round done: offer the matching break
                 _focusRounds++;
-                bool longBreak = _focusRounds >= 4;
-                int breakMin = longBreak ? 15 : 5;
+                bool longBreak = _focusRounds >= RoundsPerSet;
+                int breakMin = TimerMinutesFor(breakTime: true);
+                bool auto = _settings.TimerAutoNext is "breaks" or "both"; // (Settings → Pages: the break starts by itself)
                 PalReact(Controls.Companion.Act.Pump, 2.6); // a focus round done: the companion cheers you on
-                ShowOsd("timer", "", null, longBreak ? "4 rounds done · well earned" : $"Focus round {_focusRounds} done",
-                    $"{_timerTotal.TotalMinutes:0} min of focus · click for a {breakMin} min break", null,
+                ShowOsd("timer", "", null, longBreak ? string.Format(Loc.T("{0} rounds done · well earned"), RoundsPerSet) : string.Format(Loc.T("Focus round {0} done"), _focusRounds),
+                    auto ? string.Format(Loc.T("{0} min of focus · your {1} min break has started"), $"{_timerTotal.TotalMinutes:0}", breakMin)
+                         : string.Format(Loc.T("{0} min of focus · click for a {1} min break"), $"{_timerTotal.TotalMinutes:0}", breakMin), null,
                     glyphBrush: Orange, seconds: 8, force: true, prio: Prio.High,
-                    onClick: () => { SetTimerMode(breakTime: true); StartTimer(); });
+                    onClick: auto ? null : () => { SetTimerMode(breakTime: true); StartTimer(); });
+                if (auto) { SetTimerMode(breakTime: true); StartTimer(quiet: true); } // (the bell just rang: no start sound on top)
             }
             else
             {
-                if (_focusRounds >= 4) _focusRounds = 0; // the long break closes the set
-                ShowOsd("timer", "", null, "Break's over", "Click to start another 25-minute focus", null,
+                if (_focusRounds >= RoundsPerSet) _focusRounds = 0; // the long break closes the set
+                int focusMin = TimerMinutesFor(breakTime: false);
+                bool auto = _settings.TimerAutoNext == "both";
+                ShowOsd("timer", "", null, Loc.T("Break's over"), auto ? string.Format(Loc.T("Your {0}-minute focus has started"), focusMin) : string.Format(Loc.T("Click to start another {0}-minute focus"), focusMin), null,
                     glyphBrush: Green, seconds: 8, force: true, prio: Prio.High,
-                    onClick: () => { SetTimerMode(breakTime: false); StartTimer(); });
+                    onClick: auto ? null : () => { SetTimerMode(breakTime: false); StartTimer(); });
+                if (auto) { SetTimerMode(breakTime: false); StartTimer(quiet: true); }
             }
             UpdateTimerUi();
             RefreshBase();
@@ -1169,14 +1264,16 @@ public partial class NotchWindow
         TimerBezel.TickBrush = accent;
         TimerBezel.Lit = started;
         TimerBezel.Left = _stopwatch ? el.TotalSeconds % 60 / 60 : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds);
-        TimerStartText.Text = _timerRunning ? "Pause" : started ? "Resume" : "Start";
+        TimerStartText.Text = Loc.T(_timerRunning ? "Pause" : started ? "Resume" : "Start");
         TimerStart.ToolTip = TimerStartText.Text;
         TimerStartGlyph.Text = _timerRunning ? "" : "";
         // Start: the one white button on the page, black ink (Neon: in its colour)
         TimerStart.Background = _cyber ? accent : StartInk;
         TimerStart.Foreground = Brushes.Black;
-        TimerHint.Text = _stopwatch ? (_timerRunning ? (_laps.Count > 0 ? $"Lap {_laps.Count + 1}" : "Stopwatch") : started ? "Paused" : "Stopwatch") : _timerRunning ? $"ends {DateTime.Now + left:t}" : started ? "Paused" : _timerBreak ? (_focusRounds >= 4 ? "Long break" : "Break") : "Focus";
+        TimerHint.Text = _stopwatch ? (_timerRunning ? (_laps.Count > 0 ? string.Format(Loc.T("Lap {0}"), _laps.Count + 1) : Loc.T("Stopwatch")) : Loc.T(started ? "Paused" : "Stopwatch"))
+            : _timerRunning ? string.Format(Loc.T("ends {0}"), (DateTime.Now + left).ToString("t")) : Loc.T(started ? "Paused" : _timerBreak ? (_focusRounds >= RoundsPerSet ? "Long break" : "Break") : "Focus");
 
+        SyncRoundDots();
         for (int i = 0; i < RoundDots.Children.Count; i++)
             ((Border)RoundDots.Children[i]).Background = i < _focusRounds ? (_cyber ? SkinBrush(Orange) : StartInk) : DotTodo;
         RoundDots.Visibility = _stopwatch ? Visibility.Hidden : Visibility.Visible; // (focus rounds: not the stopwatch's)
@@ -1201,7 +1298,7 @@ public partial class NotchWindow
         // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED, or just ES_CONTINUOUS to let go
         SetThreadExecutionState(on ? 0x80000003u : 0x80000000u);
         AwakeTile.IsOn = on;
-        AwakeTile.Label = on ? "Awake" : "Keep awake";
+        AwakeTile.Label = Loc.T(on ? "Awake" : "Keep awake");
         AwakeSub.Text = on ? Loc.T("Screen stays on") : Loc.T("Off");
     }
 
@@ -1358,7 +1455,7 @@ public partial class NotchWindow
     static string Ago(DateTime t)
     {
         var d = DateTime.Now - t;
-        return d.TotalMinutes < 1 ? "just now" : d.TotalHours < 1 ? $"{(int)d.TotalMinutes} min ago" : d.TotalDays < 1 ? $"{(int)d.TotalHours} h ago" : t.ToString("d MMM");
+        return d.TotalMinutes < 1 ? Loc.T("just now") : d.TotalHours < 1 ? string.Format(Loc.T("{0} min ago"), (int)d.TotalMinutes) : d.TotalDays < 1 ? string.Format(Loc.T("{0} h ago"), (int)d.TotalHours) : t.ToString("d MMM", WxCulture);
     }
 
     // ───────────────────────────── page 5 · settings ─────────────────────────────

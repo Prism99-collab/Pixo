@@ -41,7 +41,8 @@ public partial class NotchWindow
         return $"{bgra.PixelWidth}x{bgra.PixelHeight}:" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(px));
     }
 
-    const int ClipTexts = 40, ClipImages = 12;
+    const int ClipImages = 12;
+    int ClipTexts => Math.Clamp(_settings.ClipKeepTexts, 1, 1000); // (Settings → Pages: 40 unless changed)
     readonly List<ClipEntry> _clips = new();
     static string ClipFile => Path.Combine(Settings.Folder, "clipboard.json");
     static string ClipFolder => Path.Combine(Settings.Folder, "clips");

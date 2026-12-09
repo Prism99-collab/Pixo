@@ -96,6 +96,15 @@ public sealed class PhoneLink
     /// <summary>A fresh secret for the address: 64 random bits (short, so the code's squares are big and quick to scan).</summary>
     public static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
 
+    /// <summary>Text from the phone that is one web address (http or https, nothing around it), safe to open; else null.</summary>
+    // (what the phone sends is opened by the shell: never a file, a program or another kind of link)
+    public static string? WebLink(string text)
+    {
+        string t = text.Trim();
+        if (t.Length == 0 || t.Length > 2048 || t.Any(char.IsWhiteSpace)) return null;
+        return Uri.TryCreate(t, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps) && u.Host.Length > 0 ? u.AbsoluteUri : null;
+    }
+
     static readonly System.Text.RegularExpressions.Regex Guidish = new(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^(image|img|photo|video|file)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>

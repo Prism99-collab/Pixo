@@ -3,7 +3,7 @@
 ; Per-user install: no administrator prompt, installs to %LOCALAPPDATA%\Programs\Pixo.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.5"
+  #define AppVersion "1.0.6"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\artifacts\publish"
@@ -59,6 +59,8 @@ OutputDir={#OutputDir}
 OutputBaseFilename=Pixo-Setup-{#AppVersion}-{#Arch}
 SetupIconFile=..\src\DynamicNotch\Assets\app.ico
 UninstallDisplayIcon={app}\{#AppExe}
+; the terms, accepted before anything is installed
+LicenseFile=..\LICENSE
 UninstallDisplayName={#AppName}
 WizardStyle=modern
 WizardSizePercent=100

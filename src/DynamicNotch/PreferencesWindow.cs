@@ -53,7 +53,7 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone, Toolbox, Sounds }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
@@ -62,12 +62,14 @@ public sealed partial class PreferencesWindow : Window
         (Sec.General, "", "General", "Language, start-up and power"),
         (Sec.Appearance, "", "Appearance", "Theme, colours and how the notch looks"),
         (Sec.Themes, "\uE771", "Themes", "The notch's theme and colours, and this window's look"),
+        (Sec.Sounds, "\uE767", "Sounds", "Which sounds play, how loud, and each one on its own"),
         (Sec.Behaviour, "", "Behaviour", "How the notch reacts to you"),
         (Sec.Search, "\uE721", "Search", "What it finds, how it opens, what it remembers"),
         (Sec.Ai, "\uE8BD", "AI chat", "The assistant in the search: key, model, how it answers, what it may do"),
         (Sec.Calls, "\uE717", "Calls", "The Calls page, and what happens when a call starts"),
         (Sec.Downloads, "\uE896", "Downloads", "Where files go, and the videos' and music's quality"),
         (Sec.Phone, "\uE8EA", "Phone", "Photos and files from your phone over Wi-Fi, and back"),
+        (Sec.Toolbox, "\uEC7A", "Toolbox", "Where results go, their quality, and what it remembers"),
         (Sec.Alerts, "", "Alerts", "What the notch tells you, and the smart helpers"),
         (Sec.Pages, "", "Pages", "Choose the pages of the control center"),
         (Sec.Shortcuts, "", "Shortcuts", "Keys and gestures"),
@@ -119,7 +121,16 @@ public sealed partial class PreferencesWindow : Window
         SourceInitialized += (_, _) => { Chrome(); Build(); };
         _scroll.PreviewMouseWheel += SmoothWheel;
         // every section as wide as the window allows (up to a comfortable line), whatever it holds
-        _scroll.SizeChanged += (_, e) => _content.Width = Math.Clamp(e.NewSize.Width - _content.Margin.Left - _content.Margin.Right, 320, 860);
+        // (the room inside the scroll bar, which comes and goes: measured on the whole width, the cards ran under it, cut off)
+        void FitWidth()
+        {
+            if (_scroll.ViewportWidth <= 0) return;
+            double w = Math.Clamp(_scroll.ViewportWidth - _content.Margin.Left - _content.Margin.Right, 320, 860);
+            if (double.IsNaN(_content.Width) || Math.Abs(_content.Width - w) > 0.5) _content.Width = w;
+        }
+        // (on every change, not only the scroll bar's: a section drawn while the window was still settling kept its narrow width)
+        _scroll.ScrollChanged += (_, _) => FitWidth();
+        _scroll.SizeChanged += (_, _) => FitWidth();
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -166,6 +177,21 @@ public sealed partial class PreferencesWindow : Window
                     enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
                     using var f = System.IO.File.Create(System.IO.Path.Combine(dir, $"{look}-{(int)sec:00}-{name.Replace(' ', '-')}.png"));
                     enc.Save(f);
+                    // the whole section, top to bottom (the window shows only its top)
+                    var c = w._content;
+                    var rect = new Rect(0, 0, c.ActualWidth + 32, c.ActualHeight + 32);
+                    var dv = new DrawingVisual();
+                    using (var dc = dv.RenderOpen())
+                    {
+                        dc.DrawRectangle(w.WindowBrush, null, rect);
+                        dc.DrawRectangle(new VisualBrush(c) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top }, null, new Rect(16, 16, c.ActualWidth, c.ActualHeight));
+                    }
+                    var full = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(rect.Width * 1.25), (int)(rect.Height * 1.25), 120, 120, PixelFormats.Pbgra32);
+                    full.Render(dv);
+                    var enc2 = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc2.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(full));
+                    using var f2 = System.IO.File.Create(System.IO.Path.Combine(dir, $"full-{look}-{(int)sec:00}-{name.Replace(' ', '-')}.png"));
+                    enc2.Save(f2);
                 }
             }
         }
@@ -270,7 +296,7 @@ public sealed partial class PreferencesWindow : Window
         Grid.SetRow(navScroll, 1);
         side.Children.Add(navScroll);
         var foot = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        foot.Children.Add(NavButton("\uE8A7", Loc.T("Open the control center"), false, () => { if (_notch.IsLocked) _notch.SetLocked(false); _notch.Expand(byHotkey: true); }));
+        foot.Children.Add(NavButton("\uE8A7", Loc.T("Control center"), false, () => { if (_notch.IsLocked) _notch.SetLocked(false); _notch.Expand(byHotkey: true); }));
         foot.Children.Add(new TextBlock { Text = "Pixo " + Version, FontSize = 11, Foreground = Muted, Margin = new Thickness(10, 8, 0, 0) });
         Grid.SetRow(foot, 2);
         side.Children.Add(foot);
@@ -396,6 +422,8 @@ public sealed partial class PreferencesWindow : Window
             case Sec.Calls: CallsSection(); break;
             case Sec.Downloads: DownloadsSection(); break;
             case Sec.Phone: PhoneSection(); break;
+            case Sec.Toolbox: ToolboxSection(); break;
+            case Sec.Sounds: SoundsSection(); break;
             case Sec.About: About(); break;
         }
         if (keepAt >= 0)
@@ -482,12 +510,12 @@ public sealed partial class PreferencesWindow : Window
 
         new(Sec.Appearance, "", "Companion", "Now and then, Pixo's face comes down from the notch for a little moment. It sleeps there when you're away, and you can poke it", () => _s.FaceCompanion, v => _s.FaceCompanion = v),
         new(Sec.Appearance, "\uE76E", "Face in the notch", "A little face lives in the idle notch: it blinks, looks at the pointer and reacts to what happens. Click it to poke it, right-click for another hat", () => _s.NotchFace, v => _s.NotchFace = v),
-        new(Sec.Appearance, "", "Typing sounds", "A soft click for each key you type in Pixo, like a phone's keyboard, and a tiny tick for Caps Lock", () => _s.TypingSounds, v => _s.TypingSounds = v),
+        new(Sec.Sounds, "", "Typing sounds", "A soft click for each key you type in Pixo, like a phone's keyboard, and a tiny tick for Caps Lock", () => _s.TypingSounds, v => _s.TypingSounds = v),
         new(Sec.Appearance, "\uE8AB", "Slide between pages", "A click on another page slides the strip to it. Off, the page fades in where you look: quicker and lighter", () => _s.PageSlide, v => _s.PageSlide = v),
         new(Sec.Appearance, "\uE73F", "Compact when resting", "Unused for 5 seconds, the notch tucks in small; it grows back when the pointer comes near", () => _s.CompactWhenResting, v => _s.CompactWhenResting = v),
-        new(Sec.Appearance, "\uE767", "Face sounds", "Tiny sounds of its own: a hello, a boing when you poke it, a chime when an answer is done", () => _s.FaceSounds, v => _s.FaceSounds = v),
+        new(Sec.Sounds, "\uE767", "Face sounds", "Tiny sounds of its own: a hello, a boing when you poke it, a chime when an answer is done", () => _s.FaceSounds, v => _s.FaceSounds = v),
         new(Sec.Appearance, "\uE8BD", "Face hints", "Back on Home after a while, one short line beside the face: new messages, someone waiting, a reminder soon", () => _s.FaceHints, v => _s.FaceHints = v),
-        new(Sec.Appearance, "", "Interface sounds", "Soft little sounds for what you do: a pluck when you pick, a tick when you copy, a sparkle when you pin, a nom when you delete", () => _s.UiSounds, v => _s.UiSounds = v),
+        new(Sec.Sounds, "", "Interface sounds", "Soft little sounds for what you do: a pluck when you pick, a tick when you copy, a sparkle when you pin, a nom when you delete", () => _s.UiSounds, v => _s.UiSounds = v),
         new(Sec.Appearance, "", "Tips from Pixo", "Now and then a one-line tip in a bubble under the face, each said only once", () => _s.FaceTips, v => _s.FaceTips = v),
         new(Sec.Appearance, "\uE8A0", "Tuck pills into the notch", "The side pills show as a small light in the notch, and slide out when they start or when the pointer comes near", () => _s.TuckPills, v => _s.TuckPills = v),
         new(Sec.Appearance, "", "Minimal when idle", "A thin bar when nothing is happening", () => _s.MinimalWhenIdle, v => _s.MinimalWhenIdle = v),
@@ -538,6 +566,7 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.Calls, "\uE8A7", "Open on the Calls page", "During a call, the notch opens straight on it", () => _s.CallsOpenOnCall, v => _s.CallsOpenOnCall = v, "page"),
         new(Sec.Calls, "\uE717", "Answer and end calls from the notch", "Answer and Decline when a call rings, End call when it starts, pressing the app's own buttons", () => _s.CallButtons, v => _s.CallButtons = v, "page"),
         new(Sec.Calls, "\uE765", "Call app shortcuts", "Camera, share, raise hand and end, through Teams, Zoom and Meet's own shortcuts", () => _s.CallShortcuts, v => { _s.CallShortcuts = v; _notch.PrefCallsChanged(); }, "page"),
+        new(Sec.Calls, "\uF781", "Warn when I talk muted", "\u201CYou're muted\u201D when you speak with the call's mic off", () => _s.MutedTalkWarning, v => _s.MutedTalkWarning = v, "page"),
         new(Sec.Calls, "\uE768", "Pause music when a call starts", "And play it again when the call ends", () => _s.CallPauseMusic, v => _s.CallPauseMusic = v, "start"),
         new(Sec.Calls, "\uE74F", "Quiet other apps during calls", "Everything else down to a whisper, then back", () => _s.CallQuietOthers, v => _s.CallQuietOthers = v, "start"),
         new(Sec.Calls, "\uE708", "Focus during calls", "Notifications wait until the call ends", () => _s.CallFocus, v => _s.CallFocus = v, "start"),
@@ -553,10 +582,13 @@ public sealed partial class PreferencesWindow : Window
         new(Sec.Pages, "\uE706", "Weather", "Now, the next hours and the week for a place you choose, asked only while the page is open", () => !_s.HiddenPages.Contains(11), v => _notch.PrefSetPage(11, v), Page: 11),
         new(Sec.Pages, "\uE8D6", "Music", "The song with its words in time, its cover and every control; the words come from LRCLIB, an open lyrics library", () => !_s.HiddenPages.Contains(13), v => _notch.PrefSetPage(13, v), Page: 13),
         new(Sec.Pages, "\uE8EA", "Phone", "Scan a code with your phone: its photos and files come here over Wi-Fi", () => !_s.HiddenPages.Contains(15), v => _notch.PrefSetPage(15, v), Page: 15),
+        new(Sec.Pages, "\uEC7A", "Toolbox", "Drop a file to shrink, convert, turn, join or zip it, right on this PC", () => !_s.HiddenPages.Contains(16), v => _notch.PrefSetPage(16, v), Page: 16),
         new(Sec.Pages, "\uE896", "Downloads", "Paste any link: videos and music from 1,800 sites, every picture on a page, a page as PDF, any file", () => !_s.HiddenPages.Contains(14), v => _notch.PrefSetPage(14, v), Page: 14),
         new(Sec.Pages, "\uE9D9", "AI usage", "Your Claude Code and ChatGPT limits, how fast you use them, and what Claude Code cost today and this week, read on this PC", () => !_s.HiddenPages.Contains(12), v => _notch.PrefSetPage(12, v), Page: 12),
         new(Sec.Pages, "", "Clipboard & Files", "Copy history, the shelf and recent files", () => !_s.HiddenPages.Contains(3), v => _notch.PrefSetPage(3, v), Page: 3),
         new(Sec.Pages, "", "Colors", "The colour studio of the notch", () => !_s.HiddenPages.Contains(4), v => _notch.PrefSetPage(4, v), Page: 4),
+        // the pages' own options (PreferencesWindow.PageOptions draws them under their page's name)
+        new(Sec.Pages, "", "Keep a copy history", "What you copy is kept on the page. Off: nothing new is kept, what's there stays", () => _s.ClipHistoryOn, v => _s.ClipHistoryOn = v, "clip"),
     };
 
     void RenderSearch()
@@ -644,11 +676,21 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Ai, "What it remembers about you", "memory facts remember"),
         (Sec.Ai, "Your chats", "chats history delete folder"),
         (Sec.Calls, "Quick replies", "replies messages call chat"),
+        (Sec.Calls, "When a call starts", "quiet others volume level lower duck"),
         (Sec.Downloads, "Where", "folder downloads location save"),
-        (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer"),
-        (Sec.Downloads, "Videos and music", "quality 4k 1080p 720p resolution mp3 m4a audio video youtube tiktok instagram images pictures page pdf html file"),
+        (Sec.Downloads, "When one is done", "open show folder finished then"),
+        (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer link browser"),
+        (Sec.Sounds, "Sounds", "sound sounds volume loud quiet mute face voice typing click beep audio interface synth robot each"),
+        (Sec.Toolbox, "Toolbox", "toolbox convert compress shrink resize rotate pdf merge split zip unzip qr base64 json gif mp3 mp4 webp png jpg icon quality folder save history clear fps frames width"),
+        (Sec.Downloads, "Videos and music", "quality 4k 1080p 720p resolution mp3 m4a audio video youtube tiktok instagram images pictures page pdf html file playlist"),
         (Sec.Downloads, "The tools", "yt-dlp ffmpeg quickjs version licence source"),
         (Sec.Pages, "Shown in the control center, in this order", "pages order hide show music lyrics"),
+        (Sec.Pages, "Tools", "timer pomodoro focus break long rounds minutes auto start"),
+        (Sec.Pages, "Clipboard & Files", "clipboard copy history texts keep"),
+        (Sec.Pages, "Hardware", "temperature celsius fahrenheit"),
+        (Sec.Pages, "Flow", "notifications history days keep later snooze hours"),
+        (Sec.Pages, "Weather", "wind speed km/h mph m/s knots unit"),
+        (Sec.Pages, "Music", "seek wheel step seconds song bar"),
     };
 
     bool Matches(string en) =>
@@ -1177,9 +1219,12 @@ public sealed partial class PreferencesWindow : Window
     void Pages()
     {
         Label(Loc.T("Always there"));
-        var fixedRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(13, 13, 16, 13) };
-        fixedRow.Children.Add(new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(8), Background = Faint, Child = Glyph("\uE80F", 14, Dim) });
-        fixedRow.Children.Add(new TextBlock { Text = Loc.T("Home and Settings stay, so the notch is always usable"), Margin = new Thickness(13, 0, 0, 0), Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+        // (a grid, not a row of two: the words wrap instead of running off the card in a longer language)
+        var fixedRow = new Grid { Margin = new Thickness(13, 13, 16, 13) };
+        fixedRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        fixedRow.ColumnDefinitions.Add(new ColumnDefinition());
+        fixedRow.Children.Add(new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(8), Background = Faint, Child = Glyph("\uE80F", 14, Dim), VerticalAlignment = VerticalAlignment.Center });
+        fixedRow.Children.Add(new TextBlock { Text = Loc.T("Home and Settings stay, so the notch is always usable"), Margin = new Thickness(13, 0, 0, 0), Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap }.Also(t => Grid.SetColumn(t, 1)));
         _content.Children.Add(CardOf(fixedRow));
         Label(Loc.T("Shown in the control center, in this order"));
         // each page with its switch and two arrows: up moves it closer to Home, down further along the bar
@@ -1199,6 +1244,7 @@ public sealed partial class PreferencesWindow : Window
             list.Children.Add(line);
         }
         _content.Children.Add(CardOf(list));
+        PageOptions(); // each page's own options, under its name (PreferencesWindow.PageOptions)
     }
 
     /// <summary>The search: its key, how else it opens, what it looks through, what it shows when empty, the web, memory.</summary>
@@ -1288,6 +1334,8 @@ public sealed partial class PreferencesWindow : Window
         Card(Rows().Where(r => r.Sec == Sec.Calls && r.Group == "page"));
         Label(Loc.T("When a call starts"));
         Card(Rows().Where(r => r.Sec == Sec.Calls && r.Group == "start"));
+        Choice(Loc.T("Quiet others to"), new[] { ("10", "10 %"), ("25", "25 %"), ("40", "40 %") }, () => _s.CallQuietLevel.ToString(), v => _s.CallQuietLevel = int.Parse(v),
+            desc: Loc.T("How loud the other apps stay, while they're quieted during a call"));
 
         Label(Loc.T("Quick replies"));
         Note(Loc.T("One per line. A click copies it and opens the call's chat."), top: -4);
@@ -1911,6 +1959,101 @@ public sealed partial class PreferencesWindow : Window
     }
 
     /// <summary>Downloads: where files go, how sharp videos are, what music is saved as, how many at once, and the tools that do it.</summary>
+    /// <summary>The Toolbox page: where results go, what happens once one is made, how good pictures and videos are,
+    /// what the page offers, and the list of what was made (kept or forgotten).</summary>
+    void ToolboxSection()
+    {
+        string Downloads() => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        bool PickFolder()
+        {
+            var dlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = Loc.T("Where should the Toolbox save what it makes?"),
+                InitialDirectory = System.IO.Directory.Exists(_s.ToolboxFolder) ? _s.ToolboxFolder : Downloads(),
+            };
+            if (dlg.ShowDialog(this) != true) return false;
+            _s.ToolboxFolder = dlg.FolderName;
+            return true;
+        }
+        void Changed() { _s.Save(); _notch.PrefToolboxChanged(); }
+
+        Label(Loc.T("Where results go"));
+        Choice(Loc.T("Save to"), new[] { ("beside", Loc.T("Next to the original")), ("downloads", Loc.T("Downloads")), ("folder", Loc.T("A folder you choose")) },
+            () => _s.ToolboxSaveTo, v =>
+            {
+                // a folder chosen for the first time: asked now (no folder, no change)
+                if (v == "folder" && !System.IO.Directory.Exists(_s.ToolboxFolder) && !PickFolder()) { Dispatcher.BeginInvoke(() => RenderContent(_scroll.VerticalOffset)); return; }
+                _s.ToolboxSaveTo = v;
+                Changed();
+                Dispatcher.BeginInvoke(() => RenderContent(_scroll.VerticalOffset)); // (the folder's row follows)
+            }, desc: Loc.T("The original is never changed. Copied text and pictures have no folder of their own: they go to Downloads, or your folder"));
+        if (_s.ToolboxSaveTo == "folder")
+        {
+            var where = new Grid { MinHeight = 52, Margin = new Thickness(16, 8, 12, 8) };
+            where.ColumnDefinitions.Add(new ColumnDefinition());
+            where.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(new TextBlock { Text = Loc.T("Folder"), FontSize = 13, FontWeight = FontWeights.Medium });
+            var path = new TextBlock { Text = _s.ToolboxFolder, FontSize = 11.5, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 12, 0), FlowDirection = FlowDirection.LeftToRight };
+            words.Children.Add(path);
+            where.Children.Add(words);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var change = PillButton(null, Loc.T("Change"), () => { if (!PickFolder()) return; path.Text = _s.ToolboxFolder; Changed(); Saved(); }, primary: false);
+            change.Margin = new Thickness(0, 0, 8, 0);
+            buttons.Children.Add(change);
+            buttons.Children.Add(PillButton(null, Loc.T("Open"), () => { try { System.IO.Directory.CreateDirectory(_s.ToolboxFolder); Launch(_s.ToolboxFolder); } catch { } }, primary: false));
+            Grid.SetColumn(buttons, 1);
+            where.Children.Add(buttons);
+            _content.Children.Add(CardOf(where));
+        }
+
+        Label(Loc.T("When it's made"));
+        Choice(Loc.T("Then"), new[] { ("nothing", Loc.T("Nothing more")), ("open", Loc.T("Open it")), ("folder", Loc.T("Show it in its folder")) },
+            () => _s.ToolboxThen, v => { _s.ToolboxThen = v; Changed(); }, desc: Loc.T("For several files at once, the folder opens once"));
+        var copy = new StackPanel();
+        copy.Children.Add(RowView(new Row(Sec.Toolbox, "", "Text results go on the clipboard", "Tidy JSON, a new case, Base64, a PDF's text, a fingerprint. Off: a Copy button", () => _s.ToolboxCopyText, v => { _s.ToolboxCopyText = v; Changed(); })));
+        _content.Children.Add(CardOf(copy));
+
+        Label(Loc.T("Quality"));
+        var levels = new[] { ("small", Loc.T("Lighter")), ("balanced", Loc.T("Balanced")), ("best", Loc.T("Best")) };
+        Choice(Loc.T("Pictures"), levels, () => _s.ToolboxPictureQuality, v => { _s.ToolboxPictureQuality = v; Changed(); },
+            desc: Loc.T("For Make smaller, JPG, WebP, resizing and turning"));
+        Choice(Loc.T("Videos"), levels, () => _s.ToolboxVideoQuality, v => { _s.ToolboxVideoQuality = v; Changed(); },
+            desc: Loc.T("For MP4 and Make smaller"));
+        Choice(Loc.T("GIF length"), new[] { ("5", "5 s"), ("10", "10 s"), ("20", "20 s"), ("30", "30 s") },
+            () => _s.ToolboxGifSeconds.ToString(), v => { _s.ToolboxGifSeconds = int.Parse(v); Changed(); }, desc: Loc.T("From the start of the video. Longer GIFs get heavy fast"));
+        Choice(Loc.T("GIF frames"), new[] { ("10", "10 fps"), ("15", "15 fps"), ("24", "24 fps") },
+            () => _s.ToolboxGifFps.ToString(), v => { _s.ToolboxGifFps = int.Parse(v); Changed(); }, desc: Loc.T("More frames move smoother, but the file gets heavier"));
+        Choice(Loc.T("GIF width"), new[] { ("320", "320 px"), ("480", "480 px"), ("720", "720 px") },
+            () => _s.ToolboxGifWidth.ToString(), v => { _s.ToolboxGifWidth = int.Parse(v); Changed(); }, desc: Loc.T("At most: a smaller video keeps its size"));
+
+        Label(Loc.T("The page"));
+        var page = new StackPanel();
+        page.Children.Add(RowView(new Row(Sec.Toolbox, "", "Offer what you copied", "A button for the file, picture or text on the clipboard", () => _s.ToolboxOfferCopied, v => { _s.ToolboxOfferCopied = v; Changed(); })));
+        page.Children.Add(Divider());
+        page.Children.Add(RowView(new Row(Sec.Toolbox, "", "In the drop zone", "Drag a file to the notch: let go on Toolbox to open it here", () => _s.ToolboxInDrop, v => { _s.ToolboxInDrop = v; Changed(); })));
+        _content.Children.Add(CardOf(page));
+
+        Label(Loc.T("What you made"));
+        var made = new StackPanel();
+        made.Children.Add(RowView(new Row(Sec.Toolbox, "", "Show what I made lately", "The last results on the page: a click opens one, a drag takes it anywhere", () => _s.ToolboxShowRecent, v => { _s.ToolboxShowRecent = v; Changed(); })));
+        made.Children.Add(Divider());
+        made.Children.Add(RowView(new Row(Sec.Toolbox, "", "Keep the list when Pixo restarts", "Off: it's forgotten when Pixo closes", () => _s.ToolboxKeep, v => { _s.ToolboxKeep = v; Changed(); })));
+        made.Children.Add(Divider());
+        var clear = new Grid { Margin = new Thickness(16, 10, 12, 10) };
+        clear.ColumnDefinitions.Add(new ColumnDefinition());
+        clear.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var cw = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        cw.Children.Add(new TextBlock { Text = Loc.T("Clear the list"), FontSize = 13, FontWeight = FontWeights.Medium });
+        cw.Children.Add(new TextBlock { Text = Loc.T("The files themselves stay where they are"), FontSize = 11.5, Foreground = Dim, Margin = new Thickness(0, 2, 12, 0) });
+        clear.Children.Add(cw);
+        var clearNow = PillButton(null, Loc.T("Clear list"), () => { _notch.PrefToolboxChanged(forget: true); Saved(); }, primary: false);
+        Grid.SetColumn(clearNow, 1);
+        clear.Children.Add(clearNow);
+        made.Children.Add(clear);
+        _content.Children.Add(CardOf(made));
+    }
+
     /// <summary>The Phone page: where files go, what happens when they arrive, how long it keeps listening, the code.</summary>
     void PhoneSection()
     {
@@ -1946,6 +2089,9 @@ public sealed partial class PreferencesWindow : Window
         whereCard.Children.Add(RowView(new Row(Sec.Phone, "\uE7E7", "Tell me when files arrive", "A notice in the notch with the first picture; a click shows them", () => _s.PhoneNotify, v => { _s.PhoneNotify = v; _s.Save(); })));
         whereCard.Children.Add(Divider());
         whereCard.Children.Add(RowView(new Row(Sec.Phone, "\uE8C8", "Text goes on the clipboard", "Text or a link sent from the phone, ready to paste", () => _s.PhoneCopyText, v => { _s.PhoneCopyText = v; _s.Save(); })));
+        whereCard.Children.Add(Divider());
+        whereCard.Children.Add(RowView(new Row(Sec.Phone, "", "Open links in the browser", "A web link sent from the phone opens at once", () => _s.PhoneOpenLinks, v => { _s.PhoneOpenLinks = v; _s.Save(); })));
+        whereCard.Children.Add(RowView(new Row(Sec.Phone, "", "Show this PC's address", "Under the code. Off, it stays hidden so a stream or a screen share never shows it; the code still works", () => _s.PhoneShowAddress, v => { _s.PhoneShowAddress = v; _s.Save(); _notch.PrefChanged(); })));
         _content.Children.Add(CardOf(whereCard));
 
         Label(Loc.T("When something arrives"));
@@ -2011,6 +2157,10 @@ public sealed partial class PreferencesWindow : Window
         whereCard.Children.Add(RowView(new Row(Sec.Downloads, "\uE7E7", "Tell me when one is done", "A notice in the notch; a click shows the file", () => _s.DlNotify, v => { _s.DlNotify = v; _s.Save(); })));
         _content.Children.Add(CardOf(whereCard));
 
+        Label(Loc.T("When one is done"));
+        Choice(Loc.T("Then"), new[] { ("nothing", Loc.T("Nothing more")), ("open", Loc.T("Open it")), ("folder", Loc.T("Show it in its folder")) },
+            () => _s.DlThen, v => { _s.DlThen = v; _s.Save(); });
+
         Label(Loc.T("Videos and music"));
         Choice(Loc.T("A link is taken as"), new[] { ("auto", Loc.T("Auto (Pixo picks)")), ("video", Loc.T("Video")), ("audio", Loc.T("Audio")), ("images", Loc.T("Images")), ("page", Loc.T("Page")), ("file", Loc.T("File")) },
             () => _s.DlKind, v => { _s.DlKind = v; _s.Save(); }, desc: Loc.T("Also on the page, under the link"));
@@ -2024,6 +2174,9 @@ public sealed partial class PreferencesWindow : Window
             desc: Loc.T("Large only leaves out icons and buttons"));
         Choice(Loc.T("At once"), new[] { ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4") }, () => _s.DlAtOnce.ToString(), v => { _s.DlAtOnce = int.Parse(v); _s.Save(); },
             desc: Loc.T("The others wait their turn"));
+        var lists = new StackPanel();
+        lists.Children.Add(RowView(new Row(Sec.Downloads, "", "Whole playlists", "A playlist link takes every video in it. Off: only the one it points to", () => _s.DlPlaylist, v => { _s.DlPlaylist = v; _s.Save(); })));
+        _content.Children.Add(CardOf(lists));
 
         Label(Loc.T("The tools"));
         var box = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };

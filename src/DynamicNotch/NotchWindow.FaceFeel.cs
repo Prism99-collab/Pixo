@@ -35,8 +35,30 @@ public partial class NotchWindow
     string? _searchSawFor, _searchFeltFor;
     bool _searchNothing, _searchUnderstood;
 
+    /// <summary>Preferences → Sounds, handed to the sound makers: volumes, the set, the face's voice, what's off.</summary>
+    internal void ApplySounds()
+    {
+        Sfx.Volume = Math.Clamp(_settings.UiVolume, 0, 200) / 100f;
+        Sfx.TypingVolume = Math.Clamp(_settings.TypingVolume, 0, 200) / 100f;
+        Sfx.Kit = _settings.SoundKit;
+        Sfx.Off = new HashSet<string>(_settings.SoundsOff.Where(s => !s.StartsWith("face:")));
+        Services.FaceSound.Volume = Math.Clamp(_settings.FaceVolume, 0, 200) / 100f;
+        Services.FaceSound.Voice = _settings.FaceVoice;
+        Services.FaceSound.Off = new HashSet<string>(_settings.SoundsOff.Where(s => s.StartsWith("face:")).Select(s => s[5..]));
+        Services.FaceSound.Enabled = _settings.FaceSounds;
+    }
+
+    /// <summary>A sound played from the preferences to hear it: an interface sound's name, or "face:" and a feeling.</summary>
+    internal void PrefPreviewSound(string key)
+    {
+        ApplySounds();
+        if (key.StartsWith("face:")) Services.FaceSound.Preview(key[5..], _cyber);
+        else Sfx.Preview(key);
+    }
+
     void WireFeel()
     {
+        ApplySounds();
         SoundOut.Prepare(); // the sound streams open now, in the background: on some PCs each takes a second or more
         Sfx.Warm();
         _feelLook.Tick += (_, _) => FeelTick();

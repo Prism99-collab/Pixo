@@ -95,6 +95,7 @@ public partial class NotchWindow
     /// </summary>
     void UpdateDropArming(POINT p)
     {
+        if (_dropLook) return; // (the developer's picture of the drop zone holds it open without a drag)
         bool left = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         var now = DateTime.UtcNow;
         if (left && !_leftWasDown) { _pressAtTime = now; _pressAtPoint = p; }
@@ -164,7 +165,8 @@ public partial class NotchWindow
         // "hot" once the file is over the receptacle itself, not just near it
         var pos = e.GetPosition(Pill);
         DropAskOver(e.GetPosition(DropPanel)); // over Pixo, to ask about it (NotchWindow.DropAsk)
-        bool hot = !_dropAsk && pos.X >= 0 && pos.Y >= 0 && pos.X <= Pill.ActualWidth && pos.Y <= Pill.ActualHeight + 8;
+        DropToolOver(e.GetPosition(DropPanel)); // over the Toolbox, to change it (NotchWindow.Toolbox)
+        bool hot = !_dropAsk && !_dropTool && pos.X >= 0 && pos.Y >= 0 && pos.X <= Pill.ActualWidth && pos.Y <= Pill.ActualHeight + 8;
         if (hot != _dropHot) SetDropHot(hot);
     }
 
@@ -201,6 +203,7 @@ public partial class NotchWindow
     {
         if (_mode != Mode.Drop) return;
         _dropHot = false;
+        _dropTool = false;
         DropFill.BeginAnimation(OpacityProperty, null);
         DropFill.Opacity = 0;
         _lean.Target = 0;
@@ -232,6 +235,7 @@ public partial class NotchWindow
         }
         if (added.Count == 0 && text != null) added.Add(new ShelfItem(null, text));
         if (added.Count == 0) { LeaveDropZone(); return; }
+        if (_dropTool) { DropToolTake(added.Where(a => a.Path != null).Select(a => a.Path!).ToList(), added.FirstOrDefault(a => a.Text != null)?.Text); return; }
         if (_dropAsk) { DropAskTake(added.Where(a => a.Path != null).Select(a => a.Path!).ToList(), added.FirstOrDefault(a => a.Text != null)?.Text); return; }
 
         foreach (var item in added)
@@ -273,8 +277,10 @@ public partial class NotchWindow
     void RenderDropZone()
     {
         DropAskShow();
+        DropToolShow();
         DropTitle.Text = "Drop to keep it here";
-        DropSub.Text = _shelf.Count == 0 ? "On the shelf until you drag it out" : $"Shelf · {_shelf.Count} kept";
+        bool narrow = DropTool.Visibility == Visibility.Visible && DropAsk.Visibility == Visibility.Visible; // (three places share the zone)
+        DropSub.Text = _shelf.Count == 0 ? (narrow ? "Kept on the shelf" : "On the shelf until you drag it out") : $"Shelf · {_shelf.Count} kept";
         DropOutline.Stroke = new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
         DropOutline.StrokeDashArray = new DoubleCollection { 3, 2.4 };
         DropStack.Children.Clear();
@@ -349,7 +355,7 @@ public partial class NotchWindow
         foreach (var p in _shelfIcons.Keys.Where(k => !kept.Contains(k)).ToList()) _shelfIcons.Remove(p);
     }
 
-    string ShelfTabText => _shelf.Count > 0 ? $"Shelf · {_shelf.Count}" : "Shelf";
+    string ShelfTabText => _shelf.Count > 0 ? string.Format(Loc.T("Shelf · {0}"), _shelf.Count) : Loc.T("Shelf");
 
     /// <summary>A kept file's icon: at once if it was read before, else read in the background and put in when it's there.</summary>
     void ShelfIconInto(Border box, string path)

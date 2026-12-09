@@ -234,9 +234,12 @@ public partial class NotchWindow
 
         // the foot: when it changed, then pin, copy, delete
         var foot = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-        _noteWhen = new TextBlock { FontSize = 10, FontFamily = NoteFont, Foreground = Frozen(A(TextTone, 0x80)), VerticalAlignment = VerticalAlignment.Center };
-        var footLeft = new StackPanel { Orientation = Orientation.Horizontal };
-        footLeft.Children.Add(TagButton(n));
+        foot.ColumnDefinitions.Add(new ColumnDefinition());
+        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _noteWhen = new TextBlock { FontSize = 10, FontFamily = NoteFont, Foreground = Frozen(A(TextTone, 0x80)), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        // (a dock, not a row: in a longer language the words are cut short instead of running under the buttons)
+        var footLeft = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 6, 0) };
+        footLeft.Children.Add(TagButton(n).Also(b => DockPanel.SetDock(b, Dock.Left)));
         footLeft.Children.Add(_noteWhen);
         foot.Children.Add(footLeft);
         var chips = AiChips(n, () => null);
@@ -267,6 +270,7 @@ public partial class NotchWindow
         TextBlock? del = null;
         del = IconButton("", Loc.T("Delete"), () => AskDelete(n, del!), 9.5); // the first click asks, the second deletes
         tools.Children.Add(del);
+        Grid.SetColumn(tools, 1);
         foot.Children.Add(tools);
         Grid.SetRow(foot, 4);
         g.Children.Add(foot);

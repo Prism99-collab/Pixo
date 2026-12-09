@@ -32,7 +32,7 @@ public partial class NotchWindow
         };
         // the date, when the header is too full to show it: in the clock's hint
         ClockText.Background = Brushes.Transparent;
-        ClockText.MouseEnter += (_, _) => { if (DateText.Visibility != Visibility.Visible) ShowTip(ClockText, DateTime.Now.ToString("dddd d MMMM")); };
+        ClockText.MouseEnter += (_, _) => { if (DateText.Visibility != Visibility.Visible) ShowTip(ClockText, DateTime.Now.ToString("dddd d MMMM", WxCulture)); };
         // a click on the cover or the title brings the player itself to the front (the app, or the browser tab)
         foreach (var el in new FrameworkElement[] { ArtBox, ArtDisc, TitleText })
         {
@@ -141,7 +141,7 @@ public partial class NotchWindow
         CyberSkinSoon();
         var now = DateTime.Now;
         SetDigits(ClockText, now.ToShortTimeString()); // Neon: changed digits decode in
-        DateText.Text = now.ToString("ddd d MMM");
+        DateText.Text = now.ToString("ddd d MMM", WxCulture);
         // the progress bar lives on Home; don't redraw it while another page is showing
         if (_mode == Mode.Expanded && _page != 0) return;
 
@@ -244,19 +244,20 @@ public partial class NotchWindow
         BtTile.IsOn = _radio.BluetoothOn;
         // the connected device, battery first so it survives the label's trimming: "50% · Xbox Wireless…"
         var bt = _radio.BluetoothOn ? _bt.Primary : null;
-        BtTile.Label = !_radio.BluetoothOn ? "BT off" : bt == null ? "Bluetooth" : bt.Battery is { } b ? $"{b}% · {bt.Name}" : bt.Name;
+        BtTile.Label = !_radio.BluetoothOn ? Loc.T("BT off") : bt == null ? "Bluetooth" : bt.Battery is { } b ? $"{b}% · {bt.Name}" : bt.Name;
         BtTile.ToolTip = bt == null ? "Bluetooth · right-click for settings"
             : $"{bt.Name}{(bt.Battery is { } level ? $" · {level}% battery" : "")} (right-click for settings)";
 
         AirTile.IsOn = _radio.AirplaneOn;
+        AirTile.Label = Loc.T("Airplane");
 
         FocusTile.IsOn = _focus.IsOn;
-        FocusTile.Label = _focus.IsOn ? "Focus on" : "Focus";
+        FocusTile.Label = _focus.IsOn ? Loc.T("tile:Focus on", "Focus on") : Loc.T("tile:Focus", "Focus"); // (a tile's width: the short word)
 
         MicTile.Visibility = _audio.HasMic ? Visibility.Visible : Visibility.Collapsed;
         MicTile.IsOn = _audio.MicMuted;
         MicTile.Glyph = _audio.MicMuted ? "" : "";
-        MicTile.Label = _audio.MicMuted ? "Muted" : Loc.T("Live");
+        MicTile.Label = _audio.MicMuted ? Loc.T("Muted") : Loc.T("Live");
         MicLive(true);
 
         var mode = _power.Mode;
@@ -265,7 +266,7 @@ public partial class NotchWindow
             ? new SolidColorBrush(Color.FromRgb(0x30, 0xD1, 0x58))
             : new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A));
         PowerTile.Glyph = mode switch { PowerMode.Efficiency => "", PowerMode.Performance => "", _ => "" };
-        PowerTile.Label = mode switch { PowerMode.Efficiency => "Efficiency", PowerMode.Performance => "Performance", _ => "Balanced" };
+        PowerTile.Label = Loc.T(mode switch { PowerMode.Efficiency => "Efficiency", PowerMode.Performance => "Performance", _ => "Balanced" });
         ColorTiles();
     }
 

@@ -1,8 +1,8 @@
 # Privacy policy
 
-*Dynamic Notch · updated 19 November 2026 (version 2.13)*
+*Pixo · updated 9 December 2026 (version 1.0.6)*
 
-Dynamic Notch has no account, no ads, no analytics and no telemetry. Nothing about you or your PC is sent to the
+Pixo has no account, no ads, no analytics and no telemetry. Nothing about you or your PC is sent to the
 developer or to anyone else.
 
 ## What it reads
@@ -29,7 +29,7 @@ All of this stays on your PC.
 
 ## What it keeps
 
-Only on your PC, in `%APPDATA%\DynamicNotch`:
+Only on your PC, in `%APPDATA%\Pixo`:
 
 - settings;
 - the shelf;
@@ -78,4 +78,4 @@ Any changes to this policy will be posted here with a new date.
 
 ## Contact
 
-https://github.com/Prism99-collab/DynamicNotch/issues
+https://github.com/Prism99-collab/Pixo/issues

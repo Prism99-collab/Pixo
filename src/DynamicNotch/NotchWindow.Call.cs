@@ -172,7 +172,7 @@ public partial class NotchWindow
         if ((DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < 20) return; // already going when Pixo started: nothing to tell
         // answered from its ring: the ring card was the notice, the call shows in the closed notch now (no second card)
         if (answered) { if (_cyber) CyberGlitch(strong: false); return; }
-        ShowOsd("call", icon == null ? "" : null, null, "On a call", name, null, art: icon, glyphBrush: Green,
+        ShowOsd("call", icon == null ? "" : null, null, Loc.T("On a call"), name, null, art: icon, glyphBrush: Green,
             seconds: endLook != null ? 3.5 : 2.4, motion: Motion.Pulse, onClick: () => ExpandTo(0), look: endLook);
         After(320, () => { if (_mode == Mode.Osd && _osd?.Kind == "call") { CardOpen(); ApplyShape(); } }); // End call is there from the start
     }
@@ -244,7 +244,7 @@ public partial class NotchWindow
             var brush = CallBrush;
             CallCardArt.Background = call.Icon != null ? IconBrush(call.Icon) : new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x21));
             CallTitle.Text = call.Name;
-            CallSub.Text = $"{(CallMuted ? "Muted" : "On a call")} · {FormatTimer(DateTime.UtcNow - call.Started)}";
+            CallSub.Text = $"{Loc.T(CallMuted ? "Muted" : "On a call")} · {FormatTimer(DateTime.UtcNow - call.Started)}";
             CallCardDot.Fill = brush;
             CallRing.BorderBrush = brush;
             foreach (var r in CallVoice.Children.OfType<Rectangle>()) r.Fill = brush;

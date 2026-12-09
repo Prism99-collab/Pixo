@@ -30,7 +30,7 @@ public partial class NotchWindow
         if (d.TotalHours < 1) return $"{(int)d.TotalMinutes} min";
         if (t.Date == DateTime.Today) return $"{(int)d.TotalHours} h";
         if (t.Date == DateTime.Today.AddDays(-1)) return Loc.T("Yesterday");
-        return t.ToString("d MMM");
+        return t.ToString("d MMM", WxCulture);
     }
 
     static readonly Regex ScreenshotName = new(@"^(capture d.?[ée]cran|screenshot|screen shot|captura de pantalla|bildschirmfoto|schermata)", RegexOptions.IgnoreCase);

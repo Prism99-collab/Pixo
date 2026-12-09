@@ -411,6 +411,36 @@ if (File.Exists(feedback))
     Check(PhoneLink.NewToken().Length == 16 && PhoneLink.NewToken() != PhoneLink.NewToken(), "a fresh code each time");
     Check(PhoneLink.NiceName("47920045-540E-413C-A961-0123456789AB.jpeg", new DateTimeOffset(2026, 12, 1, 20, 49, 12, TimeSpan.Zero).ToUnixTimeMilliseconds()).StartsWith("Photo 2026-12-01 ") && PhoneLink.NiceName("image.MOV", 0).StartsWith("Video ") && PhoneLink.NiceName("Holiday.jpg", 0) == "Holiday.jpg",
         $"an iPhone's made-up names become dated ones, real names stay (got {PhoneLink.NiceName("47920045-540E-413C-A961-0123456789AB.jpeg", 0)})");
+Check(PhoneLink.WebLink(" https://example.com/a?b=1 ") == "https://example.com/a?b=1" && PhoneLink.WebLink("http://example.com") != null, "a web address from the phone may open");
+Check(PhoneLink.WebLink("file:///C:/Windows/System32/calc.exe") == null && PhoneLink.WebLink(@"C:\Windows\notepad.exe") == null && PhoneLink.WebLink("ms-settings:") == null
+      && PhoneLink.WebLink("javascript:alert(1)") == null && PhoneLink.WebLink("https://example.com and more") == null && PhoneLink.WebLink("hello") == null,
+    "nothing else from the phone is opened (files, programs, other links, text around a link)");
+
+    // the Toolbox page: only what fits, text work exact, never over a file that's there
+    Check(Toolbox.KindOf("a.JPG") == Toolbox.Kind.Image && Toolbox.KindOf("b.mkv") == Toolbox.Kind.Video && Toolbox.KindOf("c.flac") == Toolbox.Kind.Audio && Toolbox.KindOf("d.pdf") == Toolbox.Kind.Pdf && Toolbox.KindOf("e.exe") == Toolbox.Kind.Other, "file kinds");
+    Check(Toolbox.KindOf(new[] { "a.png", "b.jpg" }) == Toolbox.Kind.Image && Toolbox.KindOf(new[] { "a.png", "b.pdf" }) == Toolbox.Kind.Other, "mixed files are just files");
+    {
+        var png = Toolbox.ActsFor(new[] { "x.png" }, null).Select(a => a.Key).ToList();
+        var pdfs = Toolbox.ActsFor(new[] { "a.pdf", "b.pdf" }, null).Select(a => a.Key).ToList();
+        Check(!png.Contains("png") && png.Contains("jpg") && png.Contains("small") && png.Contains("zip"), "a PNG isn't offered PNG: " + string.Join(",", png));
+        Check(pdfs.Contains("merge") && !pdfs.Contains("ptext") && !pdfs.Contains("hash"), "two PDFs join: " + string.Join(",", pdfs));
+        Check(Toolbox.ActsFor(Array.Empty<string>(), "{\"a\": [1, 2]}").Any(a => a.Key == "json") && !Toolbox.ActsFor(Array.Empty<string>(), "hello there").Any(a => a.Key == "json"), "Tidy JSON only for JSON");
+        Check(Toolbox.ActsFor(Array.Empty<string>(), "").Count == 0, "nothing for nothing");
+    }
+    Check(Toolbox.Tidy("{\"a\":1,\"b\":[1,2],}").Copy!.Contains("\"a\": 1"), "JSON tidied, trailing comma forgiven");
+    Check(Toolbox.Case("hello world. bye now", "Sentence case").Copy == "Hello world. Bye now" && Toolbox.Case("aBc", "UPPER").Copy == "ABC", "cases");
+    Check(Toolbox.Base64("héllo", "Encode").Copy == "aMOpbGxv" && Toolbox.Base64("aMOpbGxv", "Decode").Copy == "héllo" && Toolbox.Base64("aMOpbGxv\n", "Decode").Copy == "héllo", "Base64 both ways");
+    Check(Toolbox.CountLine("one two\nthree") == "3 words · 13 characters · 2 lines", "count: " + Toolbox.CountLine("one two\nthree"));
+    {
+        var ico = Toolbox.IcoFile(new[] { (16, new byte[] { 1, 2 }), (256, new byte[] { 3 }) });
+        Check(ico.Length == 6 + 32 + 3 && ico[4] == 2 && ico[22] == 0 && BitConverter.ToInt32(ico, 6 + 12) == 38 && BitConverter.ToInt32(ico, 22 + 12) == 40, "icon file layout");
+        string tbDir = Path.Combine(Path.GetTempPath(), "pixo-free-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(tbDir);
+        File.WriteAllText(Path.Combine(tbDir, "a.txt"), "x");
+        Directory.CreateDirectory(Path.Combine(tbDir, "a (2).txt"));
+        Check(Path.GetFileName(Toolbox.FreeName(tbDir, "a", ".txt")) == "a (3).txt" && Path.GetFileName(Toolbox.FreeName(tbDir, "b:c?", ".txt")) == "bc.txt", "a free name, never over one that's there");
+        Directory.Delete(tbDir, true);
+    }
     {
         // a photo's stored capture date, rewritten to now in place (same length, the rest untouched)
         var ex = System.Text.Encoding.ASCII.GetBytes("JFIF..Exif..2019:05:01 10:20:30 ..x..2019:05:01 10:20:31 ..not 2019-05-01 ..");

@@ -145,6 +145,7 @@ public partial class NotchWindow
             _phItems.Insert(0, it);
             PhAddRow(it, animate: true);
             if (_settings.PhoneCopyText) try { Clipboard.SetText(text); } catch { }
+            if (_settings.PhoneOpenLinks && PhoneLink.WebLink(text) is { } link) Launch(link); // (Settings → Phone: a web address opens in the browser)
             FeelSound(Services.Sfx.Cue.Tap);
             if (_settings.PhoneNotify && !(_mode == Mode.Expanded && _page == PhonePage))
                 ShowOsd("phone", "", null, Loc.T(LooksLikeLink(text) ? "A link from your phone" : "Text from your phone"), text.Length > 70 ? text[..70] + "…" : text, null,
@@ -423,7 +424,9 @@ public partial class NotchWindow
         if (_phAddr == null) return;
         string? ip = PhoneLink.LanAddress();
         if (_phFake) ip = "192.168.1.23";
-        _phAddr.Text = !PhOn ? Loc.T("Not receiving") : ip == null ? Loc.T("No Wi-Fi connection") : $"{ip}:{(_phFake ? 48654 : _phone.Port)}";
+        // the address stays hidden unless asked for (Settings → Phone): the QR code carries it, and a stream or a screen share never shows it
+        _phAddr.Text = !PhOn ? Loc.T("Not receiving") : ip == null ? Loc.T("No Wi-Fi connection")
+            : _settings.PhoneShowAddress ? $"{ip}:{(_phFake ? 48654 : _phone.Port)}" : Loc.T("Copy the address");
     }
 
     void PhCopyAddress()
