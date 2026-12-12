@@ -171,7 +171,7 @@ public sealed partial class PreferencesWindow : Window
                     await Task.Delay(700);
                     if (w.Content is not FrameworkElement root) continue;
                     root.UpdateLayout();
-                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(root.ActualWidth * 1.5), (int)(root.ActualHeight * 1.5), 144, 144, PixelFormats.Pbgra32);
+                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(root.ActualWidth * 3), (int)(root.ActualHeight * 3), 288, 288, PixelFormats.Pbgra32);
                     rtb.Render(root);
                     var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
                     enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
@@ -406,6 +406,7 @@ public sealed partial class PreferencesWindow : Window
         BeginAnimation(SmoothOffsetProperty, null);
         _scrollAnimating = false;
         if (_query.Length > 0) { RenderSearch(); _scroll.ScrollToTop(); Enter(); return; }
+        if (!Sections.Any(x => x.Sec == _sec)) _sec = Sec.General;
         var (_, _, name, sub) = Sections.First(x => x.Sec == _sec);
         Header(Loc.T(name), Loc.T(sub));
         switch (_sec)

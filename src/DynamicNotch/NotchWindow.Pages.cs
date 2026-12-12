@@ -813,6 +813,8 @@ public partial class NotchWindow
             if (TouchSwipeUpToClose(dx, dy)) { e.Handled = true; return; }
             if (Math.Abs(dx) < 8 || Math.Abs(dx) < Math.Abs(dy) * 1.2) return;
             _swiping = true;
+            _swipeMoves = 0; _swipeWorst = 0; _swipeFrames = 0; _swipeFrameWorst = 0; _swipeClock.Restart();
+            _dragX = PagesShift.X;
             Pager.CaptureMouse(); // steals capture from any button, so it won't "click"
             ProxyEnd();
             _pageX.Active = false; // the finger drives the strip now
@@ -825,6 +827,7 @@ public partial class NotchWindow
         }
         var now = DateTime.UtcNow;
         double moveMs = (now - _lastMoveAt).TotalMilliseconds;
+        if (_swipeMoves++ > 0) _swipeWorst = Math.Max(_swipeWorst, moveMs);
         if (moveMs > 0)
         {
             double instant = (p.X - _lastMoveX) / moveMs * 1000; // px/s
@@ -837,8 +840,11 @@ public partial class NotchWindow
         double min = -(VisiblePageCount - 1) * PageWidth;
         if (x > 0) x *= 0.3;                       // rubber band at the ends
         else if (x < min) x = min + (x - min) * 0.3;
-        PagesShift.X = x;
-        BarFollow(-x / PageWidth);
+        // the strip goes there on the next frame, not right now: a mouse reports far more often than the screen
+        // draws, and moving the strip on each report (with no frame clock running) drew it at the mouse's uneven
+        // pace. On the frame clock, a drag moves exactly like every other page move.
+        _dragX = x;
+        StartAnimating();
         e.Handled = true;
     }
 
@@ -854,9 +860,17 @@ public partial class NotchWindow
         EndSwipe(dx, velocity);
     }
 
+    // how a finger's swipe really went: the moves the notch got to follow, and the longest wait between two (a stall)
+    readonly System.Diagnostics.Stopwatch _swipeClock = new();
+    int _swipeMoves, _swipeFrames;
+    double _swipeWorst, _swipeFrameWorst, _dragX;
+
     void EndSwipe(double dx, double velocity)
     {
         _swiping = false;
+        double each = _swipeFrames > 0 ? _swipeClock.ElapsedMilliseconds / (double)_swipeFrames : 0;
+        if (_swipeFrames > 5 && (FrameLog != null || _swipeFrameWorst >= 40 || each > 1000.0 / Math.Max(60, _refreshHz) * 1.6))
+            Services.AppLog.Write($"swipe: {_swipeClock.ElapsedMilliseconds} ms, {_swipeFrames} frames ({each:0.0} ms each, longest {_swipeFrameWorst:0} ms), {_swipeMoves} pointer moves (longest wait {_swipeWorst:0} ms), from page {_page}");
         if (Pager.IsMouseCaptured) Pager.ReleaseMouseCapture();
         // project where the flick would coast to, then pick the nearest page
         int pos = PagePos(_page);

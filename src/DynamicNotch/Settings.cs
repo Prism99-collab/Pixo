@@ -419,8 +419,12 @@ public sealed class Settings
     public static string Folder => _folder ??= FindFolder();
     static string? _folder;
 
+    /// <summary>A developer's test copy (DYNAMICNOTCH_DATA=folder): its own data, beside the installed Pixo, nothing set up in Windows.</summary>
+    public static readonly string DevData = Environment.GetEnvironmentVariable("DYNAMICNOTCH_DATA") ?? "";
+
     static string FindFolder()
     {
+        if (DevData.Length > 0) { Directory.CreateDirectory(DevData); return DevData; }
         string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         string now = Path.Combine(roaming, "Pixo"), old = Path.Combine(roaming, "DynamicNotch");
         try { if (!Directory.Exists(now) && Directory.Exists(old)) Directory.Move(old, now); } catch { }
@@ -479,6 +483,9 @@ public sealed class Settings
     static long _saveStamp, _writtenStamp;
     static bool _sealed;
 
+    // made once: a new one per save threw away what the serializer had learned about the settings (tens of ms each time)
+    static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
     /// <summary>
     /// Writes these settings now and keeps them: nothing else saved this session lands over them (a reset, just before
     /// Pixo restarts: the old preferences it still holds must not come back on its way out).
@@ -496,7 +503,7 @@ public sealed class Settings
     public void Save()
     {
         string json;
-        try { json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }); } catch { return; }
+        try { json = JsonSerializer.Serialize(this, Indented); } catch { return; }
         long stamp = Interlocked.Increment(ref _saveStamp);
         Task.Run(() => Write(json, stamp));
     }
@@ -505,7 +512,7 @@ public sealed class Settings
     public void SaveNow()
     {
         string json;
-        try { json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }); } catch { return; }
+        try { json = JsonSerializer.Serialize(this, Indented); } catch { return; }
         Write(json, Interlocked.Increment(ref _saveStamp));
     }
 

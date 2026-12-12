@@ -157,21 +157,23 @@ public partial class NotchWindow
         if (!ThemeOrder.Contains(key)) key = "mono";
         if (key == ThemeKey) return;
         string old = ThemeKey;
-        if (old == "neon") ApplyCyber(false, animate: true);
-        else if (_look != null) ApplyLook(null, animate: false);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var steps = new System.Text.StringBuilder();
+        void Step(string what, Action act) { long t0 = sw.ElapsedMilliseconds; BusyWith("theme " + key + ": " + what); act(); if (sw.ElapsedMilliseconds - t0 >= 15) steps.Append($", {what} {sw.ElapsedMilliseconds - t0}"); }
+        Step("old leaves", () => { if (old == "neon") ApplyCyber(false, animate: true); else if (_look != null) ApplyLook(null, animate: false); });
         _settings.Theme = key;
         _settings.Neon = key == "neon";
-        _settings.Save();
-        AppLog.Write("theme: " + key);
-        if (key == "neon") ApplyCyber(true, animate: true);
-        else if (LookFor(key) is { } look) ApplyLook(look, animate: true);
-        ApplyCustomColors();
-        SelectPaint(_paint); // the Colors page, if it's built: its "Auto" colours and its rings are the new theme's
-        StyleCyberBtn();
-        SyncSettingsPage();
-        RefreshThemeChip();
-        UpdateAmbient(); // the new theme's living background (if it's open right now)
-        if (_settings.NotchFont.Length > 0) ApplyUserFont(); // (your font again on what the theme dressed and undressed)
+        Step("save", _settings.Save);
+        Step("new arrives", () => { if (key == "neon") ApplyCyber(true, animate: true); else if (LookFor(key) is { } look) ApplyLook(look, animate: true); });
+        Step("colours", ApplyCustomColors);
+        Step("paint", () => SelectPaint(_paint)); // the Colors page, if it's built: its "Auto" colours and its rings are the new theme's
+        Step("buttons", () => { StyleCyberBtn(); SyncSettingsPage(); RefreshThemeChip(); });
+        // the Phone page draws its own buttons: drawn again in the new theme's shape, now if it's the page in view, otherwise the next time it's shown
+        if (_phCard != null) { if (_page == PhonePage) Step("phone page", PhRender); else _phCard = null; }
+        Step("ambient", UpdateAmbient); // the new theme's living background (if it's open right now)
+        if (_settings.NotchFont.Length > 0) Step("font", ApplyUserFont); // (your font again on what the theme dressed and undressed)
+        BusyWith("");
+        AppLog.Write($"theme: {key} ({sw.ElapsedMilliseconds} ms{steps})");
         CyberChanged?.Invoke(key == "neon");
     }
 

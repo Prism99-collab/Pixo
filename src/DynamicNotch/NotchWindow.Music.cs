@@ -420,6 +420,7 @@ public partial class NotchWindow
         if (_muPage == null || _muTitle == null) return;
         bool has = _media.HasSession && _media.Title.Length > 0;
         _muTitle.Text = has ? _media.Title : Loc.T("Nothing playing");
+        _muTitle.ToolTip = has ? _media.Title : null; // (a long name is cut at the column's edge: all of it on hover)
         _muArtist.Text = has ? _media.Artist : ""; // (nothing playing: the lyrics side already says what shows here)
         _muBigTitle.Text = _muTitle.Text;
         _muBigArtist.Text = _muArtist.Text;

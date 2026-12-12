@@ -27,7 +27,7 @@ public partial class NotchWindow
 
     readonly List<Plate> _plates = new();
     static readonly Dictionary<Border, Plate> _plateByRim = new();
-    static readonly string[] PageCodes = { "HOME", "SYS.MON", "TOOLS", "DATA.LINK", "CHROMA", "CONFIG", "COMMS", "FLOW", "QUERY" };
+    static readonly string[] PageCodes = { "HOME", "SYS.MON", "TOOLS", "DATA.LINK", "CHROMA", "CONFIG", "COMMS", "FLOW", "QUERY", "SHELL", "CONVERT", "WEATHER", "AI.USE", "AUDIO", "FETCH", "PHONE", "TOOLBOX" }; // (one per page, in PageNames' order)
 
     Rectangle _cyBlip = null!;
     readonly TranslateTransform _cyBlipShift = new();

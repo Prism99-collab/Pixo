@@ -107,7 +107,7 @@ public partial class NotchWindow
         var box = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4, 16, 4, 0) };
         box.Children.Add(face);
         box.Children.Add(new TextBlock { Text = title, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) });
-        box.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 170, Margin = new Thickness(0, 2, 0, 0) });
+        box.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 124, Margin = new Thickness(0, 2, 0, 0) });
         return box;
     }
 

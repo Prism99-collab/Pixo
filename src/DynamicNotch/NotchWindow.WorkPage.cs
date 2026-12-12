@@ -432,10 +432,13 @@ public partial class NotchWindow
 
     static string Spent(int seconds) => seconds >= 3600 ? $"{seconds / 3600} h {seconds % 3600 / 60:00}" : seconds >= 60 ? $"{seconds / 60} min" : "<1 min";
 
+    /// <summary>A time the way the notch's clock writes it (2:13 PM or 14:13, as Windows is set).</summary>
+    static string ClockHm(DateTime at) => at.ToShortTimeString();
+
     static string WorkAgo(DateTime at)
     {
         var d = DateTime.Now - at;
-        return d.TotalMinutes < 1 ? Loc.T("now") : d.TotalMinutes < 60 ? string.Format(Loc.T("{0} min ago"), (int)d.TotalMinutes) : d.TotalHours < 24 && at.Date == DateTime.Today ? at.ToString("HH:mm") : at.Date == DateTime.Today.AddDays(-1) ? string.Format(Loc.T("yesterday {0}"), at.ToString("HH:mm")) : at.ToString("ddd d MMM", WxCulture);
+        return d.TotalMinutes < 1 ? Loc.T("now") : d.TotalMinutes < 60 ? string.Format(Loc.T("{0} min ago"), (int)d.TotalMinutes) : d.TotalHours < 24 && at.Date == DateTime.Today ? ClockHm(at) : at.Date == DateTime.Today.AddDays(-1) ? string.Format(Loc.T("yesterday {0}"), ClockHm(at)) : at.ToString("ddd d MMM", WxCulture);
     }
 
     // ───────────────────────────── typing on the page ─────────────────────────────
@@ -476,6 +479,8 @@ public partial class NotchWindow
             BorderBrush = Frozen(A(acc, 0x60)), BorderThickness = new Thickness(_cyber ? 0 : 1, _cyber ? 0 : 1, _cyber ? 0 : 1, 1), Padding = new Thickness(9, 5, 9, 6), FocusVisualStyle = null, Tag = hint,
             SelectionBrush = Frozen(acc),
         };
+        // rounded like the cards around it (Neon keeps its underline)
+        if (!_cyber) box.Resources.Add(typeof(Border), new Style(typeof(Border)) { Setters = { new Setter(Border.CornerRadiusProperty, new CornerRadius(8)) } });
         var ghost = new TextBlock { Text = hint, FontSize = 11, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, 0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 0, 0) };
         box.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(box); };
         box.TextChanged += (_, _) =>

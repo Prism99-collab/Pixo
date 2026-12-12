@@ -65,7 +65,7 @@ public partial class App : Application
             return;
         }
 
-        _mutex = new Mutex(true, "DynamicNotch.SingleInstance", out bool first);
+        _mutex = new Mutex(true, Settings.DevData.Length > 0 ? "DynamicNotch.SingleInstance.Dev" : "DynamicNotch.SingleInstance", out bool first);
         if (!first)
         {
             // a restart after a crash: give the dying copy a moment to let go, otherwise just leave
@@ -75,10 +75,11 @@ public partial class App : Application
         }
         // automatic starts are skipped when the user deliberately chose Exit
         if (auto && KeepAlive.UserTurnedOff) { Shutdown(); return; }
-        ListenForQuit();
-        if (!auto) KeepAlive.ClearUserExit(); // opened by hand (icon, Start menu, login): back on
+        if (Settings.DevData.Length == 0) ListenForQuit();
+        if (!auto && Settings.DevData.Length == 0) KeepAlive.ClearUserExit(); // opened by hand (icon, Start menu, login): back on
 
         DispatcherUnhandledException += OnUnhandled;
+        AppDomain.CurrentDomain.FirstChanceException += (_, a) => NoteQuietError(a.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, a) =>
         {
             AppLog.Write($"FATAL (background thread): {a.ExceptionObject}");
@@ -132,7 +133,7 @@ public partial class App : Application
             return;
         }
         try { BuildTray(); } catch (Exception ex) { AppLog.Write("tray icon skipped: " + ex.Message); }
-        KeepAlive.Sync(_settings); // start-at-sign-in and keep-alive, repaired on every launch
+        if (Settings.DevData.Length == 0) KeepAlive.Sync(_settings); // start-at-sign-in and keep-alive, repaired on every launch
     }
 
     void BuildTray()
@@ -274,6 +275,30 @@ public partial class App : Application
     }
 
     static readonly Dictionary<string, DateTime> _errorSeen = new();
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _quietSeen = new();
+    [ThreadStatic] static bool _noting;
+
+    /// <summary>
+    /// Many small failures are caught and passed over on purpose (a device that left, a file in use). Each kind,
+    /// by where it was thrown, goes to the log once a run, so one that matters can be found. Cancelled work isn't one.
+    /// </summary>
+    static void NoteQuietError(Exception ex)
+    {
+        if (_noting || ex is OperationCanceledException || _quietSeen.Count >= 150) return;
+        _noting = true; // (nothing thrown while noting is noted: no going round in circles)
+        try
+        {
+            string at = (ex.StackTrace ?? "").Split('\n')[0].Trim();
+            int cut = at.IndexOf(" in ", StringComparison.Ordinal);
+            if (cut > 0) at = at[..cut]; // (no file paths)
+            if (!at.Contains("DynamicNotch")) return; // thrown inside Windows or a library: its caller's catch decides
+            string msg = ex.Message.Length > 160 ? ex.Message[..160] : ex.Message;
+            if (_quietSeen.TryAdd(ex.GetType().Name + "|" + at, true)) AppLog.Write($"quiet error: {ex.GetType().Name}: {msg} | {at}");
+        }
+        catch { }
+        finally { _noting = false; }
+    }
 
     static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {

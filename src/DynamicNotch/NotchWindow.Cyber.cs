@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -790,6 +790,286 @@ public partial class NotchWindow
                     });
                     return;
                 }
+                if (open.StartsWith("site-shots:"))
+                {
+                    // pictures for the website (DYNAMICNOTCH_OPEN=site-shots:<folder>): the notch drawn on its own (never the screen
+                    // behind it), in each theme, with a made-up song, a made-up timer and no names of this PC's (no Bluetooth device,
+                    // no network); every setting and the theme are put back after
+                    string dir = open[11..];
+                    System.IO.Directory.CreateDirectory(dir);
+                    if (_timerRunning) { Services.AppLog.Write("site shots: skipped, a timer is running"); return; } // (it fakes one: never over yours)
+                    string theme0 = ThemeKey, closed0 = _settings.ClosedStyle;
+                    var keep = (_settings.ClosedParts.ToList(), _settings.ShowMediaActivity, _settings.MusicView, _settings.LyricsOnline);
+                    var (total0, left0) = (_timerTotal, _timerLeft);
+                    void Shot(string name)
+                    {
+                        try
+                        {
+                            Pill.UpdateLayout();
+                            // the whole window drawn at 3x, then cut to the notch (drawn alone it slides by its ears' width)
+                            Root.UpdateLayout();
+                            var box = Pill.TransformToAncestor(Root).TransformBounds(new Rect(0, 0, Pill.ActualWidth, Pill.ActualHeight));
+                            var cached = new List<(UIElement El, CacheMode Mode)>();
+                            void Uncache(DependencyObject o)
+                            {
+                                if (o is UIElement u && u.CacheMode is { } cm) { cached.Add((u, cm)); u.CacheMode = null; }
+                                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Uncache(VisualTreeHelper.GetChild(o, i));
+                            }
+                            Uncache(Root);
+                            Root.UpdateLayout();
+                            var full = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(Root.ActualWidth * 3), (int)Math.Ceiling(Root.ActualHeight * 3), 288, 288, PixelFormats.Pbgra32);
+                            full.Render(Root);
+                            foreach (var (el, cm) in cached) el.CacheMode = cm;
+                            var cut = new Int32Rect((int)Math.Floor(box.X * 3), (int)Math.Floor(box.Y * 3), 0, 0);
+                            cut.Width = Math.Min(full.PixelWidth - cut.X, (int)Math.Ceiling(box.Width * 3));
+                            cut.Height = Math.Min(full.PixelHeight - cut.Y, (int)Math.Ceiling(box.Height * 3));
+                            var rtb = new System.Windows.Media.Imaging.CroppedBitmap(full, cut);
+                            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                            using var f = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png"));
+                            enc.Save(f);
+                        }
+                        catch (Exception ex) { Services.AppLog.Write("site shots: " + ex.Message); }
+                    }
+                    void Fake()
+                    {
+                        // the made-up song everywhere (its cover and words drawn again: the real song's can't slip in), the tiles
+                        // and the Calls page without this PC's names, devices or past calls
+                        MuDemo();
+                        MuDemoNow();
+                        TitleText.Text = "Night Drive";
+                        ArtistText.Text = "Lumen Coast";
+                        ElapsedText.Text = "1:24";
+                        RemainText.Text = "-2:07";
+                        ProgressSlider.Glide(0.4, 0);
+                        if (_muCover.Source is { } art)
+                        {
+                            ArtBox.Background = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
+                            ArtPlaceholder.Visibility = Visibility.Collapsed;
+                            DiscArt.Fill = MiniArt.Fill = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
+                        }
+                        if (_iSub != null) _iSub.Text = Services.Loc.T("Calls from Discord, Teams, Zoom, WhatsApp, Meet… show up here");
+                        if (_iRecent != null) _iRecent.Visibility = Visibility.Collapsed;
+                        if (_iAudioName != null) _iAudioName.Text = "Headphones";
+                        PlayIcon.Visibility = Visibility.Collapsed;
+                        PauseIcon.Visibility = Visibility.Visible;
+                        WifiTile.Label = "Wi-Fi";
+                        BtTile.Label = "Bluetooth";
+                        // a device that reports no battery (switched off) reads "0%": not for a picture
+                        void Zero(DependencyObject o)
+                        {
+                            if (o is TextBlock tb && tb.Text == "0%") tb.Visibility = Visibility.Collapsed;
+                            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Zero(VisualTreeHelper.GetChild(o, i));
+                        }
+                        Zero(Pill);
+                    }
+                    void Timer(bool on)
+                    {
+                        // a focus timer shown as running, quietly (no tick, no sound), or yours put back
+                        if (on) { _timerTotal = TimeSpan.FromMinutes(25); _timerLeft = TimeSpan.FromSeconds(18 * 60 + 42); _timerEnd = DateTime.UtcNow + _timerLeft; _timerRunning = true; }
+                        else { _timerRunning = false; _timerTotal = total0; _timerLeft = left0; }
+                        UpdateTimerUi();
+                    }
+                    _devHold = true;
+                    _settings.ShowMediaActivity = false;
+                    _settings.ClosedParts = new List<string> { "clock", "date" };
+                    _settings.LyricsOnline = true;
+                    After(600, () => { SetTheme("mono"); SetClosedStyle("notch"); RefreshBase(); });
+                    After(2000, FaceWake); // full size, face awake (after a few still seconds it rests smaller)
+                    After(2700, () => Shot("closed-notch"));
+                    After(2800, () => SetClosedStyle("capsule"));
+                    After(4000, FaceWake);
+                    After(4600, () => Shot("closed-capsule"));
+                    After(4800, () => { SetClosedStyle("notch"); Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(240); });
+                    After(5600, () => { GoToPage(MusicPage, instant: true); _settings.MusicView = "lyrics"; MuApplyView(false); MuDemo(); });
+                    int t = 7600;
+                    var pages = new (int Page, string Name)[] { (0, "home"), (MusicPage, "music"), (2, "tools"), (ToolboxPage, "toolbox"), (CallsPage, "calls"), (ConverterPage, "converter"), (4, "colors") };
+                    foreach (var (sp, nm) in pages)
+                    {
+                        int p = sp; string n = nm;
+                        After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(p, instant: true); if (p == 2) Timer(true); });
+                        After(t + 1800, () => { Fake(); Shot(n); if (p == 2) Timer(false); });
+                        t += 2000;
+                    }
+                    var place0 = _wx?.Place; bool hist0 = _settings.AiHistory;
+                    After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(WeatherPage, instant: true); });
+                    After(t + 2600, () => { if (_wx?.Place is { } pl) { _wx.Place = pl with { Name = "Lisbon" }; WxRender(); } });
+                    After(t + 3200, () => { Shot("weather"); if (_wx != null) { _wx.Place = place0; WxRender(); } });
+                    t += 3400;
+                    After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); _settings.AiHistory = false; GoToPage(SearchPage, instant: true); SearchTab(1, false); SearchFill(); });
+                    After(t + 1800, () => { Shot("askai"); _settings.AiHistory = hist0; SearchTab(0, false); });
+                    t += 2000;
+                    After(t, () => { _devLook = true; OpenLauncher(null); StartSession(null); EnterChat(null); _expandedAt = DateTime.UtcNow.AddSeconds(240); });
+                    After(t + 3000, () => Shot("chat"));
+                    After(t + 3200, () => { _devLook = false; if (_launcherOpen) CloseLauncher(false); });
+                    t += 4000;
+                    var colors0 = (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills);
+                    After(t, () => { (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills) = ((string?)null, (string?)null, (string?)null, (string?)null, (string?)null, (string?)null); ApplyCustomColors(); });
+                    t += 200;
+                    foreach (var theme in ThemeOrder)
+                    {
+                        string th = theme;
+                        After(t, () => { _devHold = false; Collapse(); });
+                        After(t + 700, () => { SetTheme(th); ApplyCustomColors(); });
+                        After(t + 1500, () => { _devHold = true; Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(0, instant: true); });
+                        After(t + 5600, () => { Fake(); Shot("theme-" + th); });
+                        t += 5800;
+                    }
+                    After(t, () => { (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills) = colors0; });
+                    t += 100;
+                    After(t, () =>
+                    {
+                        (_settings.ClosedParts, _settings.ShowMediaActivity, _settings.MusicView, _settings.LyricsOnline) = keep;
+                        SetTheme(theme0);
+                        _settings.Save();
+                        GoToPage(0, instant: true);
+                        _devHold = false;
+                        Collapse();
+                        After(500, () => { SetClosedStyle(closed0); ApplyNotchSize(); RefreshBase(); });
+                        Services.AppLog.Write("site shots done");
+                    });
+                    return;
+                }
+                if (open.StartsWith("site-shots:"))
+                {
+                    // pictures for the website (DYNAMICNOTCH_OPEN=site-shots:<folder>): the notch drawn on its own (never the screen
+                    // behind it), in each theme, with a made-up song, a made-up timer and no names of this PC's (no Bluetooth device,
+                    // no network); every setting and the theme are put back after
+                    string dir = open[11..];
+                    System.IO.Directory.CreateDirectory(dir);
+                    if (_timerRunning) { Services.AppLog.Write("site shots: skipped, a timer is running"); return; } // (it fakes one: never over yours)
+                    string theme0 = ThemeKey, closed0 = _settings.ClosedStyle;
+                    var keep = (_settings.ClosedParts.ToList(), _settings.ShowMediaActivity, _settings.MusicView, _settings.LyricsOnline);
+                    var (total0, left0) = (_timerTotal, _timerLeft);
+                    void Shot(string name)
+                    {
+                        try
+                        {
+                            Pill.UpdateLayout();
+                            // the whole window drawn at 3x, then cut to the notch (drawn alone it slides by its ears' width)
+                            Root.UpdateLayout();
+                            var box = Pill.TransformToAncestor(Root).TransformBounds(new Rect(0, 0, Pill.ActualWidth, Pill.ActualHeight));
+                            var cached = new List<(UIElement El, CacheMode Mode)>();
+                            void Uncache(DependencyObject o)
+                            {
+                                if (o is UIElement u && u.CacheMode is { } cm) { cached.Add((u, cm)); u.CacheMode = null; }
+                                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Uncache(VisualTreeHelper.GetChild(o, i));
+                            }
+                            Uncache(Root);
+                            Root.UpdateLayout();
+                            var full = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(Root.ActualWidth * 3), (int)Math.Ceiling(Root.ActualHeight * 3), 288, 288, PixelFormats.Pbgra32);
+                            try { full.Render(Root); }
+                            finally { foreach (var (el, cm) in cached) el.CacheMode = cm; } // (back even if drawing fails)
+                            var cut = new Int32Rect((int)Math.Floor(box.X * 3), (int)Math.Floor(box.Y * 3), 0, 0);
+                            cut.Width = Math.Min(full.PixelWidth - cut.X, (int)Math.Ceiling(box.Width * 3));
+                            cut.Height = Math.Min(full.PixelHeight - cut.Y, (int)Math.Ceiling(box.Height * 3));
+                            var rtb = new System.Windows.Media.Imaging.CroppedBitmap(full, cut);
+                            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                            using var f = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png"));
+                            enc.Save(f);
+                        }
+                        catch (Exception ex) { Services.AppLog.Write("site shots: " + ex.Message); }
+                    }
+                    void Fake()
+                    {
+                        // the made-up song everywhere (its cover and words drawn again: the real song's can't slip in), the tiles
+                        // and the Calls page without this PC's names, devices or past calls
+                        MuDemo();
+                        MuDemoNow();
+                        TitleText.Text = "Night Drive";
+                        ArtistText.Text = "Lumen Coast";
+                        ElapsedText.Text = "1:24";
+                        RemainText.Text = "-2:07";
+                        ProgressSlider.Glide(0.4, 0);
+                        if (_muCover.Source is { } art)
+                        {
+                            ArtBox.Background = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
+                            ArtPlaceholder.Visibility = Visibility.Collapsed;
+                            DiscArt.Fill = MiniArt.Fill = new ImageBrush(art) { Stretch = Stretch.UniformToFill };
+                        }
+                        if (_iSub != null) _iSub.Text = Services.Loc.T("Calls from Discord, Teams, Zoom, WhatsApp, Meet… show up here");
+                        if (_iRecent != null) _iRecent.Visibility = Visibility.Collapsed;
+                        if (_iAudioName != null) _iAudioName.Text = "Headphones";
+                        PlayIcon.Visibility = Visibility.Collapsed;
+                        PauseIcon.Visibility = Visibility.Visible;
+                        WifiTile.Label = "Wi-Fi";
+                        BtTile.Label = "Bluetooth";
+                        // a device that reports no battery (switched off) reads "0%": not for a picture
+                        void Zero(DependencyObject o)
+                        {
+                            if (o is TextBlock tb && tb.Text == "0%") tb.Visibility = Visibility.Collapsed;
+                            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Zero(VisualTreeHelper.GetChild(o, i));
+                        }
+                        Zero(Pill);
+                    }
+                    void Timer(bool on)
+                    {
+                        // a focus timer shown as running, quietly (no tick, no sound), or yours put back
+                        if (on) { _timerTotal = TimeSpan.FromMinutes(25); _timerLeft = TimeSpan.FromSeconds(18 * 60 + 42); _timerEnd = DateTime.UtcNow + _timerLeft; _timerRunning = true; }
+                        else { _timerRunning = false; _timerTotal = total0; _timerLeft = left0; }
+                        UpdateTimerUi();
+                    }
+                    _devHold = true;
+                    _settings.ShowMediaActivity = false;
+                    _settings.ClosedParts = new List<string> { "clock", "date" };
+                    _settings.LyricsOnline = true;
+                    After(600, () => { SetTheme("mono"); SetClosedStyle("notch"); RefreshBase(); });
+                    After(2000, FaceWake); // full size, face awake (after a few still seconds it rests smaller)
+                    After(2700, () => Shot("closed-notch"));
+                    After(2800, () => SetClosedStyle("capsule"));
+                    After(4000, FaceWake);
+                    After(4600, () => Shot("closed-capsule"));
+                    After(4800, () => { SetClosedStyle("notch"); Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(240); });
+                    After(5600, () => { GoToPage(MusicPage, instant: true); _settings.MusicView = "lyrics"; MuApplyView(false); MuDemo(); });
+                    int t = 7600;
+                    var pages = new (int Page, string Name)[] { (0, "home"), (MusicPage, "music"), (2, "tools"), (ToolboxPage, "toolbox"), (CallsPage, "calls"), (ConverterPage, "converter"), (4, "colors") };
+                    foreach (var (sp, nm) in pages)
+                    {
+                        int p = sp; string n = nm;
+                        After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(p, instant: true); if (p == 2) Timer(true); });
+                        After(t + 1800, () => { Fake(); Shot(n); if (p == 2) Timer(false); });
+                        t += 2000;
+                    }
+                    var place0 = _wx?.Place; bool hist0 = _settings.AiHistory;
+                    After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(WeatherPage, instant: true); });
+                    After(t + 2600, () => { if (_wx?.Place is { } pl) { _wx.Place = pl with { Name = "Lisbon" }; WxRender(); } });
+                    After(t + 3200, () => { Shot("weather"); if (_wx != null) { _wx.Place = place0; WxRender(); } });
+                    t += 3400;
+                    After(t, () => { _expandedAt = DateTime.UtcNow.AddSeconds(240); _settings.AiHistory = false; GoToPage(SearchPage, instant: true); SearchTab(1, false); SearchFill(); });
+                    After(t + 1800, () => { Shot("askai"); _settings.AiHistory = hist0; SearchTab(0, false); });
+                    t += 2000;
+                    After(t, () => { _devLook = true; OpenLauncher(null); StartSession(null); EnterChat(null); _expandedAt = DateTime.UtcNow.AddSeconds(240); });
+                    After(t + 3000, () => Shot("chat"));
+                    After(t + 3200, () => { _devLook = false; if (_launcherOpen) CloseLauncher(false); });
+                    t += 4000;
+                    var colors0 = (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills);
+                    After(t, () => { (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills) = ((string?)null, (string?)null, (string?)null, (string?)null, (string?)null, (string?)null); ApplyCustomColors(); });
+                    t += 200;
+                    foreach (var theme in ThemeOrder)
+                    {
+                        string th = theme;
+                        After(t, () => { _devHold = false; Collapse(); });
+                        After(t + 700, () => { SetTheme(th); ApplyCustomColors(); });
+                        After(t + 1500, () => { _devHold = true; Expand(byHotkey: true); _expandedAt = DateTime.UtcNow.AddSeconds(240); GoToPage(0, instant: true); });
+                        After(t + 5600, () => { Fake(); Shot("theme-" + th); });
+                        t += 5800;
+                    }
+                    After(t, () => { (_settings.ColorAccent, _settings.ColorGlow, _settings.ColorEdge, _settings.ColorClock, _settings.ColorPanel, _settings.ColorPills) = colors0; ApplyCustomColors(); }); // (SetTheme skips this when your theme is the last one shot)
+                    t += 100;
+                    After(t, () =>
+                    {
+                        (_settings.ClosedParts, _settings.ShowMediaActivity, _settings.MusicView, _settings.LyricsOnline) = keep;
+                        SetTheme(theme0);
+                        _settings.Save();
+                        GoToPage(0, instant: true);
+                        _devHold = false;
+                        Collapse();
+                        After(500, () => { SetClosedStyle(closed0); ApplyNotchSize(); RefreshBase(); });
+                        Services.AppLog.Write("site shots done");
+                    });
+                    return;
+                }
                 if (open.StartsWith("music-look:"))
                 {
                     // the Music page in each view and with ⋯ open, a picture of each (DYNAMICNOTCH_OPEN=music-look:<folder>); your view back after
@@ -896,6 +1176,19 @@ public partial class NotchWindow
                     After(108000, () => { CompositionTarget.Rendering -= onFrame; Services.AppLog.Write("idle tour done"); });
                     return;
                 }
+                var strip = Environment.GetEnvironmentVariable("DYNAMICNOTCH_NOFX") ?? "";
+                void Strip(DependencyObject n)
+                {
+                    if (n is UIElement u)
+                    {
+                        if (strip.Contains("fx") && u.Effect != null) u.Effect = null;
+                        if (strip.Contains("cache") && u.CacheMode != null) u.CacheMode = null;
+                        if (strip.Contains("mask") && u.OpacityMask != null) u.OpacityMask = null;
+                        if (strip.Contains("clip") && u.Clip != null) u.Clip = null;
+                    }
+                    for (int c = 0; c < VisualTreeHelper.GetChildrenCount(n); c++) Strip(VisualTreeHelper.GetChild(n, c));
+                }
+                if (strip.Length > 0) for (int k = 0; k < 40; k++) After(500 + k * 500, () => Strip(this));
                 if (open.StartsWith("opentour:") && int.TryParse(open[9..], out int otWait))
                 {
                     // the same, after a wait (startup over first): DYNAMICNOTCH_OPEN=opentour:<ms>
@@ -912,18 +1205,6 @@ public partial class NotchWindow
                 {
                     // for a look at coming back to Home (with DYNAMICNOTCH_FRAMELOG=1): Tools and back, eight times.
                     // DYNAMICNOTCH_NOFX=fx,cache,mask strips that kind of costly drawing from the window first (measuring)
-                    var strip = Environment.GetEnvironmentVariable("DYNAMICNOTCH_NOFX") ?? "";
-                    void Strip(DependencyObject n)
-                    {
-                        if (n is UIElement u)
-                        {
-                            if (strip.Contains("fx") && u.Effect != null) u.Effect = null;
-                            if (strip.Contains("cache") && u.CacheMode != null) u.CacheMode = null;
-                            if (strip.Contains("mask") && u.OpacityMask != null) u.OpacityMask = null;
-                        }
-                        for (int c = 0; c < VisualTreeHelper.GetChildrenCount(n); c++) Strip(VisualTreeHelper.GetChild(n, c));
-                    }
-                    if (strip.Length > 0) for (int k = 0; k < 40; k++) After(500 + k * 500, () => Strip(this));
                     Expand(byHotkey: true);
                     _expandedAt = DateTime.UtcNow.AddSeconds(40);
                     GoToPage(0, instant: true);
@@ -936,6 +1217,8 @@ public partial class NotchWindow
                     Expand(byHotkey: true);
                     _expandedAt = DateTime.UtcNow.AddSeconds(40);
                     GoToPage(0, instant: true);
+                    // (what the pointer would find: the clear room around the panel must be nothing, the panel something)
+                    After(1200, () => Services.AppLog.Write($"hit test: corner empty {NothingAt(new Point(6, ActualHeight - 6))}, side empty {NothingAt(new Point(6, 60))}, panel there {!NothingAt(new Point(ActualWidth / 2, 60))}, at the corner {InputHitTest(new Point(6, ActualHeight - 6))?.GetType().Name}"));
                     int[] tour = { 7, 8, 6, 1, 0, 5, 0, 4, 7, 2 };
                     for (int k = 0; k < tour.Length; k++) { int tp = tour[k]; After(1500 + k * 1100, () => GoToPage(tp)); }
                     int at = 1500 + tour.Length * 1100 + 600;

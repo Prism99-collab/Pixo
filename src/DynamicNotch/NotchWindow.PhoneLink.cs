@@ -258,6 +258,7 @@ public partial class NotchWindow
     {
         if (_phPage == null) return;
         _phPage.Children.Clear();
+        _phQrFor = ""; // (a new card: its code is drawn again, even for the same address)
         var root = new Grid { Margin = new Thickness(22, 4, 22, 8) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });

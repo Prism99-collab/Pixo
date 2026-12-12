@@ -97,6 +97,7 @@ public partial class NotchWindow
         };
         _picker = win;
         bool closed = false;
+        win.Closing += (_, _) => closed = true; // (already on its way out: Deactivated must not close it again)
         win.Closed += (_, _) => { closed = true; if (_picker == win) _picker = null; _picking = false; };
         Color now = Colors.Black;
         var bgr = new int[Cells * Cells];

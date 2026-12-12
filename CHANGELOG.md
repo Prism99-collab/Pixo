@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.8] — 2026-12-12
+
+- Smoother motion. On PCs with capable graphics the notch is now drawn the fast way, so opening it and moving
+  between pages keeps up with a fast screen. Dragging a page follows your hand more evenly too.
+- The Phone page's code no longer goes blank after you change the theme.
+- Point at a long song name on the Music page to read all of it.
+- The Notifications page says when older ones aren't shown, and its rows are tidier.
+- A few small fixes: a rare crash when closing the colour picker, and page labels in the Neon theme.
+
 ## [1.0.7] — 2026-12-09
 
 - Your Wi-Fi name stays off screen by default. The Home tile, search and the "connected" pop-up just say Wi-Fi,

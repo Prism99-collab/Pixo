@@ -112,7 +112,9 @@ public partial class NotchWindow
                 "alerts" => NotifHistory.IsAlert(n),
                 _ => true,
             })
-            .Where(n => _inboxFind.Length == 0 || (n.App + " " + n.Title + " " + n.Body).Contains(_inboxFind, StringComparison.CurrentCultureIgnoreCase)).Take(200).ToList();
+            .Where(n => _inboxFind.Length == 0 || (n.App + " " + n.Title + " " + n.Body).Contains(_inboxFind, StringComparison.CurrentCultureIgnoreCase)).ToList();
+        int more = list.Count - 200;
+        if (more > 0) list = list.Take(200).ToList();
         if (list.Count == 0)
         {
             stack.Children.Add(_inboxFind.Length > 0
@@ -122,7 +124,7 @@ public partial class NotchWindow
         else
             foreach (var day in Grouped(list).GroupBy(g => g.Latest.At.Date))
             {
-                string label = day.Key == DateTime.Today ? "Today" : day.Key == DateTime.Today.AddDays(-1) ? "Yesterday" : day.Key.ToString("dddd d MMMM");
+                string label = day.Key == DateTime.Today ? "Today" : day.Key == DateTime.Today.AddDays(-1) ? "Yesterday" : day.Key.ToString("dddd d MMMM", WxCulture);
                 var dayHead = new Grid { Margin = new Thickness(2, 4, 0, 4) };
                 dayHead.Children.Add(WorkText(Cap(label) + $"  ·  {day.Sum(g => g.Items.Count)}", 10, _cyber ? CyYellow : A(TextTone, 0x90), bold: true, wrap: false));
                 var dayList = day.SelectMany(g => g.Items).ToList();
@@ -140,6 +142,8 @@ public partial class NotchWindow
                 stack.Children.Add(dayHead);
                 foreach (var g in day) stack.Children.Add(NotifRow(g));
             }
+        // only the newest 200 are drawn: say so, so older ones aren't thought gone
+        if (more > 0) stack.Children.Add(WorkText(string.Format(Loc.T("{0} older ones not shown: search to find them"), more), 10, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 2, 0, 4)));
         return stack;
     }
 
@@ -215,7 +219,7 @@ public partial class NotchWindow
             return box;
         }
         box.Children.Add(WorkText(Cap("Each app"), 10, _cyber ? CyYellow : A(TextTone, 0x90), bold: true, wrap: false).Also(t => t.Margin = new Thickness(2, 6, 0, 1)));
-        box.Children.Add(WorkText("Pop up: in the notch.  Quiet: kept here, Pixo only glances.  Off: not shown, not kept.", 10, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 0, 0, 4)));
+        box.Children.Add(WorkText("Pop up: in the notch.  Quiet: kept here, Pixo only glances.  Off: not kept.", 10, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 0, 0, 4)));
         foreach (var (app, count, last) in apps.Where((a, i) => i < 40 || AppAlertMode(a.App) != "show"))
         {
             string mode = AppAlertMode(app);
@@ -406,7 +410,7 @@ public partial class NotchWindow
         {
             var count = new Border
             {
-                Child = WorkText("×" + g.Items.Count, 10, _cyber ? Colors.Black : Colors.White, bold: true, wrap: false), Background = Frozen(_cyber ? CyCyan : A(WorkAcc, 0xB0)),
+                Child = WorkText("×" + g.Items.Count, 10, _cyber ? Colors.Black : A(TextTone, 0xD0), bold: true, wrap: false), Background = Frozen(_cyber ? CyCyan : Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)),
                 CornerRadius = new CornerRadius(_cyber ? 0 : 6), Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(4, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center,
             };
             DockPanel.SetDock(count, Dock.Right);
@@ -416,8 +420,12 @@ public partial class NotchWindow
         top.Children.Add(titleLine);
         var side = new StackPanel { Orientation = Orientation.Horizontal };
         Grid.SetColumn(side, 1);
-        side.Children.Add(WorkText($"{n.App} · {n.At:HH:mm}", 10, A(TextTone, 0x80), wrap: false).Also(t => { t.MaxWidth = 92; t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; }));
-        side.Children.Add(IconButton("", "Remove " + (g.Items.Count > 1 ? $"these {g.Items.Count}" : "it"), () => { var ids = g.Items.Select(e => e.Id).ToHashSet(); NotifHistory.RemoveWhere(e => ids.Contains(e.Id)); WorkSay("Removed"); RenderWorkTab(animate: false); }, 8));
+        side.Children.Add(WorkText(n.App, 10, A(TextTone, 0x80), wrap: false).Also(t => { t.MaxWidth = 76; t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; t.ToolTip = n.App; }));
+        side.Children.Add(WorkText(" · " + ClockHm(n.At), 10, A(TextTone, 0x80), wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
+        // the × stays faint until the row is pointed at (a column of × on every line is noise)
+        var remove = IconButton("", "Remove " + (g.Items.Count > 1 ? $"these {g.Items.Count}" : "it"), () => { var ids = g.Items.Select(e => e.Id).ToHashSet(); NotifHistory.RemoveWhere(e => ids.Contains(e.Id)); WorkSay("Removed"); RenderWorkTab(animate: false); }, 8);
+        remove.Opacity = open ? 1 : 0.35;
+        side.Children.Add(remove);
         top.Children.Add(side);
         words.Children.Add(top);
         if (!open)
@@ -427,7 +435,7 @@ public partial class NotchWindow
         else
         {
             foreach (var e in g.Items.Take(12))
-                words.Children.Add(WorkText((g.Items.Count > 1 ? $"{e.At:HH:mm}  " : "") + (e.Body.Length > 0 ? e.Body : "(no text)"), 11, A(TextTone, 0xD0)).Also(t => t.Margin = new Thickness(0, 1, 0, 1)));
+                words.Children.Add(WorkText((g.Items.Count > 1 ? ClockHm(e.At) + "  " : "") + (e.Body.Length > 0 ? e.Body : "(no text)"), 11, A(TextTone, 0xD0)).Also(t => t.Margin = new Thickness(0, 1, 0, 1)));
             if (NotifHistory.FromPerson(n)) words.Children.Add(ReplyArea(n, g.Key, string.Join("\n", g.Items.Take(6).Reverse().Select(e => e.Body))));
             var acts = new WrapPanel { Margin = new Thickness(0, 4, 0, 2) };
             acts.Children.Add(WorkChip("Copy", () => { CopyText(string.Join("\n", g.Items.Select(e => $"{e.Title}: {e.Body}")), "Copied"); WorkSay("Copied"); }));
@@ -450,8 +458,8 @@ public partial class NotchWindow
             Background = Frozen(open ? (_cyber ? Color.FromArgb(0x70, 0x00, 0x00, 0x00) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)) : Colors.Transparent),
             BorderBrush = Frozen(_cyber ? A(NotifHistory.FromPerson(n) ? CyYellow : CyCyan, open ? (byte)0x70 : (byte)0x28) : Color.FromArgb(open ? (byte)0x20 : (byte)0x00, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(_cyber ? 2 : 1, 0, 0, _cyber ? 0 : 1),
         };
-        card.MouseEnter += (_, _) => { if (!open) card.Background = Frozen(_cyber ? A(CyCyan, 0x10) : Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF)); };
-        card.MouseLeave += (_, _) => { if (!open) card.Background = Brushes.Transparent; };
+        card.MouseEnter += (_, _) => { if (!open) { card.Background = Frozen(_cyber ? A(CyCyan, 0x10) : Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF)); remove.Opacity = 1; } };
+        card.MouseLeave += (_, _) => { if (!open) { card.Background = Brushes.Transparent; remove.Opacity = 0.35; } };
         card.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
         card.MouseLeftButtonUp += (_, e) => { if (e.Handled) return; e.Handled = true; if (!_inboxOpen.Remove(g.Key)) _inboxOpen.Add(g.Key); RenderWorkTab(animate: false); };
         return card;

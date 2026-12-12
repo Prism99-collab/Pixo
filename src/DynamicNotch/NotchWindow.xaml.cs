@@ -80,6 +80,7 @@ public partial class NotchWindow : Window
         _settings = settings;
         NotifHistory.KeepDays = () => settings.NotifKeepDays; // (before anything reads the history: what's older goes then)
         InitializeComponent();
+        if (Composed) AllowsTransparency = false; // (drawn straight by the graphics card: see OnSourceInitialized)
         LocTiles();
         foreach (var fe in new[] { ClockText.Parent as FrameworkElement, BatteryPanel, PageTitle.Parent as FrameworkElement })
             if (fe != null) fe.SizeChanged += (_, _) => FitPageTitle();
@@ -121,6 +122,7 @@ public partial class NotchWindow : Window
         SecondBubble.SizeChanged += (_, _) => PlaceSecond();
         PrivacyBubble.SizeChanged += (_, _) => PlacePrivacyBubble();
         SourceInitialized += OnSourceInitialized;
+        if (FrameLog != null) LayoutUpdated += (_, _) => { if (_animating) _layouts++; };
         Loaded += async (_, _) => await InitServicesAsync();
         Loaded += (_, _) => After(4000, WarmExpanded);
         Loaded += (_, _) => After(6000, KeepResident); // (NotchWindow.Smoothness)
@@ -199,10 +201,57 @@ public partial class NotchWindow : Window
 
     // ───────────────────────────── window plumbing ─────────────────────────────
 
+    /// <summary>
+    /// A see-through WPF window (AllowsTransparency) is copied out of the graphics card and handed to Windows through
+    /// the processor on every frame: on a fast screen the motion can't keep the screen's pace. Composed, the window is
+    /// an ordinary one whose empty parts Windows itself leaves clear (the frame extended over all of it), so each
+    /// frame goes from the graphics card straight to the screen.
+    /// Only with a full graphics card: drawn by the processor (no card, a remote desktop, DYNAMICNOTCH_SOFTWARE=1) the
+    /// window stays the see-through kind, which is right everywhere. DYNAMICNOTCH_COMP=0 / =1 forces one or the other.
+    /// </summary>
+    static readonly bool Composed = Environment.GetEnvironmentVariable("DYNAMICNOTCH_COMP") switch
+    {
+        "0" => false,
+        "1" => true,
+        _ => RenderOptions.ProcessRenderMode != RenderMode.SoftwareOnly && RenderCapability.Tier >> 16 >= 2,
+    };
+
+    void ComposeWindow()
+    {
+        if (HwndSource.FromHwnd(_hwnd)?.CompositionTarget is { } target) target.BackgroundColor = Colors.Transparent;
+        var all = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        DwmExtendFrameIntoClientArea(_hwnd, ref all);
+        int square = 1, none = unchecked((int)0xFFFFFFFE);
+        DwmSetWindowAttribute(_hwnd, 33, ref square, 4); // Windows 11: no rounded corners of its own
+        DwmSetWindowAttribute(_hwnd, 34, ref none, 4);   // and no border line
+        KeepLayered();
+    }
+
+    /// <summary>
+    /// Layered (by a plain opacity, not per pixel) is what lets WS_EX_TRANSPARENT pass clicks to the apps underneath:
+    /// without it the whole window, clear parts included, takes every click on the top of the screen. WPF takes the
+    /// flag off again on its own (it isn't one of its see-through windows), so it's put back the moment the style
+    /// changes, checked on every poll, and whenever click-through is set.
+    /// </summary>
+    void KeepLayered()
+    {
+        if (!Composed || _hwnd == IntPtr.Zero) return;
+        long ex = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
+        if ((ex & 0x80000) != 0) return;
+        SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(ex | 0x80000));
+        SetLayeredWindowAttributes(_hwnd, 0, 255, 2);
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int Left, Right, Top, Bottom; }
+    [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS m);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
+
     void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        if (Composed) ComposeWindow();
         ApplyNotchSize(); // your notch size and body (NotchWindow.NotchSize)
         WireBodyOpacity();
 
@@ -218,6 +267,16 @@ public partial class NotchWindow : Window
         System.Windows.Media.RenderCapability.TierChanged += (_, _) =>
         {
             _lowGraphics = null;
+            if (Composed && RenderCapability.Tier >> 16 < 2 && Environment.GetEnvironmentVariable("DYNAMICNOTCH_COMP") != "1")
+            {
+                // the graphics card is gone (a remote desktop, a driver change): a composed window can't stay clear
+                // without it, so Pixo starts again as the see-through kind
+                Services.AppLog.Write("graphics changed: no graphics hardware, starting again");
+                Services.AppLog.Flush();
+                if (Environment.ProcessPath is { } exe) try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, KeepAlive.RestartArg) { UseShellExecute = false }); } catch { }
+                Application.Current.Shutdown();
+                return;
+            }
             Services.AppLog.Write($"graphics changed: {(LowGraphics ? "light motion (no graphics hardware)" : "full motion")}");
             ApplyPowerProfile();
         };
@@ -344,6 +403,7 @@ public partial class NotchWindow : Window
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x007D /* WM_STYLECHANGED */ && wParam.ToInt64() == GWL_EXSTYLE) KeepLayered();
         switch (msg)
         {
             case WM_MOUSEACTIVATE:
@@ -392,6 +452,33 @@ public partial class NotchWindow : Window
 
     void SetClickThrough(bool on)
     {
+        _wantThrough = on;
+        // (composed: taking the mouse starts from what's under the pointer right now, not from the next poll)
+        if (Composed && !on && GetCursorPos(out var p)) EmptyUnderPointer(p); else ApplyClickThrough();
+    }
+
+    bool _wantThrough = true, _overEmpty;
+
+    /// <summary>
+    /// A see-through window lets a click on its empty parts fall to the app underneath by itself; a composed one
+    /// doesn't. So while the notch takes the mouse, the pointer over nothing of the notch's (the clear room around
+    /// the panel) makes the whole window pass clicks, until it's back over something.
+    /// </summary>
+    void EmptyUnderPointer(POINT p)
+    {
+        if (_wantThrough) _overEmpty = false;
+        else if (System.Windows.Input.Mouse.Captured == null && !IsButtonDown()) // (a drag or a held slider keeps what it had)
+            try { _overEmpty = NothingAt(PointFromScreen(new Point(p.X, p.Y))); } catch { _overEmpty = false; }
+        ApplyClickThrough();
+    }
+
+    /// <summary>Nothing of the notch's at this point of its window (the window's own clear backdrop doesn't count).</summary>
+    bool NothingAt(Point at) => InputHitTest(at) is not { } hit || ReferenceEquals(hit, this) || hit is FrameworkElement fe && ReferenceEquals(fe.TemplatedParent, this);
+
+    void ApplyClickThrough()
+    {
+        KeepLayered();
+        bool on = _wantThrough || _overEmpty;
         if (on == _clickThrough || _hwnd == IntPtr.Zero) return;
         _clickThrough = on;
         long ex = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
@@ -566,6 +653,8 @@ public partial class NotchWindow : Window
     bool _animating, _peek, _osdHover, _pressed, _atEdge;
     RectangleGeometry? _clip;
     TimeSpan _lastFrameRaw;
+    double _passSum, _passMax;
+    double _frameWork; int _layouts; // (frame log only: the notch's own work per frame, and layout passes while it moves)
     static readonly List<double>? FrameLog = Environment.GetEnvironmentVariable("DYNAMICNOTCH_FRAMELOG") == "1" ? new() : null;
     TimeSpan _lastFrame;
 
@@ -693,10 +782,10 @@ public partial class NotchWindow : Window
     void StartPacer()
     {
         // on battery saver keep 60 fps: same motion, a third of the frames. With the PC under heavy load (a render, an
-        // export, a build: the graphics card past 60 % or the processor past 75 %), half the screen's rate on a fast
+        // export, a build: the graphics card past 85 % or the processor past 90 %), half the screen's rate on a fast
         // screen (90 on 180 Hz, evenly paced): each frame gets twice the time, so the motion stays even instead of
         // dropping frames at random
-        bool loaded = _loadNow is { } ld && (DateTime.UtcNow - _loadAt).TotalSeconds < 15 && (ld.Gpu >= 60 || ld.Cpu >= 75);
+        bool loaded = _loadNow is { } ld && (DateTime.UtcNow - _loadAt).TotalSeconds < 15 && (ld.Gpu >= 85 || ld.Cpu >= 90);
         // and whenever the last movements couldn't keep the screen's rate: frames that last one refresh, then two, then
         // one read as stutter; every frame lasting exactly two reads as smooth (tried at the full rate again after a while)
         bool uneven = DateTime.UtcNow < _halfUntil && Environment.GetEnvironmentVariable("DYNAMICNOTCH_FULLRATE") != "1"; // (=1: always the full rate, for measuring)
@@ -713,15 +802,17 @@ public partial class NotchWindow : Window
     {
         var now = ((RenderingEventArgs)e).RenderingTime;
         if (now == _lastFrame) return; // WPF can raise this more than once per frame
+        long work0 = FrameLog != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         double dt = _lastFrame == TimeSpan.Zero ? 1 / 60.0 : (now - _lastFrame).TotalSeconds;
         _lastFrame = now;
         dt = Math.Clamp(dt, 1 / 400.0, 1 / 30.0); // real frame time, up to 360 Hz screens
 
         if (FrameLog != null && _lastFrameRaw != TimeSpan.Zero) FrameLog.Add((now - _lastFrameRaw).TotalMilliseconds);
         if (_lastFrameRaw != TimeSpan.Zero) { _paceN++; _paceSum += (now - _lastFrameRaw).TotalMilliseconds; }
+        if (_swiping && _lastFrameRaw != TimeSpan.Zero) { _swipeFrames++; _swipeFrameWorst = Math.Max(_swipeFrameWorst, (now - _lastFrameRaw).TotalMilliseconds); }
         _lastFrameRaw = now;
         TimeOpening(dt);
-        bool done = _sw.Step(dt) & _sh.Step(dt) & _sr.Step(dt) & _pageX.Step(dt) & _lean.Step(dt) & _isle.Step(dt);
+        bool done = _sw.Step(dt) & _sh.Step(dt) & _sr.Step(dt) & _pageX.Step(dt) & _lean.Step(dt) & _isle.Step(dt) & !_swiping; // (a finger on the strip keeps the frames coming)
         Pill.Width = Math.Max(4, _sw.Value);
         Pill.Height = Math.Max(3, _sh.Value);
         GlideFrame(); // a new panel size: the content rides the pill (NotchWindow.PanelScale)
@@ -745,9 +836,16 @@ public partial class NotchWindow : Window
         ApplyIsland();
         ApplyRadius(); // the top corners follow the island (Radius alone doesn't change while only it moves)
         if (_pageX.Active) PagesShift.X = _pageX.Value;
+        else if (_swiping) { PagesShift.X = _dragX; BarFollow(-_dragX / PageWidth); } // the strip under the finger, once a frame (NotchWindow.Pages)
         FollowLauncherEdge();
         _leanShift.X = _lean.Value;
         TipFollow();
+        if (FrameLog != null)
+        {
+            _frameWork += System.Diagnostics.Stopwatch.GetElapsedTime(work0).TotalMilliseconds;
+            // the whole pass on this thread (layout and the drawing walk come right after this handler)
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { double ms = System.Diagnostics.Stopwatch.GetElapsedTime(work0).TotalMilliseconds; _passSum += ms; _passMax = Math.Max(_passMax, ms); });
+        }
 
         if (!done) return;
         if (_proxySlide) ProxyEnd(); // a far page lent beside the one in view goes back to its own slot (NotchWindow.Pages)
@@ -757,7 +855,9 @@ public partial class NotchWindow : Window
         StopPacer();
         // the movement at the full rate came out uneven (frames over a refresh and a third, on average): the next ones run
         // at half the rate for two minutes, evenly; then the full rate is tried again
-        if (_paceN >= 12 && _refreshHz >= 110 && DateTime.UtcNow >= _halfUntil && _paceSum / _paceN > 1000.0 / _refreshHz * 1.35)
+        // (not with the composed window: Windows paces its frames itself, and half the rate there only ever held in the
+        // quiet themes, where nothing else is moving: Mono ran at half the rate of the others)
+        if (!Composed && _paceN >= 12 && _refreshHz >= 110 && DateTime.UtcNow >= _halfUntil && _paceSum / _paceN > 1000.0 / _refreshHz * 1.35)
         {
             _halfUntil = DateTime.UtcNow.AddMinutes(2);
             Services.AppLog.Write($"motion: {_paceSum / _paceN:0.0} ms a frame on a {_refreshHz} Hz screen, {_refreshHz / 2} fps for a while (even)");
@@ -774,7 +874,8 @@ public partial class NotchWindow : Window
             try
             {
                 System.IO.File.AppendAllText(System.IO.Path.Combine(Settings.Folder, "frames.log"),
-                    $"{_mode}: {f.Count} frames, avg {f.Average():0.0} ms, worst {f.Max():0.0} ms, >20ms: {f.Count(x => x > 20)}\n");
+                    $"{_mode}: {f.Count} frames, avg {f.Average():0.0} ms, worst {f.Max():0.0} ms, >20ms: {f.Count(x => x > 20)} | one refresh {f.Count(x => x < 7.5)}, two {f.Count(x => x >= 7.5 && x < 13)}, more {f.Count(x => x >= 13)} | own work {_frameWork / f.Count:0.00} ms a frame, layouts {_layouts}, pass {_passSum / f.Count:0.00} ms (longest {_passMax:0.0})\n");
+                _frameWork = 0; _layouts = 0; _passSum = 0; _passMax = 0;
             }
             catch { }
             f.Clear();
@@ -911,11 +1012,13 @@ public partial class NotchWindow : Window
         double dt = (now - _lastPoll).TotalMilliseconds;
         _lastPoll = now;
         if (++_pollCount % 8 == 0) CheckForeground(); // catches maximize / F11 without a focus change
+        KeepLayered();
         WheelPoll(); // the wheel reaches the notch on every PC (NotchWindow.Wheel)
         CheckLockKeys();
         CheckKeyboardLayout();
 
         if (!GetCursorPos(out var p)) return;
+        if (Composed) EmptyUnderPointer(p);
         PalPointer(p); // the companion is shy
         OpenRestPoll(p); // the open notch rests its motion while nobody moves in it (NotchWindow.OpenRest)
         FacePointer(p); // the face takes a poke
