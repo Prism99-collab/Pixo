@@ -22,7 +22,7 @@ public partial class NotchWindow
     DispatcherTimer? _rainLoad, _rainBeat, _rainBurst;
     long _cpuIdle, _cpuTotal;
     bool _idleRainOn, _bursting;
-    const double PanelRainOpacity = 0.45, IdleRainOpacity = 0.7;
+    const double PanelRainOpacity = 0.22, IdleRainOpacity = 0.7;
     static readonly Color RainRed = Color.FromRgb(0xFF, 0x2A, 0x4F);
     // development only: DYNAMICNOTCH_RAIN=off (no rain, to compare its cost) or =idle (the idle rain whatever is live)
     static readonly string? RainDev = Environment.GetEnvironmentVariable("DYNAMICNOTCH_RAIN");
@@ -63,12 +63,11 @@ public partial class NotchWindow
         bool idle = live && (_mode is Mode.Idle or Mode.Slim && !_media.IsPlaying && !InGame || RainDev == "idle" && _mode != Mode.Expanded);
         CyberArtDrift(_cyber && !Eco && !_offScreen && !_hidden && _mode == Mode.Expanded && !_launcherOpen); // the page's picture drifts while it's seen
 
-        if (panel != _rainPanel.Running)
-        {
-            if (panel) { _rainPanel.Visibility = Visibility.Visible; if (!_openResting) _rainPanel.Start(); }
-            else { _rainPanel.Stop(); _rainPanel.Visibility = Visibility.Collapsed; }
-        }
-        if (panel && _openResting) _rainPanel.Stop(); // resting (NotchWindow.OpenRest): shown, held still
+        // A paused sheet is still visible. Leaving Neon must hide it even
+        // when rest mode already stopped its animation.
+        _rainPanel.Visibility = panel ? Visibility.Visible : Visibility.Collapsed;
+        if (panel && !_openResting) _rainPanel.Start();
+        else _rainPanel.Stop();
         if (panel && _media.IsPlaying && !_openResting) _rainBeat.Start();
         else { _rainBeat.Stop(); _rainPanel.Opacity = PanelRainOpacity; }
 

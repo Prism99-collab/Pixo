@@ -203,7 +203,7 @@
                                 <!-- mouse / headset batteries: tiny rings (Home only) -->
                                 <StackPanel x:Name="DeviceRings" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
                             </StackPanel>
-                            <TextBlock x:Name="PageTitle" Grid.ColumnSpan="3" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis"
+                            <TextBlock x:Name="PageTitle" Grid.ColumnSpan="3" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <!-- with several things live: pick which one the notch shows -->
                             <Grid x:Name="LiveSwitch" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
@@ -365,7 +365,7 @@
                                                     <Ellipse x:Name="DiscPin" Width="3.5" Height="3.5" />
                                                 </Grid>
                                                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="TitleText" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                                     <TextBlock x:Name="ArtistText" FontSize="12" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                                                     <Grid x:Name="ProgressRow" Margin="0,8,0,0">
                                                         <Grid.ColumnDefinitions>
@@ -591,7 +591,10 @@
                                                             <Border CornerRadius="12" Background="#0AFFFFFF" />
                                                             <Border x:Name="ModeThumb" CornerRadius="10" Margin="2" Width="40" HorizontalAlignment="Left" Background="#FF9F0A">
                                                                 <Border.RenderTransform>
-                                                                    <TranslateTransform x:Name="ModeThumbShift" />
+                                                                    <TransformGroup>
+                                                                        <ScaleTransform x:Name="ModeThumbScale" />
+                                                                        <TranslateTransform x:Name="ModeThumbShift" />
+                                                                    </TransformGroup>
                                                                 </Border.RenderTransform>
                                                             </Border>
                                                             <StackPanel Orientation="Horizontal" Margin="2,0">
@@ -687,7 +690,7 @@
                                                 </c:QuickToggle>
                                                 <c:QuickToggle x:Name="AwakeTile" Grid.Column="4" Grid.ColumnSpan="3" Style="{StaticResource ToolHero}" Tag="awake" Glyph="&#xE7B3;" Label="Keep awake"
                                                                ToolTip="Keep the PC awake">
-                                                    <TextBlock x:Name="AwakeSub" Text="Off" FontSize="10" Opacity="0.6" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="AwakeSub" Text="Off" FontSize="10.5" Opacity="0.8" TextTrimming="CharacterEllipsis" />
                                                 </c:QuickToggle>
                                                 <c:QuickToggle Grid.Row="2" Grid.ColumnSpan="3" Style="{StaticResource ToolKey}" Tag="clipboard" Glyph="&#xF0E3;" Label="Clip history" Keys="Win+V"
                                                                ToolTip="Clipboard history (Win+V) · right-click: Pixo's clipboard" />

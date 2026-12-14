@@ -245,10 +245,12 @@ public partial class NotchWindow
         // ── the colour itself, on a quiet card: its swatch, its code (click to copy), Auto ──
         var card = new Border
         {
-            Margin = new Thickness(0, 8, 0, 0), Height = 44, Padding = new Thickness(6, 0, 10, 0), CornerRadius = new CornerRadius(_cyber ? 2 : 12),
+            Margin = new Thickness(0, 8, 0, 0), Height = 50, Padding = new Thickness(6, 0, 8, 0), CornerRadius = new CornerRadius(_cyber ? 2 : 12),
             Background = StudioSurface, BorderBrush = StudioLine, BorderThickness = new Thickness(1),
         };
         var readout = new Grid();
+        readout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(29) });
+        readout.RowDefinitions.Add(new RowDefinition());
         readout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         readout.ColumnDefinitions.Add(new ColumnDefinition());
         readout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -258,23 +260,43 @@ public partial class NotchWindow
             Width = 32, Height = 32, CornerRadius = new CornerRadius(_cyber ? 2 : 6), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
             BorderBrush = Frozen(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), Background = _orbFill,
         };
+        Grid.SetRowSpan(_orb, 2);
         readout.Children.Add(_orb);
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 6, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        var text = new Grid { Margin = new Thickness(8, 0, 4, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         _copyHost = text;
-        var hexRow = new StackPanel { Orientation = Orientation.Horizontal };
-        _hex = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, Typography = { NumeralAlignment = FontNumeralAlignment.Tabular } };
+        var hexRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        _hex = new TextBlock { FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeights.SemiBold, Typography = { NumeralAlignment = FontNumeralAlignment.Tabular } };
         _copyGlyph = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = DimBrush, Margin = new Thickness(6, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
-        hexRow.Children.Add(_hex);
+        DockPanel.SetDock(_copyGlyph, Dock.Right);
         hexRow.Children.Add(_copyGlyph);
+        hexRow.Children.Add(_hex);
         _paintHint = new TextBlock { FontSize = 11, Foreground = DimBrush, TextTrimming = TextTrimming.CharacterEllipsis };
         text.Children.Add(hexRow);
-        text.Children.Add(_paintHint);
-        text.MouseLeftButtonUp += (_, e) => { e.Handled = true; try { Clipboard.SetText(ToHex(CurrentStudioColor())); FlashCopied(); } catch { } };
-        text.MouseEnter += (_, _) => { ShowTip(text, Loc.T("Click to copy the colour code")); _copyGlyph.Opacity = 1; };
-        text.MouseLeave += (_, _) => _copyGlyph.Opacity = 0;
+        // Let the explanation use the space below the Auto button too.
+        Grid.SetColumn(_paintHint, 1);
+        Grid.SetColumnSpan(_paintHint, 2);
+        Grid.SetRow(_paintHint, 1);
+        _paintHint.Margin = new Thickness(8, 0, 0, 0);
+        readout.Children.Add(_paintHint);
+        // Both lines keep the original copy action, including the part under Auto.
+        foreach (FrameworkElement line in new FrameworkElement[] { text, _paintHint })
+        {
+            line.Cursor = Cursors.Hand;
+            line.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                try { Clipboard.SetText(ToHex(CurrentStudioColor())); FlashCopied(); } catch { }
+            };
+            line.MouseEnter += (_, _) =>
+            {
+                ShowTip(line, line == _paintHint ? _paintHint.Text : Loc.T("Click to copy the colour code"));
+                _copyGlyph.Opacity = 1;
+            };
+            line.MouseLeave += (_, _) => _copyGlyph.Opacity = 0;
+        }
         Grid.SetColumn(text, 1);
         readout.Children.Add(text);
-        _autoChip = new Button { Content = Loc.T("Auto"), Height = 24, FontSize = 11, Padding = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        _autoChip = new Button { Content = Loc.T("Auto"), Height = 21, FontSize = 11, Padding = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
         _autoChip.Style = (Style)FindResource("Capsule");
         _autoChip.Click += (_, _) => ToggleAuto();
         _autoChip.MouseEnter += (_, _) => ShowTip(_autoChip, Loc.T("Let the notch choose this one (the app's colour, the theme's own)"));
@@ -342,7 +364,7 @@ public partial class NotchWindow
         {
             if (token != _copiedToken) return;
             _copyGlyph.Text = "";
-            _copyGlyph.Opacity = _copyHost.IsMouseOver ? 1 : 0;
+            _copyGlyph.Opacity = _copyHost.IsMouseOver || _paintHint.IsMouseOver ? 1 : 0;
             RefreshStudio();
         });
     }

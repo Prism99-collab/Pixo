@@ -6,7 +6,7 @@
     <Application.Resources>
 
         <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-        <SolidColorBrush x:Key="Dim" Color="#8CFFFFFF" />
+        <SolidColorBrush x:Key="Dim" Color="#C4FFFFFF" />
         <SolidColorBrush x:Key="Tile" Color="#26262A" />
 
         <QuarticEase x:Key="OutEase" EasingMode="EaseOut" />
@@ -104,7 +104,7 @@
                                 <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="16"
                                            Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
-                            <TextBlock Text="{TemplateBinding Label}" FontSize="11" Foreground="#A6FFFFFF" Margin="0,4,0,0"
+                            <TextBlock Text="{TemplateBinding Label}" FontSize="11" FontWeight="Medium" Foreground="#D4FFFFFF" Margin="0,4,0,0"
                                        HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="64" />
                         </StackPanel>
                         <ControlTemplate.Triggers>
@@ -242,7 +242,7 @@
                                 </Grid>
                             </Grid>
                             <Grid Margin="0,4,0,0">
-                                <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="10" Foreground="White" Opacity="0.7"
+                                <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="10.5" Foreground="White" Opacity="0.82"
                                            HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="66" />
                                 <TextBlock x:Name="KeysText" Text="{TemplateBinding Keys}" FontSize="10" FontWeight="SemiBold" Foreground="White" Opacity="0"
                                            HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="66" />

@@ -37,11 +37,8 @@ public partial class NotchWindow
 
     // swipe state
     bool _maybeSwipe, _swiping;
-    double _swipeBase, _swipeVelocity, _lastMoveX;
-    DateTime _lastMoveAt;
+    double _swipeBase, _swipeVelocity, _lastMoveX, _lastMoveMs;
     Point _downPos;
-    DateTime _downAt;
-    double _hwheel;
     DateTime _lastWheelPage;
 
     // system page
@@ -121,10 +118,9 @@ public partial class NotchWindow
         for (int i = 0; i < PageNames.Length; i++)
         {
             int idx = i;
-            var glyph = Glyph(PageGlyphs[i], 10, Brushes.White);
+            var glyph = Glyph(PageGlyphs[i], 11, Brushes.White);
             glyph.HorizontalAlignment = HorizontalAlignment.Center;
-            glyph.RenderTransformOrigin = new Point(0.5, 0.5);
-            glyph.RenderTransform = new TransformGroup { Children = { new ScaleTransform(), new TranslateTransform() } };
+            glyph.VerticalAlignment = VerticalAlignment.Center;
             var icon = new Border { Width = 28, Height = 18, Background = Brushes.Transparent, Child = glyph, Opacity = 0.5 };
             var hit = new Border { Background = Brushes.Transparent, Padding = new Thickness(0), Child = icon, Cursor = Cursors.Hand };
             hit.MouseLeftButtonUp += (_, e) => { GoToPage(idx); e.Handled = true; };
@@ -151,7 +147,7 @@ public partial class NotchWindow
             {
                 Width = 26, Height = 17, Child = _barPlate,
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = Dots.Margin,
-                IsHitTestVisible = false, RenderTransform = new TranslateTransform(), Opacity = 0,
+                IsHitTestVisible = false, RenderTransform = new TransformGroup { Children = { _barScale, _barShift } }, Opacity = 0,
             };
             Grid.SetRow(_barLit, Grid.GetRow(Dots));
             bottom.Children.Insert(bottom.Children.IndexOf(Dots), _barLit);
@@ -237,6 +233,8 @@ public partial class NotchWindow
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
         if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
         if (changed && _page == CallsPage && _call != null) _leftCallsPage = true; // you moved on: the next opening stays where you are
+        if (_swiping) StopDrag();
+        int token = ++_fadeToken; // even an instant jump supersedes queued work
         ProxyEnd(); // a page borrowed for the last move goes home first (nothing on screen changes)
         // passing through (sliding over the bar, a fast wheel): only the page you stop on gets its refresh
         var nowAt = DateTime.UtcNow;
@@ -250,17 +248,18 @@ public partial class NotchWindow
         int passing = PageAtPos(Math.Clamp(PagePos(page) - dir, 0, VisiblePageCount - 1));
         // fading in place (a click, a key, the wheel) only the page you go to is seen: the one beside it stays asleep
         // (waking it laid out and drew a whole page nobody saw, in the first frame of the move)
-        bool fadeInPlace = !instant && changed && velocity == 0 && !_scrubbing && !_settings.PageSlide;
+        bool fadeInPlace = !instant && changed && !_swipeLanding && !_scrubbing && !_settings.PageSlide;
         // a page more than one away (a click three icons along) slides in from right beside the page you're on, a
         // single page's trip (the pages between are asleep: they'd pass as empty space). It used to jump half a page
         // short and flash the strip in, a flicker.
-        bool farSlide = !instant && changed && velocity == 0 && !_scrubbing && _settings.PageSlide && Math.Abs(PagePos(page) + PagesShift.X / PageWidth) > 1.4;
-        if (fadeInPlace || farSlide) PageAwake(page); else PageAwake(page, passing);
-        // stopping here (a click, a key, the wheel; not passing through, not a swipe): the page is brought up to date
-        // first, out of view, and the move starts once it's laid out. It arrives complete and moves as one piece:
+        bool farSlide = !instant && changed && !_swipeLanding && (_scrubbing || _settings.PageSlide) && Math.Abs(PagePos(page) + PagesShift.X / PageWidth) > 1.4;
+        if (instant || fadeInPlace || farSlide || _swipeLanding) PageAwake(page); else PageAwake(page, passing);
+        // On repeat visits, defer the expensive Flow rebuild until landing. Other direct picks refresh
+        // out of view, and the move starts once the page is laid out. It arrives complete and moves as one piece:
         // nothing in it redraws or slides into place once it has landed (the refresh used to wait for the landing,
         // then redrew the page in view: it changed shape a moment after it stopped)
-        bool readyFirst = !instant && changed && !quick && velocity == 0 && !_scrubbing;
+        bool readyFirst = !instant && changed && !quick && !_swipeLanding && !_scrubbing
+            && (page != WorkPage || !_pagesShownOnce.Contains(page));
         if (readyFirst)
         {
             _pageShowSoon.Stop();
@@ -270,17 +269,23 @@ public partial class NotchWindow
             try { OnPageShown(page); } finally { _lateShow = false; }
             if (FrameLog != null && prep.ElapsedMilliseconds >= 12) Services.AppLog.Write($"page {PageNames[page]}: ready in {prep.ElapsedMilliseconds} ms");
         }
-        if (!instant && changed) { if (fadeInPlace) PageCache(true, page, from); else if (farSlide) PageCache(true, page); else PageCache(true, passing, page); }
-        if (instant) { _pageX.Snap(-PagePos(page) * PageWidth); PagesShift.X = _pageX.Value; PagesSleep(); }
+        if (!instant && changed)
+        {
+            // A scrub may pass every tab before a single spring settles. Keep
+            // bitmaps for the viewport and the two endpoints, not the trail.
+            if (_pageCached.Count > 2) TrimPageCache(from, page);
+            if (fadeInPlace || _swipeLanding) PageCache(true, page, from);
+            else if (farSlide) PageCache(true, page);
+            else PageCache(true, passing, page);
+        }
+        if (instant) { PageCache(false); _pageX.Snap(-PagePos(page) * PageWidth); PagesShift.X = _pageX.Value; PagesSleep(); }
         else if (fadeInPlace)
         {
-            int token = ++_fadeToken;
             if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) FadeTo(page, dir); });
             else FadeTo(page, dir);
         }
         else
         {
-            int token = ++_fadeToken;
             void Slide()
             {
                 ProxyEnd();
@@ -303,9 +308,17 @@ public partial class NotchWindow
         }
         var sw = FrameLog != null ? System.Diagnostics.Stopwatch.StartNew() : null;
         BusyWith($"page {page}: the bar");
-        UpdateDots(animate: true);
+        UpdateDots(animate: !instant);
         double tDots = sw?.Elapsed.TotalMilliseconds ?? 0;
-        if (changed && quick) ShowPageSoon(); else if (changed && !readyFirst) { _pageShowSoon.Stop(); ShowPageNowOrLanded(page); }
+        if (changed && !readyFirst)
+        {
+            if (!_swipeLanding && (quick || fadeInPlace)) ShowPageSoon();
+            else
+            {
+                _pageShowSoonTimer?.Stop();
+                ShowPageNowOrLanded(page);
+            }
+        }
         double tShown = sw?.Elapsed.TotalMilliseconds ?? 0;
         BusyWith($"page {page}: arriving");
         // (no rows trailing in one after another any more: the page moves as one piece, nothing in it shifts)
@@ -338,7 +351,7 @@ public partial class NotchWindow
     /// <summary>The strip's pages and the bar's icons, in <see cref="PageOrder"/>; the current page stays in view.</summary>
     void OrderPages()
     {
-        ProxyEnd();
+        ResetPageMotion();
         _pageOrder = null;
         var els = PageOrder.Select(p => (UIElement?)_pageCells[p] ?? _pageEls[p]).Where(e => e != null).ToList();
         foreach (var e in els) PagesStrip.Children.Remove(e);
@@ -383,8 +396,10 @@ public partial class NotchWindow
     void ProxyEnd()
     {
         if (_proxy == null || _proxyT == null) return;
-        double dx = _proxyT.X;
+        // Discard the decorative fade offset before restoring the real slot.
         _proxyT.BeginAnimation(TranslateTransform.XProperty, null);
+        double dx = _proxyT.X;
+        _proxySlide = false;
         _proxy.RenderTransform = null;
         _proxy.BeginAnimation(OpacityProperty, null);
         _proxy.Opacity = 1;
@@ -472,6 +487,19 @@ public partial class NotchWindow
         }
     }
 
+    void TrimPageCache(int from, int to)
+    {
+        double at = Math.Clamp(-PagesShift.X / PageWidth, 0, VisiblePageCount - 1);
+        int left = PageAtPos((int)at), right = PageAtPos((int)Math.Ceiling(at));
+        for (int i = _pageCached.Count - 1; i >= 0; --i)
+        {
+            var el = _pageCached[i];
+            if (el == _pageEls[from] || el == _pageEls[to] || el == _pageEls[left] || el == _pageEls[right]) continue;
+            el.CacheMode = null;
+            _pageCached.RemoveAt(i);
+        }
+    }
+
     void UpdateDots(bool animate)
     {
         PageTitle.Text = HeaderName(_page);
@@ -482,27 +510,33 @@ public partial class NotchWindow
         bool cy = _cyber;
         // Neon: a touch tighter and higher (clear of the frame's step), cyan icons, the page on a slanted solid plate
         double cell = Math.Min(cy ? 24 : 28, _dotW); // (many pages: narrower, see ApplyPageVisibility)
-        var margin = new Thickness(0, cy ? 0 : 2, 0, cy ? 3 : 1);
+        var margin = new Thickness(0, 0, 0, cy ? 4 : 2);
         if (Dots.Margin != margin) Dots.Margin = margin;
-        Brush idle = cy ? CyCyanBrush : Brushes.White, onIcon = cy ? Frozen(CyNight) : litBrush;
-        var t = TimeSpan.FromMilliseconds(animate && !Eco ? 200 : 1);
+        Brush idle = cy ? CyCyanBrush : Brushes.White, onIcon = cy ? litBrush : Brushes.White;
+        var t = TimeSpan.FromMilliseconds(140);
         for (int i = 0; i < _dots.Count; i++)
         {
             bool on = i == _page;
             _dots[i].Width = cell;
             if (_dots[i].Child is TextBlock g) g.Foreground = on ? onIcon : idle;
             double o = on ? 1 : _barHover == i ? BarHot : BarRest;
-            if (animate) _dots[i].BeginAnimation(OpacityProperty, new DoubleAnimation(o, t));
-            else { _dots[i].BeginAnimation(OpacityProperty, null); _dots[i].Opacity = o; }
+            if (animate && !Eco && Math.Abs(_dots[i].Opacity - o) > 0.01)
+                _dots[i].BeginAnimation(OpacityProperty, new DoubleAnimation(o, t));
+            else if (!animate || Eco || _dots[i].HasAnimatedProperties)
+            {
+                _dots[i].BeginAnimation(OpacityProperty, null);
+                _dots[i].Opacity = o;
+            }
         }
         if (_barLit != null && _barPlate != null)
         {
-            _barLit.Height = cy ? 16 : 17;
+            _barLit.Width = BarCap;
+            _barLit.Height = cy ? 16 : 18;
             _barLit.Margin = margin;
             bool white = lit == Colors.White;
-            _barPlate.Background = Frozen(A(lit, (byte)(cy ? 0xF0 : white ? 0x1C : 0x2C)));
-            _barPlate.BorderBrush = cy ? null : Frozen(A(lit, (byte)(white ? 0x26 : 0x44)));
-            _barPlate.BorderThickness = new Thickness(cy ? 0 : 1);
+            _barPlate.Background = Frozen(A(lit, (byte)(cy ? 0x26 : white ? 0x32 : 0x70)));
+            _barPlate.BorderBrush = Frozen(A(lit, (byte)(white ? 0x58 : 0xCC)));
+            _barPlate.BorderThickness = new Thickness(1);
             _barPlate.CornerRadius = new CornerRadius(cy ? 0 : 8.5);
             _barPlate.RenderTransform = cy ? new SkewTransform(-18, 0) : null;
         }
@@ -514,24 +548,6 @@ public partial class NotchWindow
             _barTagText.Foreground = cy ? litBrush : Brushes.White;
             _barTagText.FontStretch = cy ? FontStretches.SemiCondensed : FontStretches.Normal;
         }
-        // the page you land on pops: it squashes in, springs past its size and settles, with a little hop
-        if (animate && !Eco && _barShown != _page && _page < _dots.Count && _dots[_page].Child is TextBlock pg && pg.RenderTransform is TransformGroup tg)
-        {
-            var pop = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(460) };
-            pop.KeyFrames.Add(new LinearDoubleKeyFrame(0.92, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-            pop.KeyFrames.Add(new EasingDoubleKeyFrame(1.06, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(170)), new CubicEase { EasingMode = EasingMode.EaseOut }));
-            pop.KeyFrames.Add(new EasingDoubleKeyFrame(0.98, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(300)), new SineEase { EasingMode = EasingMode.EaseInOut }));
-            pop.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(460)), new SineEase { EasingMode = EasingMode.EaseOut }));
-            var hop = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(380) };
-            hop.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-            hop.KeyFrames.Add(new EasingDoubleKeyFrame(-2.5, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(150)), new CubicEase { EasingMode = EasingMode.EaseOut }));
-            hop.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(380)), new CubicEase { EasingMode = EasingMode.EaseOut }));
-            var sc = (ScaleTransform)tg.Children[0];
-            sc.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
-            sc.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
-            ((TranslateTransform)tg.Children[1]).BeginAnimation(TranslateTransform.YProperty, hop);
-        }
-        _barShown = _page;
         PlaceBarLit(animate);
     }
 
@@ -541,11 +557,11 @@ public partial class NotchWindow
     static readonly string[] PageGlyphs = { "\uE80F", "\uE7F4", "\uE90F", "\uE8C8", "\uE790", "\uE713", "\uE717", "\uE821", "\uE721", "\uE756", "\uE8AB", "\uE706", "\uE9D9", "\uE8D6", "\uE896", "\uE8EA", "\uEC7A" };
 
     Border? _barLit, _barPlate, _barTag;
-    int _barShown = -1;
+    readonly ScaleTransform _barScale = new();
+    readonly TranslateTransform _barShift = new();
     double _barL, _barW, _fromL, _fromR, _toL, _toR;
-    int _barDir;
 
-    /// <summary>Drives the capsule's move (0 → 1): its two edges travel on their own curves, so it stretches like a drop.</summary>
+    /// <summary>Drives the capsule's move (0 → 1): a short glide with a bounded stretch.</summary>
     static readonly DependencyProperty BarTProperty = DependencyProperty.Register("BarT", typeof(double), typeof(NotchWindow),
         new PropertyMetadata(0.0, (d, e) => ((NotchWindow)d).BarStep((double)e.NewValue)));
 
@@ -564,38 +580,32 @@ public partial class NotchWindow
     {
         if (_barLit == null) return;
         _barL = l; _barW = w;
-        ((TranslateTransform)_barLit.RenderTransform).X = l;
-        _barLit.Width = w;
+        _barShift.X = l;
+        _barScale.ScaleX = w / _barLit.Width; // render only, no measure/arrange per frame
     }
-
-    static double BackOut(double x, double s) { x = Math.Clamp(x, 0, 1) - 1; return 1 + x * x * ((s + 1) * x + s); }
 
     void BarStep(double p)
     {
-        // the leading edge darts ahead with a small overshoot, the trailing edge lets go a beat later and catches up
-        double lead = BackOut(p / 0.6, 1.1), trail = BackOut((p - 0.18) / 0.82, 0.7);
-        double l, r;
-        if (_barDir >= 0) { r = _fromR + (_toR - _fromR) * lead; l = _fromL + (_toL - _fromL) * trail; }
-        else { l = _fromL + (_toL - _fromL) * lead; r = _fromR + (_toR - _fromR) * trail; }
-        double w = Math.Max(BarCap * 0.7, r - l);
-        SetBar(l, w);
+        double t = 1 - Math.Pow(1 - Math.Clamp(p, 0, 1), 3);
+        double left = _fromL + (_toL - _fromL) * t;
+        double right = _fromR + (_toR - _fromR) * t;
+        // Even across the full strip the highlight stays local to one icon.
+        double extra = 4 * t * (1 - t) * Math.Min(4, Math.Abs(_toL - _fromL) * .18);
+        SetBar(left - extra / 2, right - left + extra);
     }
 
-    /// <summary>While you swipe the pages, the capsule leans and stretches towards the page coming in.</summary>
     void BarFollow(double f)
     {
         if (_barLit == null || Eco) return;
         int n = VisiblePageCount;
         f = Math.Clamp(f, 0, Math.Max(0, n - 1));
-        int a = (int)Math.Floor(f), b = Math.Min(a + 1, n - 1);
-        double t = f - a;
+        int a = (int)f, b = Math.Min(a + 1, n - 1);
         if (BarSpanOf(PageAtPos(a)) is not { } sa || BarSpanOf(PageAtPos(b)) is not { } sb) return;
-        double lead = 1 - Math.Pow(1 - Math.Min(1, t * 1.6), 2), trail = Math.Pow(Math.Max(0, (t - 0.35) / 0.65), 1.6);
-        double r = sa.R + (sb.R - sa.R) * lead, l = sa.L + (sb.L - sa.L) * trail;
-        BeginAnimation(BarTProperty, null);
-        SetBar(l, Math.Max(BarCap * 0.7, r - l));
+        double t = f - a, extra = 16 * t * (1 - t);
+        SetBar(sa.L + (sb.L - sa.L) * t - extra / 2, BarCap + extra);
     }
-    double BarRest => _cyber ? 0.55 : 0.5;
+
+    double BarRest => _cyber ? 0.83 : 0.69;
     double BarHot => _cyber ? 1 : 0.9;
     TextBlock _barTagText = new();
     int _barHover = -1;
@@ -610,8 +620,7 @@ public partial class NotchWindow
         if (animate && !Eco && !first && (Math.Abs(to.L - _barL) > 0.5 || Math.Abs(to.R - (_barL + _barW)) > 0.5))
         {
             _fromL = _barL; _fromR = _barL + _barW; _toL = to.L; _toR = to.R;
-            _barDir = _toL + _toR >= _fromL + _fromR ? 1 : -1;
-            BeginAnimation(BarTProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(520)));
+            BeginAnimation(BarTProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
         }
         else { BeginAnimation(BarTProperty, null); SetBar(to.L, BarCap); }
         if (first) _barLit.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 180)));
@@ -625,12 +634,12 @@ public partial class NotchWindow
 
     System.Windows.Threading.DispatcherTimer MakePageShowSoon()
     {
-        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(170) };
+        var t = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(180) };
         t.Tick += (_, _) =>
         {
             t.Stop();
-            if (_scrubbing) { t.Start(); return; }
-            if (_settings.PageSlide) { ShowPageNowOrLanded(_page); return; }
+            if (_scrubbing || _swiping) { t.Start(); return; }
+            if (_animating || _settings.PageSlide) { ShowPageNowOrLanded(_page); return; }
             // fading: the fade is over by now; the page is brought up to date in place, without an entrance
             _showAfterMove = -1;
             _lateShow = _pagesShownOnce.Contains(_page);
@@ -658,7 +667,7 @@ public partial class NotchWindow
     /// <summary>The motion has settled: the page you landed on gets its refresh.</summary>
     void ShowLandedPage()
     {
-        if (_showAfterMove < 0) return;
+        if (_showAfterMove < 0 || _pageShowSoonTimer?.IsEnabled == true) return;
         int page = _showAfterMove;
         _showAfterMove = -1;
         if (page != _page) return;
@@ -691,8 +700,8 @@ public partial class NotchWindow
             {
                 bool held = (DateTime.UtcNow - _scrubDownAt).TotalMilliseconds > 220;
                 if (Math.Abs(at.X - _scrubFrom.X) < 6 && !held) return;
+                if (!Dots.CaptureMouse()) { EndScrub(); return; }
                 _scrubbing = true;
-                Dots.CaptureMouse();
             }
             if (PageAtBarX(at.X) is int page && page != _page)
             {
@@ -798,13 +807,17 @@ public partial class NotchWindow
         if (FindParent<PillSlider>(from) != null || FindParent<ColorWheel>(from) != null || FindParent<System.Windows.Controls.Primitives.TextBoxBase>(from) != null) { _maybeSwipe = false; return; }
         _maybeSwipe = true;
         _downPos = e.GetPosition(Pager);
-        _downAt = DateTime.UtcNow;
     }
 
     void OnPagerMove(object sender, MouseEventArgs e)
     {
         if (!_maybeSwipe || _dragOut) return;
-        if (e.LeftButton != MouseButtonState.Pressed) { _maybeSwipe = false; return; }
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _maybeSwipe = false;
+            if (_swiping) EndSwipe(0, 0);
+            return;
+        }
         var p = e.GetPosition(Pager);
         double dx = p.X - _downPos.X, dy = p.Y - _downPos.Y;
         if (!_swiping)
@@ -812,40 +825,80 @@ public partial class NotchWindow
             if (Mouse.Captured is PillSlider or ColorWheel) { _maybeSwipe = false; return; }
             if (TouchSwipeUpToClose(dx, dy)) { e.Handled = true; return; }
             if (Math.Abs(dx) < 8 || Math.Abs(dx) < Math.Abs(dy) * 1.2) return;
+            if (!Pager.CaptureMouse()) { _maybeSwipe = false; return; }
             _swiping = true;
+            ++_fadeToken;
+            double left = _barL, width = _barW;
+            BeginAnimation(BarTProperty, null);
+            if (width > 0) SetBar(left, width);
             _swipeMoves = 0; _swipeWorst = 0; _swipeFrames = 0; _swipeFrameWorst = 0; _swipeClock.Restart();
-            _dragX = PagesShift.X;
-            Pager.CaptureMouse(); // steals capture from any button, so it won't "click"
             ProxyEnd();
-            _pageX.Active = false; // the finger drives the strip now
-            PageAwake(StepPage(-1), StepPage(1));
-            PageCache(true, _page, StepPage(-1), StepPage(1)); // the page under the finger and both neighbours
-            _swipeBase = PagesShift.X + PagePos(_page) * PageWidth; // grab mid-flight without a jump
+            _pageX.Active = false;
+            _dragX = PagesShift.X;
+            _swipeBase = PagesShift.X + PagePos(_page) * PageWidth;
+            _dragNeighbor = -1;
+            PageCache(true, _page);
             _lastMoveX = p.X;
-            _lastMoveAt = DateTime.UtcNow;
+            _lastMoveMs = 0;
             _swipeVelocity = 0;
         }
-        var now = DateTime.UtcNow;
-        double moveMs = (now - _lastMoveAt).TotalMilliseconds;
+        double now = _swipeClock.Elapsed.TotalMilliseconds;
+        double moveMs = now - _lastMoveMs;
         if (_swipeMoves++ > 0) _swipeWorst = Math.Max(_swipeWorst, moveMs);
-        if (moveMs > 0)
+        if (moveMs >= 1)
         {
             double instant = (p.X - _lastMoveX) / moveMs * 1000; // px/s
             _swipeVelocity = _swipeVelocity * 0.35 + instant * 0.65;
             _lastMoveX = p.X;
-            _lastMoveAt = now;
+            _lastMoveMs = now;
         }
-        dx += _swipeBase;
-        double x = -PagePos(_page) * PageWidth + dx;
-        double min = -(VisiblePageCount - 1) * PageWidth;
-        if (x > 0) x *= 0.3;                       // rubber band at the ends
-        else if (x < min) x = min + (x - min) * 0.3;
+        double x = DragPosition(dx + _swipeBase);
         // the strip goes there on the next frame, not right now: a mouse reports far more often than the screen
         // draws, and moving the strip on each report (with no frame clock running) drew it at the mouse's uneven
         // pace. On the frame clock, a drag moves exactly like every other page move.
         _dragX = x;
         StartAnimating();
         e.Handled = true;
+    }
+
+    int _dragNeighbor = -1;
+
+    double DragPosition(double dx)
+    {
+        // One gesture can only land one page away. Wake the side actually revealed.
+        int pos = PagePos(_page);
+        int dir = -Math.Sign(dx);
+        bool edge = pos + dir < 0 || pos + dir >= VisiblePageCount;
+        if (!edge && dir != 0 && _dragNeighbor != pos + dir)
+        {
+            _dragNeighbor = pos + dir;
+            int neighbor = PageAtPos(_dragNeighbor);
+            PageAwake(neighbor);
+            PageCache(true, neighbor);
+        }
+        return -pos * PageWidth + Math.Clamp(dx * (edge ? 0.3 : 1), -PageWidth, PageWidth);
+    }
+
+    void StopDrag()
+    {
+        _maybeSwipe = _swiping = false;
+        _pageX.Active = true;
+        if (Pager.IsMouseCaptured) Pager.ReleaseMouseCapture();
+    }
+
+    void ResetPageMotion()
+    {
+        ++_fadeToken;
+        StopDrag();
+        if (_scrubDown || _scrubbing) EndScrub();
+        _pageShowSoonTimer?.Stop();
+        _showAfterMove = -1;
+        ProxyEnd();
+        _pageX.Snap(-PagePos(_page) * PageWidth);
+        PagesShift.X = _pageX.Value;
+        PageCache(false);
+        PagesSleep();
+        PlaceBarLit(false);
     }
 
     void OnPagerUp(object sender, MouseButtonEventArgs e)
@@ -855,7 +908,9 @@ public partial class NotchWindow
         var p = e.GetPosition(Pager);
         double dx = p.X - _downPos.X + _swipeBase;
         // a pause before releasing means "no fling"
-        double velocity = (DateTime.UtcNow - _lastMoveAt).TotalMilliseconds > 80 ? 0 : _swipeVelocity;
+        double velocity = _swipeClock.Elapsed.TotalMilliseconds - _lastMoveMs > 80 ? 0 : _swipeVelocity;
+        // A final move and release can both arrive between two render callbacks.
+        PagesShift.X = DragPosition(dx);
         e.Handled = true;
         EndSwipe(dx, velocity);
     }
@@ -867,11 +922,10 @@ public partial class NotchWindow
 
     void EndSwipe(double dx, double velocity)
     {
-        _swiping = false;
+        StopDrag();
         double each = _swipeFrames > 0 ? _swipeClock.ElapsedMilliseconds / (double)_swipeFrames : 0;
         if (_swipeFrames > 5 && (FrameLog != null || _swipeFrameWorst >= 40 || each > 1000.0 / Math.Max(60, _refreshHz) * 1.6))
             Services.AppLog.Write($"swipe: {_swipeClock.ElapsedMilliseconds} ms, {_swipeFrames} frames ({each:0.0} ms each, longest {_swipeFrameWorst:0} ms), {_swipeMoves} pointer moves (longest wait {_swipeWorst:0} ms), from page {_page}");
-        if (Pager.IsMouseCaptured) Pager.ReleaseMouseCapture();
         // project where the flick would coast to, then pick the nearest page
         int pos = PagePos(_page);
         double projected = -pos * PageWidth + dx + velocity * 0.18;

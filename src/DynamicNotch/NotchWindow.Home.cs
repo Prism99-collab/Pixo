@@ -701,7 +701,7 @@ public partial class NotchWindow
     static readonly Brush Green = Frozen(Color.FromRgb(0x30, 0xD1, 0x58));
     static readonly Brush Red = Frozen(Color.FromRgb(0xFF, 0x45, 0x3A));
     static readonly Brush Purple = Frozen(Color.FromRgb(0x5E, 0x5C, 0xE6));
-    static readonly Brush DimBrush = Frozen(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
+    static readonly Brush DimBrush = Frozen(Color.FromArgb(0xBC, 0xFF, 0xFF, 0xFF));
 
     static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 

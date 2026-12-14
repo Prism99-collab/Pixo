@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 
 namespace DynamicNotch;
@@ -18,10 +19,15 @@ public partial class NotchWindow
     int _headLastPos;
     bool _clusterFolded;
     readonly Dictionary<Button, Thickness> _clusterMargins = new();
+    readonly ScaleTransform _clusterPlate = new();
+    readonly TranslateTransform _clusterCorner = new();
 
     void WireHeader()
     {
         _clusterRow = QuickCluster.Children.OfType<StackPanel>().FirstOrDefault();
+        ClusterRound.RenderTransformOrigin = ClusterCut.RenderTransformOrigin = new Point(1, .5);
+        ClusterRound.RenderTransform = ClusterCut.RenderTransform = _clusterPlate;
+        ClusterTick.RenderTransform = _clusterCorner;
         QuickCluster.MouseEnter += (_, _) => ClusterFold(false);
         QuickCluster.MouseLeave += (_, _) => After(450, ClusterFit);
         PageTitle.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -50,19 +56,47 @@ public partial class NotchWindow
     {
         if (_clusterRow == null || fold == _clusterFolded) return;
         _clusterFolded = fold;
-        var t = TimeSpan.FromMilliseconds(Eco ? 1 : fold ? 200 : 260);
-        IEasingFunction ease = fold ? new CubicEase { EasingMode = EasingMode.EaseIn } : new BackEase { Amplitude = 0.15, EasingMode = EasingMode.EaseOut };
-        foreach (var b in _clusterRow.Children.OfType<Button>())
+        // Keep the lock stationary. Layout changes once at the narrow end
+        // of the transition, while the plate and buttons animate visually.
+        double folded = LockBtn.Width + _clusterRow.Margin.Left + _clusterRow.Margin.Right;
+        double full = folded;
+        var buttons = _clusterRow.Children.OfType<Button>().Where(b => b != LockBtn).ToArray();
+        foreach (var b in buttons)
         {
-            if (ReferenceEquals(b, LockBtn)) continue; // the lock stays: it's the one that folds the others
-            if (!_clusterMargins.ContainsKey(b)) _clusterMargins[b] = b.Margin;
-            var m = _clusterMargins[b];
-            b.BeginAnimation(WidthProperty, new DoubleAnimation(fold ? 0 : 18, t) { EasingFunction = ease });
-            b.BeginAnimation(MarginProperty, new ThicknessAnimation(fold ? new Thickness(0) : m, t) { EasingFunction = ease });
-            b.BeginAnimation(OpacityProperty, new DoubleAnimation(fold ? 0 : 1, t));
-            b.IsHitTestVisible = !fold;
+            _clusterMargins.TryAdd(b, b.Margin);
+            if (b.Visibility != Visibility.Collapsed)
+                full += 18 + _clusterMargins[b].Left + _clusterMargins[b].Right;
         }
-        After((int)t.TotalMilliseconds + 20, FitTitle);
+        bool narrow = buttons.All(b => b.Width == 0);
+        void SizeButtons(bool small)
+        {
+            foreach (var b in buttons)
+            {
+                b.Width = small ? 0 : 18;
+                b.Margin = small ? new Thickness(0) : _clusterMargins[b];
+            }
+        }
+        if (!fold) SizeButtons(false);
+        foreach (var b in buttons)
+        {
+            b.IsHitTestVisible = !fold;
+            b.BeginAnimation(OpacityProperty, new DoubleAnimation(fold ? 0 : 1, TimeSpan.FromMilliseconds(Eco ? 1 : fold ? 90 : 160)));
+        }
+        var span = TimeSpan.FromMilliseconds(Eco ? 1 : fold ? 170 : 210);
+        var ease = new CubicEase { EasingMode = fold ? EasingMode.EaseIn : EasingMode.EaseOut };
+        double delta = full - folded;
+        var plate = new DoubleAnimation(narrow ? folded / full : _clusterPlate.ScaleX, fold ? folded / full : 1, span) { EasingFunction = ease };
+        var tick = new DoubleAnimation(narrow ? delta : _clusterCorner.X, fold ? delta : 0, span) { EasingFunction = ease };
+        plate.Completed += (_, _) =>
+        {
+            if (_clusterFolded != fold) return;
+            if (fold) SizeButtons(true);
+            _clusterPlate.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _clusterCorner.BeginAnimation(TranslateTransform.XProperty, null);
+            FitTitle();
+        };
+        _clusterCorner.BeginAnimation(TranslateTransform.XProperty, tick);
+        _clusterPlate.BeginAnimation(ScaleTransform.ScaleXProperty, plate);
     }
 
     /// <summary>The page's name: centred, in the room between the clock and the buttons.</summary>

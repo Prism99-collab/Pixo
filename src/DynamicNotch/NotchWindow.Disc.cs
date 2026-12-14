@@ -60,7 +60,7 @@ public partial class NotchWindow
         if (!_discListen.IsEnabled) _discListen.Start();
     }
 
-    readonly RotateTransform _armTurn = new(-30, 60, 2);
+    readonly RotateTransform _armTurn = new(-30, 58, 5);
     readonly ScaleTransform _glowBeat = new(1, 1, 44, 44);
     System.Windows.Shapes.Path? _arm;
     System.Windows.Shapes.Ellipse? _armPivot;
@@ -86,11 +86,11 @@ public partial class NotchWindow
             ArtDisc.IsVisibleChanged += (_, _) => SpinDisc();
             // the tonearm: from its pivot at the top right, down onto the record
             var armLayer = new System.Windows.Controls.Canvas { Width = 64, Height = 64, IsHitTestVisible = false, RenderTransform = _armTurn, ClipToBounds = false };
-            _arm = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 60,2 L 58.5,20 L 47,37"), StrokeThickness = 1.8, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+            _arm = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 58,5 L 57,20 L 47,37"), StrokeThickness = 1.8, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
             _armHead = new System.Windows.Shapes.Rectangle { Width = 4.5, Height = 6.5, RadiusX = 1, RadiusY = 1, RenderTransform = new RotateTransform(35, 2.25, 3.25) };
             System.Windows.Controls.Canvas.SetLeft(_armHead, 44.5); System.Windows.Controls.Canvas.SetTop(_armHead, 35);
             _armPivot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7 };
-            System.Windows.Controls.Canvas.SetLeft(_armPivot, 56.5); System.Windows.Controls.Canvas.SetTop(_armPivot, -1.5);
+            System.Windows.Controls.Canvas.SetLeft(_armPivot, 54.5); System.Windows.Controls.Canvas.SetTop(_armPivot, 1.5);
             armLayer.Children.Add(_arm); armLayer.Children.Add(_armHead); armLayer.Children.Add(_armPivot);
             ArtDisc.Children.Add(armLayer);
             DiscGlow.RenderTransform = _glowBeat;

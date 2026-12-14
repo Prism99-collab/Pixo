@@ -25,6 +25,8 @@ public partial class NotchWindow
         public readonly List<Button> Tabs = new();
         public Button? On;
         public bool Placed;
+        public readonly ScaleTransform Scale = new();
+        public readonly TranslateTransform Shift = new();
     }
 
     readonly ConditionalWeakTable<Panel, TabTrack> _tracks = new();
@@ -100,6 +102,7 @@ public partial class NotchWindow
         host.Children.Add(row);
         parent.Children.Insert(at, host);
         var t = new TabTrack { Row = row, Host = host, Track = track, Thumb = thumb };
+        thumb.RenderTransform = new TransformGroup { Children = { t.Scale, t.Shift } };
         _tracks.Add(row, t);
         row.SizeChanged += (_, _) => PlaceTrack(t, animate: false);
         row.IsVisibleChanged += (_, _) => { if (row.IsVisible) PlaceTrack(t, animate: false); };
@@ -135,18 +138,22 @@ public partial class NotchWindow
         Canvas.SetTop(t.Thumb, r.Top);
         t.Thumb.CornerRadius = new CornerRadius(_cyber ? 0 : r.Height / 2);
         bool show = t.Thumb.Opacity < 0.5;
-        if (!animate || Eco || show)
+        // Take the current rendered bounds, even if a previous move is still running.
+        // Only set the layout size once. Animate the visual back to its natural scale.
+        double width = t.Thumb.Width * t.Scale.ScaleX;
+        double left = t.Shift.X;
+        t.Shift.BeginAnimation(TranslateTransform.XProperty, null);
+        t.Scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        t.Shift.X = r.Left;
+        t.Thumb.Width = r.Width;
+        if (!animate || Eco || show || !(width > 0))
         {
-            t.Thumb.BeginAnimation(Canvas.LeftProperty, null);
-            t.Thumb.BeginAnimation(WidthProperty, null);
-            Canvas.SetLeft(t.Thumb, r.Left);
-            t.Thumb.Width = r.Width;
             t.Thumb.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(animate && !Eco ? 160 : 1)));
             return;
         }
-        var spring = new SpringEase { Damping = 0.82 };
-        var span = TimeSpan.FromMilliseconds(360);
-        t.Thumb.BeginAnimation(Canvas.LeftProperty, new DoubleAnimation(r.Left, span) { EasingFunction = spring });
-        t.Thumb.BeginAnimation(WidthProperty, new DoubleAnimation(r.Width, span) { EasingFunction = spring });
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var span = TimeSpan.FromMilliseconds(230);
+        t.Shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(left, r.Left, span) { EasingFunction = ease });
+        t.Scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(width / r.Width, 1, span) { EasingFunction = ease });
     }
 }

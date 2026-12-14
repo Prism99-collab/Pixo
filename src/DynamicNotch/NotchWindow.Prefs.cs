@@ -136,7 +136,15 @@ public partial class NotchWindow
         return PageOrder[^1];
     }
 
-    int VisiblePageCount => PageOrder.Count(i => !PageHidden(i));
+    int VisiblePageCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (int page in PageOrder) if (!PageHidden(page)) count++;
+            return count;
+        }
+    }
 
     /// <summary>The next shown page in a direction (or the same one at the ends).</summary>
     int StepPage(int dir) => PageAtPos(Math.Clamp(PagePos(_page) + dir, 0, VisiblePageCount - 1));

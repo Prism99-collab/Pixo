@@ -14,7 +14,7 @@ namespace DynamicNotch;
 public partial class NotchWindow
 {
     // the graphite ramp: four steps of one neutral, a hair warm (so it never reads blue on a cold screen)
-    static readonly Color MinInk = Color.FromRgb(0xEC, 0xEB, 0xE8), MinSoft = Color.FromArgb(0x99, 0xEC, 0xEB, 0xE8),
+    static readonly Color MinInk = Color.FromRgb(0xEC, 0xEB, 0xE8), MinSoft = Color.FromArgb(0xCB, 0xEC, 0xEB, 0xE8),
         MinLine = Color.FromArgb(0x17, 0xEC, 0xEB, 0xE8), MinStep = Color.FromArgb(0x0F, 0xEC, 0xEB, 0xE8);
 
     /// <summary>A quiet theme: no glow, no background, no bounce (Mono, Minimal).</summary>
@@ -24,7 +24,7 @@ public partial class NotchWindow
     Color MinimalMapIf(Color c) => _look is { Quiet: true } l ? l.Map(c) : c;
 
     // Mono: pure black, pure white, and white at three strengths between
-    static readonly Color MonoInk = Colors.White, MonoSoft = Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF),
+    static readonly Color MonoInk = Colors.White, MonoSoft = Color.FromArgb(0xC4, 0xFF, 0xFF, 0xFF),
         MonoLine = Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF), MonoStep = Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF);
 
     /// <summary>Greys become true neutrals; colours keep two thirds of their saturation, so only warnings stand out.</summary>

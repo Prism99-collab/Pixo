@@ -25,7 +25,7 @@ public partial class NotchWindow
         Color Lit, Color Label, Color Line, Color Prompt, Color Glyph, Color? Scan, Arrival Arrive, double RowRadius);
 
     LaunchSkin? _skin;
-    string? _skinFor;
+    (string Theme, Color Accent, string? Brew) _skinFor;
 
     /// <summary>The look for the theme in use (made once per theme and accent).</summary>
     LaunchSkin Skin
@@ -33,8 +33,10 @@ public partial class NotchWindow
         get
         {
             string key = _cyber ? "neon" : ThemeKey;
-            var brew = _look?.Coffee ?? BrewNow(DateTime.Now);
-            string id = key + "|" + _accent + (key == "coffee" ? "|" + brew.Key : ""); // (Coffee: the brew the notch wears)
+            // Called repeatedly while building rows. Avoid formatting a color
+            // and allocating a new string on each cache hit.
+            var brew = key == "coffee" ? _look?.Coffee ?? BrewNow(DateTime.Now) : null;
+            var id = (key, _accent, brew?.Key);
             if (_skin != null && _skinFor == id) return _skin;
             _skinFor = id;
             return _skin = key switch
@@ -42,13 +44,13 @@ public partial class NotchWindow
                 "neon" => new LaunchSkin(key,
                     Frozen(Color.FromArgb(0xFA, 0x03, 0x08, 0x0C)), Frozen(Color.FromArgb(0x70, CyCyan.R, CyCyan.G, CyCyan.B)), 1, CyCyan,
                     Frozen(Color.FromArgb(0x2A, CyCyan.R, CyCyan.G, CyCyan.B)), Frozen(CyYellow), new Thickness(2, 0, 0, 0), 0,
-                    CyYellow, Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x90, CyCyan.R, CyCyan.G, CyCyan.B), CyYellow, CyCyan, CyCyan, Arrival.Flicker, 0),
+                    CyYellow, Color.FromArgb(0xC4, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x90, CyCyan.R, CyCyan.G, CyCyan.B), CyYellow, CyCyan, CyCyan, Arrival.Flicker, 0),
 
                 "liquid" => PrismSkin(),
                 "crystal" => CrystalSkin(),
                 "abyss" => AbyssSkin(),
                 "g6" => DuskSkin(),
-                "coffee" => CoffeeSkin(brew),
+                "coffee" => CoffeeSkin(brew!),
                 "minimal" => MinimalSkin(),
                 "mono" => MonoSkin(),
                 _ => OriginalSkin(),
@@ -62,7 +64,7 @@ public partial class NotchWindow
         return new LaunchSkin("original",
             Frozen(Color.FromArgb(0xFA, 0x10, 0x11, 0x15)), Frozen(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)), 0, a,
             Frozen(Color.FromArgb(0x26, a.R, a.G, a.B)), null, new Thickness(0), 8,
-            Colors.White, Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF),
+            Colors.White, Color.FromArgb(0xC4, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF),
             Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF), null, Arrival.Ease, 8);
     }
 
@@ -76,7 +78,7 @@ public partial class NotchWindow
         var rim = new LinearGradientBrush(Color.FromArgb(0x90, teal.R, teal.G, teal.B), Color.FromArgb(0x90, violet.R, violet.G, violet.B), 0);
         var sel = new LinearGradientBrush(Color.FromArgb(0x34, teal.R, teal.G, teal.B), Color.FromArgb(0x26, violet.R, violet.G, violet.B), 0);
         return new LaunchSkin("liquid", Frozen(panel), Frozen(rim), 1, teal, Frozen(sel), null, new Thickness(0), 11,
-            Color.FromRgb(0xB2, 0xF7, 0xEE), Color.FromArgb(0x99, teal.R, teal.G, teal.B), Color.FromArgb(0x60, teal.R, teal.G, teal.B), teal,
+            Color.FromRgb(0xB2, 0xF7, 0xEE), Color.FromArgb(0xCF, teal.R, teal.G, teal.B), Color.FromArgb(0x60, teal.R, teal.G, teal.B), teal,
             Color.FromArgb(0xE0, 0xC9, 0xF3, 0xEE), teal, Arrival.Drop, 11);
     }
 
@@ -91,7 +93,7 @@ public partial class NotchWindow
         var sel = new LinearGradientBrush(Color.FromArgb(0x38, teal.R, teal.G, teal.B), Color.FromArgb(0x06, teal.R, teal.G, teal.B), 0);
         return new LaunchSkin("abyss", Frozen(panel), Frozen(Color.FromArgb(0x48, teal.R, teal.G, teal.B)), 1, teal,
             Frozen(sel), Frozen(Color.FromArgb(0xC0, teal.R, teal.G, teal.B)), new Thickness(2, 0, 0, 0), 6,
-            Color.FromRgb(0x6C, 0xF6, 0xEA), Color.FromArgb(0x88, teal.R, teal.G, teal.B), Color.FromArgb(0x58, teal.R, teal.G, teal.B), teal,
+            Color.FromRgb(0x6C, 0xF6, 0xEA), Color.FromArgb(0xD4, teal.R, teal.G, teal.B), Color.FromArgb(0x58, teal.R, teal.G, teal.B), teal,
             Color.FromArgb(0xD8, 0x9C, 0xF3, 0xEA), null, Arrival.Rise, 6);
     }
 

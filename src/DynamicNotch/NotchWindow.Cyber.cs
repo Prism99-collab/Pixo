@@ -1437,7 +1437,7 @@ public partial class NotchWindow
         SkinAll(on); // the content: controls, cards, colours, gauges (NotchWindow.CyberSkin)
         CyberPills(on); // the side pills' plates, the data blip (NotchWindow.CyberPills)
         CyberArt(on); // your faded pictures behind the pages (NotchWindow.CyberArt)
-        Recolor("Dim", ref _dimBefore, on ? Color.FromArgb(0xB4, CyCyan.R, CyCyan.G, CyCyan.B) : null);
+        Recolor("Dim", ref _dimBefore, on ? Color.FromArgb(0xE0, CyCyan.R, CyCyan.G, CyCyan.B) : null);
         Recolor("Tile", ref _tileBefore, on ? Color.FromRgb(0x0A, 0x1A, 0x24) : null);
         ApplyClockColor();
         ApplyPanelColor(); // your panel colour wins over the theme's body
@@ -1562,7 +1562,7 @@ public partial class NotchWindow
         stripes.GradientStops.Add(new GradientStop(Colors.Transparent, 0.5));
         stripes.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
         stripes.Freeze();
-        _cyStripes = new Rectangle { Width = 34, Height = 4, Fill = stripes, Opacity = 0.85 };
+        _cyStripes = new Rectangle { Width = 34, Height = 4, Fill = stripes, Opacity = 0.64, RenderTransform = new RotateTransform(90) };
 
         _cyTrace = new Path { Stroke = CyCyanBrush, StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Miter };
         _cyGhost = new Path { Stroke = CyCyanBrush, StrokeThickness = 2, Opacity = 0, RenderTransform = _cyGhostShift };
@@ -1592,7 +1592,7 @@ public partial class NotchWindow
         _cyTicks.Data = ticks;
         _cyTag = new TextBlock
         {
-            Text = "DN-99 // NOTCH.OS", FontFamily = CyFont, FontStretch = FontStretches.Condensed, FontSize = 7.5,
+            Text = "DN-99 // NOTCH.OS", RenderTransform = new RotateTransform(-90), FontFamily = CyFont, FontStretch = FontStretches.Condensed, FontSize = 7.5,
             Foreground = Frozen(Color.FromArgb(0xB0, CyYellow.R, CyYellow.G, CyYellow.B)),
         };
 
@@ -1684,9 +1684,9 @@ public partial class NotchWindow
             {
                 if (_mode == Mode.Expanded)
                 {
-                    // open: the part-number tag sits bottom left; a fine trace leads from it towards the page bar
+                    // Trace the free space to the left of a short page bar.
                     var (barL, _) = BarSpan(w);
-                    double y = h - 9, x0 = c1 + 8 + (_cyTag.ActualWidth > 0 ? _cyTag.ActualWidth : 64) + 6, end = barL - 10;
+                    double y = h - 9, x0 = c1 + 16, end = barL - 10;
                     if (end > x0 + 8)
                     {
                         ctx.BeginFigure(new Point(x0, y), false, false);
@@ -1722,10 +1722,12 @@ public partial class NotchWindow
         _cyScan.Width = w;
         Canvas.SetLeft(_cyTicks, 5);
         Canvas.SetTop(_cyTicks, Math.Max(6, h * 0.22));
-        Canvas.SetLeft(_cyStripes, w - c2 - 44);
-        Canvas.SetTop(_cyStripes, h - s - 8);
-        Canvas.SetLeft(_cyTag, c1 + 8); // bottom left: the page bar has the middle
-        Canvas.SetTop(_cyTag, h - 14);
+        // Keep both ornaments in the gutters. The full 17-icon row needs
+        // the entire bottom edge, including when pages are reordered.
+        Canvas.SetLeft(_cyStripes, w - 8);
+        Canvas.SetTop(_cyStripes, h * 0.42);
+        Canvas.SetLeft(_cyTag, 3);
+        Canvas.SetTop(_cyTag, h * 0.81);
         foreach (var b in _cyBars) b.MaxWidth = w;
     }
 
@@ -1760,7 +1762,7 @@ public partial class NotchWindow
         // the island wears the scanlines too, fainter
         bool isleMode = _mode is Mode.Idle or Mode.Media or Mode.Activity or Mode.Slim;
         _cyLines.Visibility = open || isleMode && !Eco ? Visibility.Visible : Visibility.Collapsed;
-        _cyLines.Opacity = open ? 1 : 0.45;
+        _cyLines.Opacity = open ? 0.42 : 0.45;
         // the frame in your edge colour (yellow by default); a soft glow of it when open or alerting, never in a game
         var edge = CustomEdge ?? CyYellow;
         if (_cyFrame.Stroke is not SolidColorBrush fs || fs.Color.R != edge.R || fs.Color.G != edge.G || fs.Color.B != edge.B)

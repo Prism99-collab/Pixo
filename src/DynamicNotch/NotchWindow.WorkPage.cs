@@ -212,11 +212,11 @@ public partial class NotchWindow
         lock (_recentToasts) earlier = _recentToasts.ToList();
         NotifHistory.ImportOnce(earlier);
         // a message came in since you last looked: the page opens right on Chats
-        if (_workTab != ChatsTab && NewChats() > 0 && !_chatsFocusBox) _workTab = ChatsTab;
+        if (_workTab != ChatsTab && !_workTyping && !WorkDrafting() && NewChats() > 0 && !_chatsFocusBox) _workTab = ChatsTab;
         // a rename left half done: the page comes back without its box (a box only takes the keyboard after a click)
         if (!_workTyping) { _renaming = null; _workFocusFor = null; }
         if (_workBuiltFor != Skin.Key + "|" + _accent) RebuildWorkPage();
-        else RenderWorkTab(animate: !_lateShow); // (after landing: drawn again in place, no second entrance)
+        else if (!_workTyping && !WorkDrafting()) RenderWorkTab(animate: !_lateShow); // (after landing: drawn again in place, no second entrance)
         if (_cyber && _workTitle != null) CyberDecode(_workTitle);
     }
 
@@ -307,7 +307,7 @@ public partial class NotchWindow
             if (i < _workGlyphs.Count) _workGlyphs[i].Foreground = tone;
             hit.Background = Brushes.Transparent;
         }
-        // the pill glides to the tab you're on, with a little stretch on the way
+        // Move the rail highlight without resizing the tab strip.
         double pillTo = WorkPos(_workTab) * (RailTile + RailGap);
         if (!animate || Eco || _workPill == null)
         {
@@ -317,11 +317,8 @@ public partial class NotchWindow
         }
         else
         {
-            _workPillAt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(pillTo, TimeSpan.FromMilliseconds(420)) { EasingFunction = new Controls.SpringEase { Damping = 0.7 } });
-            var squash = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(380) };
-            squash.KeyFrames.Add(new EasingDoubleKeyFrame(RailTile + 8, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140)), new CubicEase { EasingMode = EasingMode.EaseOut }));
-            squash.KeyFrames.Add(new EasingDoubleKeyFrame(RailTile, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(380)), new CubicEase { EasingMode = EasingMode.EaseInOut }));
-            _workPill.BeginAnimation(HeightProperty, squash);
+            _workPillAt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(pillTo, TimeSpan.FromMilliseconds(250))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
         if (_workCount != null) _workCount.Text = "";
         if (_workHeadRight != null) _workHeadRight.Content = null;

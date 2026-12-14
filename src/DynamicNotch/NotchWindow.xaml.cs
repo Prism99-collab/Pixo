@@ -812,6 +812,7 @@ public partial class NotchWindow : Window
         if (_swiping && _lastFrameRaw != TimeSpan.Zero) { _swipeFrames++; _swipeFrameWorst = Math.Max(_swipeFrameWorst, (now - _lastFrameRaw).TotalMilliseconds); }
         _lastFrameRaw = now;
         TimeOpening(dt);
+        double oldIsle = Isle;
         bool done = _sw.Step(dt) & _sh.Step(dt) & _sr.Step(dt) & _pageX.Step(dt) & _lean.Step(dt) & _isle.Step(dt) & !_swiping; // (a finger on the strip keeps the frames coming)
         Pill.Width = Math.Max(4, _sw.Value);
         Pill.Height = Math.Max(3, _sh.Value);
@@ -832,11 +833,13 @@ public partial class NotchWindow : Window
             var fm = new Thickness(SlotRoomL, 3, SlotRoomR, 0);
             if (fc.Margin != fm) fc.Margin = fm;
         }
-        Radius = _sr.Value;
+        // Radius changes update the clip through its property callback. SizeChanged
+        // owns dimension changes. A page-only frame needs neither geometry pass.
         ApplyIsland();
-        ApplyRadius(); // the top corners follow the island (Radius alone doesn't change while only it moves)
+        if (Radius != _sr.Value) Radius = _sr.Value;
+        else if (oldIsle != Isle) ApplyRadius();
         if (_pageX.Active) PagesShift.X = _pageX.Value;
-        else if (_swiping) { PagesShift.X = _dragX; BarFollow(-_dragX / PageWidth); } // the strip under the finger, once a frame (NotchWindow.Pages)
+        else if (_swiping && PagesShift.X != _dragX) { PagesShift.X = _dragX; BarFollow(-_dragX / PageWidth); } // the strip under the finger, once a frame (NotchWindow.Pages)
         FollowLauncherEdge();
         _leanShift.X = _lean.Value;
         TipFollow();
@@ -849,8 +852,8 @@ public partial class NotchWindow : Window
 
         if (!done) return;
         if (_proxySlide) ProxyEnd(); // a far page lent beside the one in view goes back to its own slot (NotchWindow.Pages)
-        PageCache(false); // settled: every page is drawn live again (crisp text, live content)
-        if (Math.Abs(PagesShift.X + PagePos(_page) * PageWidth) < 1) PagesSleep(); // and the ones out of view sleep
+        if (_proxy == null) PageCache(false); // settled: every page is drawn live again (crisp text, live content)
+        if (_proxy == null && Math.Abs(PagesShift.X + PagePos(_page) * PageWidth) < 1) PagesSleep(); // and the ones out of view sleep
         CompositionTarget.Rendering -= OnFrame;
         StopPacer();
         // the movement at the full rate came out uneven (frames over a refresh and a third, on average): the next ones run
@@ -984,6 +987,7 @@ public partial class NotchWindow : Window
     {
         if (_mode != Mode.Expanded) return;
         if (_devHold) { Services.AppLog.Write("dev hold: kept open against " + new System.Diagnostics.StackTrace(1, false).GetFrame(0)?.GetMethod()?.Name); return; }
+        ResetPageMotion();
         _lastClosedAt = DateTime.UtcNow;
         EndHint();
         FlushNote(); // a note being written is kept

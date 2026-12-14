@@ -229,7 +229,7 @@ public partial class NotchWindow
         var (px, py, rr) = CupPlace(w, h);
         double box = Math.Ceiling(rr * 1.46);              // half the cup's square: saucer, handle and shadow fit
         double cx = box, cy = box;                         // drawn inside that square, placed where the cup stands
-        var still = new Canvas { Width = box * 2, Height = box * 2, IsHitTestVisible = false, Opacity = 0.42 };
+        var still = new Canvas { Width = box * 2, Height = box * 2, IsHitTestVisible = false, Opacity = 0.22 };
         Ellipse Disc(double r, Brush fill) { var e = new Ellipse { Width = r * 2, Height = r * 2, Fill = fill }; Canvas.SetLeft(e, cx - r); Canvas.SetTop(e, cy - r); return e; }
         Color Al(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
         var ceramic = Color.FromRgb(0xF6, 0xEC, 0xDF);
@@ -306,7 +306,7 @@ public partial class NotchWindow
             geo.Freeze();
             return geo;
         }
-        var swirlArt = new Canvas { Width = box * 2, Height = box * 2, IsHitTestVisible = false, Opacity = 0.42, Clip = new EllipseGeometry(new Point(cx, cy), inner + 2, inner + 2) };
+        var swirlArt = new Canvas { Width = box * 2, Height = box * 2, IsHitTestVisible = false, Opacity = 0.22, Clip = new EllipseGeometry(new Point(cx, cy), inner + 2, inner + 2) };
         // the cream's fine veins between the arms first (the stir pulled them thin), then the two arms of foam over them
         swirlArt.Children.Add(new Path { Data = Arms(new[] { Math.PI / 2, Math.PI * 1.5 }, 2.4, 0.9, false), Fill = Frozen(new SolidColorBrush(Color.FromArgb(0x80, b.Foam.R, b.Foam.G, b.Foam.B))) });
         swirlArt.Children.Add(new Path { Data = Arms(new[] { 0.0, Math.PI }, 8.5, 1.0, true), Fill = Frozen(new SolidColorBrush(Color.FromArgb(0xE6, b.Foam.R, b.Foam.G, b.Foam.B))) });

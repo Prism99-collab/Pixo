@@ -113,8 +113,14 @@ public partial class NotchWindow
     /// </summary>
     void RenderDeviceRings()
     {
+        if (_page != 0)
+        {
+            DeviceRings.Visibility = Visibility.Collapsed;
+            DateText.Visibility = Visibility.Visible;
+            return;
+        }
         var devices = AllDeviceBatteries();
-        bool show = devices.Count > 0 && _page == 0;
+        bool show = devices.Count > 0;
         // minimal: with rings, the clock stands alone (the date is in its hint) and each ring is just a ring, its
         // level in its fill and colour; the number only shows when it's running low
         bool compact = show;

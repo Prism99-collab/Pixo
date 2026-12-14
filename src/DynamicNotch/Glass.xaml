@@ -89,7 +89,7 @@
                             <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="16"
                                        Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
-                        <TextBlock Text="{TemplateBinding Label}" FontSize="11" Foreground="{DynamicResource LookLabel}" Margin="0,4,0,0"
+                        <TextBlock Text="{TemplateBinding Label}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource LookLabel}" Margin="0,4,0,0"
                                    HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="64" />
                     </StackPanel>
                     <ControlTemplate.Triggers>

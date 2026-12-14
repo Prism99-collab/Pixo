@@ -15,7 +15,7 @@ namespace DynamicNotch;
 public partial class NotchWindow
 {
     double _modeThumbW = 40;
-    static readonly Brush TabSoft = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
+    static readonly Brush TabSoft = Frozen(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
     double _modeThumbTo = double.NaN, _chipThumbTo = double.NaN, _chipThumbShown = -1, _glowTo = -1;
     Color? _glowColor;
     bool _toolsLookWired;
@@ -54,7 +54,7 @@ public partial class NotchWindow
         if (Math.Abs(_modeThumbW - tabW) > 0.5)
         {
             _modeThumbW = tabW;
-            ModeThumb.BeginAnimation(WidthProperty, new DoubleAnimation(tabW, TimeSpan.FromMilliseconds(animate && !Eco ? 360 : 1)) { EasingFunction = new SpringEase { Damping = 0.82 } }); // as the slide below
+            ModeThumbScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(tabW / ModeThumb.Width, TimeSpan.FromMilliseconds(animate && !Eco ? 260 : 1)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
         if (ModeThumb.Background is not SolidColorBrush { IsFrozen: false })
             ModeThumb.Background = new SolidColorBrush(accent); // its own brush, so the colour can fade below

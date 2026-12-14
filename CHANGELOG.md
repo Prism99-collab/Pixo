@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.9] — 2026-12-14
+
+- Swiping between pages feels smoother, even if you pause before letting go or change direction.
+- Switching pages quickly takes less work, and interrupting a fade no longer leaves the page off-centre.
+- Labels and page icons are easier to read across all nine themes. Neon's rain now clears when you switch themes.
+- In Colors, the hint has more room. Click the code or the hint to copy the colour.
+
 ## [1.0.8] — 2026-12-12
 
 - Smoother motion. On PCs with capable graphics the notch is now drawn the fast way, so opening it and moving
