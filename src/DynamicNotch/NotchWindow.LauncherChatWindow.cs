@@ -31,7 +31,7 @@ public partial class NotchWindow
     {
         get
         {
-            var screen = System.Windows.Forms.Screen.PrimaryScreen;
+            var screen = TargetDisplay;
             double h = screen != null && screen.Bounds.Height > 0 ? screen.Bounds.Height / Math.Max(1, _scale) : 900;
             return Math.Max(0, Math.Round(h * 0.6 / _k) - ExpandedSize.Height);
         }

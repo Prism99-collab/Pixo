@@ -352,7 +352,7 @@ public partial class NotchWindow
         var now = DateTime.UtcNow;
         bool can = _settings.CompactWhenResting && _mode is Mode.Idle or Mode.Media && !_faceGreet && _welcomePhase == 0 && !_hidden && !_peek;
         double cx = _winLeft + _winW / 2.0, half = (_sw.Value / 2 + 90) * _scale;
-        bool near = Math.Abs(cur.X - cx) < half && cur.Y - _mon.Top < 130 * _scale;
+        bool near = cur.Y >= _mon.Top && Math.Abs(cur.X - cx) < half && cur.Y - _mon.Top < 130 * _scale;
         PointerNear(near && IsBase(_mode));
         if (near || !can) _restWake = now;
         bool rest = can && (now - _restWake).TotalSeconds >= 5;

@@ -444,6 +444,39 @@ public partial class NotchWindow
         });
     }
 
+    // Pay the first WPF template/layout cost one page at a time, behind the closed
+    // panel. Never activate a service, read the clipboard or open a port here.
+    readonly Queue<int> _warmPages = new(new[] { MusicPage, 4, PhonePage, TerminalPage, ConverterPage, 5, 1, 2, CallsPage, WorkPage, DownloadsPage });
+    int _warmAttempts;
+
+    void WarmNextPage()
+    {
+        if (_warmPages.Count == 0 || !IsLoaded || _updateLifetime.IsCancellationRequested || ++_warmAttempts > 80) return;
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (IsBase(_mode) && !_animating && !_peek && !Unseen && !InGame && !SaveCpu &&
+                IdleTime().TotalMilliseconds > 350 && _warmPages.TryDequeue(out int id))
+            {
+                if (!_pagesShownOnce.Contains(id) && _pageCells[id] != null &&
+                    _pageEls[id] is FrameworkElement { Visibility: Visibility.Collapsed } el)
+                    Safe("page warmup", () =>
+                    {
+                        if (id == MusicPage && _muBuiltFor == null) BuildMusic();
+                        if (id == 4 && !_studioBuilt) OnColorsShown();
+                        if (id == PhonePage && _phCard == null) PhRender();
+                        el.Visibility = Visibility.Hidden;
+                        try
+                        {
+                            el.Measure(new Size(PageWidth, 216));
+                            el.Arrange(new Rect(0, 0, PageWidth, 216));
+                        }
+                        finally { el.Visibility = Visibility.Collapsed; }
+                    });
+            }
+            if (_warmPages.Count > 0) After(SaveCpu || Unseen || InGame ? 15000 : 250, WarmNextPage);
+        }, DispatcherPriority.ApplicationIdle);
+    }
+
     /// <summary>Wakes pages about to be seen (their content laid out and drawn again).</summary>
     void PageAwake(params int[] pages)
     {

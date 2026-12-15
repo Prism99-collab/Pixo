@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Set the notch display in Settings → Appearance. Pin it to a screen or follow the active window.
+- Reduce idle polling, release unused previews and prepare common pages while the notch is closed.
+- Review recent errors and successful restarts in Settings → About. The last ten events stay on this PC.
+- Roll back from Settings → Updates. Find the previous stable version, download it, then choose
+  Verify and install. Pixo checks the installer against GitHub’s SHA-256 digest and asks before launching setup.
+  Older versions can lack fixes or settings. Back up important data before going back.
+
 ## [1.0.10] — 2026-12-15
 
 - **Smoother phone transfers.** Pixo reuses the pairing code and looks up the network address in the background.

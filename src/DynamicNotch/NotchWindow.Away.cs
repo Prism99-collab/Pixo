@@ -52,6 +52,8 @@ public partial class NotchWindow
         bool before = Unseen;
         _pcLocked = locked;
         _screenOff = screenOff;
+        if (!locked && !screenOff && _poll.Interval.TotalMilliseconds >= 1000)
+            _poll.Interval = TimeSpan.FromMilliseconds(60);
         if (Unseen == before) return;
         Services.AppLog.Write(Unseen ? $"away ({(locked ? "locked" : "screen off")}): resting" : "back: everything moves again");
         // the same set that rests when the notch leaves the screen

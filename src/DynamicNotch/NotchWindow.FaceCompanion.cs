@@ -90,7 +90,7 @@ public partial class NotchWindow
     {
         if (!GetCursorPos(out var p)) return false;
         double cx = _winLeft + _winW / 2.0, half = (_sw.Target / 2 + 40) * _scale;
-        return Math.Abs(p.X - cx) < half && p.Y - _mon.Top < (_sh.Target + 12) * _scale;
+        return p.Y >= _mon.Top && Math.Abs(p.X - cx) < half && p.Y - _mon.Top < (_sh.Target + 12) * _scale;
     }
 
     void CompanionBuild()

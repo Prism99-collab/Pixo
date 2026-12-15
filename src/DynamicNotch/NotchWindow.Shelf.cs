@@ -112,9 +112,9 @@ public partial class NotchWindow
         // because something is being dragged somewhere near the top of the screen (desktop icons, tabs...)
         double halfW = (Math.Max(_sw.Value, IdleSize.Width) / 2 + 12) * _scale;
         double bottom = _mon.Top + (Math.Max(_sh.Value, IdleSize.Height) + 10) * _scale;
-        bool onNotch = Math.Abs(p.X - cx) <= halfW && p.Y <= bottom;
+        bool onNotch = p.Y >= _mon.Top && Math.Abs(p.X - cx) <= halfW && p.Y <= bottom;
         // once it's a drop zone, it stays while the cursor is over that bigger shape
-        bool overZone = Math.Abs(p.X - cx) <= (DropSize.Width / 2 + 30) * _scale && p.Y - _mon.Top <= (DropSize.Height + 30) * _scale;
+        bool overZone = p.Y >= _mon.Top && Math.Abs(p.X - cx) <= (DropSize.Width / 2 + 30) * _scale && p.Y - _mon.Top <= (DropSize.Height + 30) * _scale;
         // dragged away: the cursor left the zone and the drag stopped reaching us (holding still over it is fine)
         if (_mode == Mode.Drop && !overZone && (now - _lastDragOver).TotalMilliseconds > 350) { LeaveDropZone(); return; }
         if (_dropArmed && !onNotch && _mode != Mode.Drop) { SetDropArmed(false); return; } // passed over it and went on

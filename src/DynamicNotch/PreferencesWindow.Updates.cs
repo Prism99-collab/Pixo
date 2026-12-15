@@ -61,5 +61,6 @@ public sealed partial class PreferencesWindow
         Label(Loc.T("Update alerts"));
         Card(Rows().Where(r => r.Sec == Sec.Updates));
         Note(Loc.T("Pixo checks public releases on GitHub. You choose when to download and install."), 6);
+        RollbackSection();
     }
 }

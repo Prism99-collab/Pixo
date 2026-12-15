@@ -10,23 +10,25 @@ namespace DynamicNotch.Controls;
 public static class Beat
 {
     static DispatcherTimer? _timer;
-    static readonly List<Action> Subs = new();
+    // Callbacks can leave during a tick. Snapshot on membership changes, not every frame.
+    static Action[] Subs = [];
 
     public static void Join(Action tick)
     {
         if (Subs.Contains(tick)) return;
-        Subs.Add(tick);
+        Subs = [.. Subs, tick];
         if (_timer == null)
         {
             _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
-            _timer.Tick += (_, _) => { foreach (var s in Subs.ToArray()) s(); };
+            _timer.Tick += (_, _) => { foreach (var s in Subs) s(); };
         }
         if (!_timer.IsEnabled) _timer.Start();
     }
 
     public static void Leave(Action tick)
     {
-        Subs.Remove(tick);
-        if (Subs.Count == 0) _timer?.Stop();
+        if (!Subs.Contains(tick)) return;
+        Subs = Array.FindAll(Subs, s => s != tick);
+        if (Subs.Length == 0) _timer?.Stop();
     }
 }

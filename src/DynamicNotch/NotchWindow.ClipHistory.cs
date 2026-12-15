@@ -205,6 +205,8 @@ public partial class NotchWindow
 
     void ClipsChanged()
     {
+        _clipPainted = null;
+        ++_clipRender;
         SaveClips();
         if (_mode == Mode.Expanded && _page == 3) RenderClipboard();
     }
@@ -222,12 +224,19 @@ public partial class NotchWindow
     ClipEntry? _clipFresh;
     DateTime _clipFreshAt, _clipCascadeAt, _clipMovedAt; // _clipMovedAt: a click just reordered the list
 
+    string? _clipPainted;
+    int _clipRender;
+
     void RenderClipboard()
     {
+        var style = $"{Skin.Key}|{_accent}|{Loc.Lang}|{DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute}";
+        if (_clipPainted == style) return;
+        int generation = ++_clipRender;
         ClipList.Children.Clear();
         ClipEmpty.Visibility = Visibility.Collapsed;
         if (_clips.Count == 0)
         {
+            _clipPainted = style;
             ClipList.Children.Add(ClipEmptyState(Loc.T("Nothing copied yet"), Loc.T("Copy text or a picture and it appears here.")));
             return;
         }
@@ -246,12 +255,26 @@ public partial class NotchWindow
             }
             ClipList.Children.Add(grid);
         }
-        foreach (var c in ordered.Where(c => c.Image == null))
+        // Keep only a few rows of work in one dispatcher turn even when
+        // history has hundreds of entries. A new list cancels older batches.
+        var texts = ordered.Where(c => c.Image == null).ToArray();
+        int index = 0;
+        void Append()
         {
-            var row = ClipRow(c);
-            ClipList.Children.Add(row);
-            if (ReferenceEquals(c, _clipFresh) && (DateTime.UtcNow - _clipFreshAt).TotalSeconds < 3) { _clipFresh = null; ClipGlow(row); }
+            if (generation != _clipRender) return;
+            if (index > 0 && (_mode != Mode.Expanded || _page != 3)) return;
+            int end = Math.Min(index + 10, texts.Length);
+            for (; index < end; index++)
+            {
+                var c = texts[index];
+                var row = ClipRow(c);
+                ClipList.Children.Add(row);
+                if (ReferenceEquals(c, _clipFresh) && (DateTime.UtcNow - _clipFreshAt).TotalSeconds < 3) { _clipFresh = null; ClipGlow(row); }
+            }
+            if (index < texts.Length) Dispatcher.InvokeAsync(Append, System.Windows.Threading.DispatcherPriority.Background);
+            else _clipPainted = style;
         }
+        Append();
         // opening the page: the rows arrive in a quick cascade (not on every small change after)
         if ((DateTime.UtcNow - _clipCascadeAt).TotalSeconds > 4 && !_lateShow) ClipCascade(ClipList); // (after landing: in place)
         _clipCascadeAt = DateTime.UtcNow;

@@ -344,7 +344,7 @@ public partial class NotchWindow
         if (!_settings.Companion) return;
         double x = Math.Abs(_pal is { IsOut: true } ? _palAt.X : PalSpot().X);
         double cx = _winLeft + _winW / 2.0, half = Math.Max(_sw.Target / 2 + 24, x + 60) * _scale;
-        if (p.X < cx - half || p.X > cx + half || p.Y - _mon.Top > (_sh.Target + 104) * _scale) return;
+        if (p.Y < _mon.Top || p.X < cx - half || p.X > cx + half || p.Y - _mon.Top > (_sh.Target + 104) * _scale) return;
         _palShyUntil = DateTime.UtcNow.AddSeconds(0.7);
         if (_pal is { IsOut: true } pal) pal.Leave(fast: true);
     }

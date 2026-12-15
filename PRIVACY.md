@@ -46,6 +46,8 @@ Only on your PC, in `%APPDATA%\Pixo`:
 - the documents, PDFs and pages you worked on and your projects (names, titles and time spent: never what's in them);
 - the AI services' model lists, so the notch never waits for them;
 - the overload log;
+- the ten most recent recovery events in recovery.json (time, app version, error category and type, uptime,
+  restart pauses and successful reopens). Clear this history in Settings → About. It stays on this PC;
 - technical logs (`app.log`, `error.log`).
 
 You can delete any of it, and uninstalling removes it.
@@ -74,6 +76,9 @@ You can delete any of it, and uninstalling removes it.
   user agent. Version and processor comparisons happen on your PC. No files or phone pairing details are sent.
   Turn this off in Settings → Updates. A manual check uses the same service. Downloads only start when you
   choose them.
+- **Optional rollback:** choosing Find previous version requests the list of public releases from GitHub.
+  Pixo verifies the installer you select against the SHA-256 digest provided by GitHub. Verification runs on
+  your PC. The installer and its path are never uploaded.
 
 ## Changes
 

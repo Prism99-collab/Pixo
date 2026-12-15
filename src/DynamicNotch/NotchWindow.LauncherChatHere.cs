@@ -215,6 +215,16 @@ public partial class NotchWindow
     {
         if (_launchPrevFg != IntPtr.Zero && IsWindow(_launchPrevFg)) return _launchPrevFg;
         uint me = (uint)Environment.ProcessId;
+        // The foreground window normally is the one behind the non-activating notch.
+        var active = Interop.Native.GetForegroundWindow();
+        if (active != IntPtr.Zero && active != _hwnd && Interop.Native.IsWindowVisible(active)
+            && !IsMinimisedWindow(active) && Interop.Native.GetWindow(active, 4) == IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(active, out uint owner);
+            string title = Interop.Native.WindowTitle(active);
+            if (owner != me && title.Length > 0 && title != "Program Manager" && !title.Contains("Overlay", StringComparison.OrdinalIgnoreCase))
+                return active;
+        }
         IntPtr found = IntPtr.Zero;
         Interop.Native.EnumWindows((h, _) =>
         {

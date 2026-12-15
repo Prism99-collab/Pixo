@@ -564,5 +564,66 @@ Check(PhoneLink.WebLink("file:///C:/Windows/System32/calc.exe") == null && Phone
     }
 }
 
+// The previous stable version is selected numerically for this CPU only.
+{
+    byte[] setup = "example setup"u8.ToArray();
+    string digest = "sha256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(setup)).ToLowerInvariant();
+    object Release(string v, string arch = "x64", bool preview = false, string? hash = null)
+    {
+        string name = $"Pixo-Setup-{v}-{arch}.exe";
+        var asset = new { name, state = "uploaded", size = setup.Length, digest = hash ?? digest,
+            browser_download_url = $"{PixoRelease.Releases}/download/v{v}/{name}" };
+        return new { tag_name = "v" + v, draft = false, prerelease = preview, assets = new[] { asset } };
+    }
+    var body = System.Text.Json.JsonSerializer.Serialize(new object[]
+    {
+        Release("1.0.8"), Release("1.0.12"), Release("1.0.11", preview: true), Release("1.0.13"),
+        new { bad = true }, Release("1.0.10"), Release("1.0.9"), Release("1.0.11", "arm64")
+    });
+    var current = new Version(1, 0, 12, 0);
+    var older = PixoRelease.Previous(body, Architecture.X64, current);
+    Check(older?.Version == new Version(1, 0, 10), "Rollback excludes draft, preview, current and newer versions");
+    Check(PixoRelease.Previous(body, Architecture.Arm64, current)?.Version == new Version(1, 0, 11), "Rollback uses native installer");
+    Check(PixoRelease.Previous(body, Architecture.X64, new Version(1, 0, 8)) == null, "No downgrade to the same release");
+    Check(PixoRelease.Previous(System.Text.Json.JsonSerializer.Serialize(new[] { Release("1.0.9", hash: "sha256:bad") }),
+        Architecture.X64, current) == null, "Rollback requires a SHA-256 digest");
+    Check(older != null && older.MatchesAsync(new MemoryStream(setup), default).GetAwaiter().GetResult(), "Matching setup accepted");
+    Check(older != null && !older.MatchesAsync(new MemoryStream(new byte[] { 0 }), default).GetAwaiter().GetResult(), "Wrong installer rejected");
+}
+
+{
+    string[] monitors = ["first", "second"];
+    Check(DisplayPlacement.Resolve("", monitors, "first", "second") == "first", "Existing preferences default to primary");
+    Check(DisplayPlacement.Resolve("second", monitors, "first", "first") == "second", "Pinned monitor stays put");
+    Check(DisplayPlacement.Resolve("second", ["first"], "first", null) == "first", "Unplugged monitor fallback");
+    Check(DisplayPlacement.Resolve(DisplayPlacement.Follow, monitors, "first", "second") == "second", "Follow active monitor");
+    Check(DisplayPlacement.Left(-1920, 1920, 840, 0) == -1380, "Centre on left display at 150% DPI");
+    Check(DisplayPlacement.Left(1920, 2560, 1120, 1) == 3360, "Right edge at 200% DPI");
+    Check(!DisplayPlacement.Contains(1100, -1, 0, 0, 1920, 1080), "Screen above does not trigger the notch");
+    Check(DisplayPlacement.Contains(-10, -1080, -1920, -1080, 0, 0), "Negative top edge is active");
+}
+
+{
+    var folder = Directory.CreateTempSubdirectory("pixo-recovery-");
+    try
+    {
+        var history = new RecoveryHistory(folder.FullName);
+        var broken = new InvalidOperationException("confidential sample");
+        for (int i = 0; i < 12; i++) history.Record(RecoveryHistory.Kind.Handled, broken);
+        history.Record(RecoveryHistory.Kind.Fatal, broken, paused: true);
+        history.StartupSucceeded();
+        var saved = new RecoveryHistory(folder.FullName).Read();
+        Check(saved.Length == 10 && saved[0].RestartPaused && saved[0].Reopened != null, "Recovery journal survives restart and stays bounded");
+        string path = Path.Combine(folder.FullName, "recovery.json");
+        Check(!File.ReadAllText(path).Contains("confidential"), "No exception messages in recovery journal");
+        File.WriteAllText(path, "broken");
+        Check(history.Read().Length == 0, "Unreadable diagnostic history cannot prevent startup");
+        history.Record(RecoveryHistory.Kind.Startup, broken);
+        Check(history.Read().Single().Failure == RecoveryHistory.Kind.Startup, "Startup error replaces invalid history");
+        Check(history.Clear() && history.Read().Length == 0, "Clear local diagnostics");
+    }
+    finally { folder.Delete(recursive: true); }
+}
+
 Console.WriteLine($"\n{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

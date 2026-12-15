@@ -87,11 +87,16 @@ public partial class NotchWindow
         if (_tbBuilt && _tbRunning == null) TbRender(); // (a job being made keeps its bar; the next drawing picks the change up)
     }
 
+    (string Style, uint Clip) _emptyToolbox;
+    (string, uint) ToolboxKey => ($"{Skin.Key}|{_accent}|{Loc.Lang}", _settings.ToolboxOfferCopied ? GetClipboardSequenceNumber() : uint.MaxValue);
+
     void OnToolboxShown()
     {
         // (a file named in DYNAMICNOTCH_TOOLBOX: the developer's preview opens with it)
         if (!_tbBuilt && Environment.GetEnvironmentVariable("DYNAMICNOTCH_TOOLBOX") is { Length: > 0 } dev)
             _tbFiles.AddRange(dev.Split('|').Where(p => File.Exists(p) || Directory.Exists(p)));
+        if (_tbBuilt && _tbFiles.Count == 0 && _tbText == null && _tbRecent.Count == 0 &&
+            _tbRunning == null && _tbDone == null && _tbError == null && _emptyToolbox.Clip != 0 && _emptyToolbox == ToolboxKey) return;
         _tbBuilt = true;
         TbRender();
     }
@@ -165,7 +170,7 @@ public partial class NotchWindow
             if (Clipboard.ContainsImage()) return "Use the copied picture";
             if (Clipboard.ContainsText() && Clipboard.GetText().Trim().Length > 0) return "Use the copied text";
         }
-        catch { } // (another app holding the clipboard: nothing offered this time)
+        catch { _emptyToolbox = default; } // retry if another app held the clipboard
         return null;
     }
 
@@ -196,6 +201,7 @@ public partial class NotchWindow
     void TbRender()
     {
         if (_tbPage == null) return;
+        _emptyToolbox = _tbFiles.Count == 0 && _tbText == null ? ToolboxKey : default;
         _tbPage.Children.Clear();
         _tbDropCard = null;
         _tbLit = false;

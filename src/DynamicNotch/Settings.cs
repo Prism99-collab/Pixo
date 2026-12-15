@@ -24,6 +24,7 @@ public sealed class Settings
     public double EdgeGap { get; set; } = 7;
     public double LineLength { get; set; } = 118;
     public double LineThickness { get; set; } = 6;
+    public string DisplayTarget { get; set; } = ""; // primary, active, or a Windows display name
     /// <summary>Where the notch sits along the top: -1 all the way left, 0 the centre, 1 all the way right.</summary>
     public double PosX { get; set; }
     /// <summary>The line's distance from the edge (the capsule's is EdgeGap).</summary>

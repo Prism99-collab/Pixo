@@ -19,9 +19,10 @@ public partial class NotchWindow
     {
         _updateClock.Tick += (_, _) =>
         {
+            _updateClock.Stop();
             if (!_settings.CheckUpdates || CheckingUpdates) return;
             if (DateTime.UtcNow >= _updateDue) _ = CheckUpdatesAsync();
-            else TryUpdateAlert();
+            else { TryUpdateAlert(); ScheduleNextCheck(); }
         };
         SetUpdateChecks(_settings.CheckUpdates);
     }
@@ -33,6 +34,17 @@ public partial class NotchWindow
         if (!enabled || Settings.DevData.Length != 0) return;
         _updateDue = DateTime.UtcNow;
         _updateClock.Interval = TimeSpan.FromSeconds(30);
+        _updateClock.Start();
+    }
+
+    void ScheduleNextCheck()
+    {
+        if (!_settings.CheckUpdates || Settings.DevData.Length != 0 || _updateLifetime.IsCancellationRequested) return;
+        bool pending = UpdateAvailable && !UpdateCheckFailed && LatestRelease?.Installer != null &&
+            _settings.UpdateNotified != LatestRelease.Version.ToString();
+        var delay = _updateDue - DateTime.UtcNow;
+        _updateClock.Stop();
+        _updateClock.Interval = pending || delay <= TimeSpan.Zero ? TimeSpan.FromSeconds(30) : delay;
         _updateClock.Start();
     }
 
@@ -62,6 +74,7 @@ public partial class NotchWindow
         if (manual && UpdateAvailable && !UpdateCheckFailed && LatestRelease?.Installer != null)
             UpdateSeen();
         else TryUpdateAlert();
+        ScheduleNextCheck();
     }
 
     void UpdateSeen()

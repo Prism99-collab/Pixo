@@ -168,9 +168,9 @@ public sealed class FileIndex
     {
         var dirs = new List<string>();
         var dirIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var names = new List<string>(200_000);
-        var parent = new List<int>(200_000);
-        var minutes = new List<int>(200_000);
+        var names = new List<string>(16_384);
+        var parent = new List<int>(16_384);
+        var minutes = new List<int>(16_384);
         var opts = new EnumerationOptions
         {
             IgnoreInaccessible = true, RecurseSubdirectories = false, ReturnSpecialDirectories = false,
@@ -216,6 +216,8 @@ public sealed class FileIndex
                 catch { }
             }
         }
+        // Keep space for live changes without retaining the scan's peak capacity.
+        names.Capacity = parent.Capacity = minutes.Capacity = names.Count + 1024;
         lock (_gate)
         {
             _dirs = dirs; _dirIndex = dirIndex; _names = names; _parent = parent; _minutes = minutes;
@@ -236,12 +238,22 @@ public sealed class FileIndex
 
     static int Minutes(DateTime utc) => utc < Epoch ? 0 : (int)Math.Min(int.MaxValue - 2, (utc - Epoch).TotalMinutes);
 
+    // Lists normally double on the first file added to a loaded index. Grow the
+    // parallel arrays in smaller steps instead, including the live-change chain.
+    static void Reserve<T>(List<T>? list)
+    {
+        if (list != null && list.Count == list.Capacity)
+            list.Capacity += Math.Max(1024, list.Count / 16);
+    }
+
     /// <summary>The block of folded names and the block of initials, and each folder's lift (called under the lock).</summary>
     void BuildBuffers()
     {
+        _last = null;
+        _kept.Clear();
         int total = 0;
         foreach (var n in _names) total += n.Length + 1;
-        _buf = new char[Math.Max(16, total + total / 8)];
+        _buf = new char[total + Math.Clamp(total / 16, 1024, 262144)];
         _ini = new char[Math.Max(16, _names.Count * 4)];
         _start = new List<int>(_names.Count + 1024);
         _iniStart = new List<int>(_names.Count + 1024);
@@ -404,6 +416,8 @@ public sealed class FileIndex
                 else
                 {
                     if (_count >= MaxEntries) return;
+                    Reserve(_names); Reserve(_parent); Reserve(_minutes); Reserve(_gone);
+                    Reserve(_start); Reserve(_iniStart); Reserve(_next);
                     _names.Add(name); _parent.Add(di); _minutes.Add(isDir ? -1 - when : when); _gone.Add(false);
                     Append(name);
                     _count = _names.Count;
@@ -498,7 +512,8 @@ public sealed class FileIndex
             var dirIndex = new Dictionary<string, int>(nd, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < nd; i++) { var d = r.ReadString(); dirs.Add(d); dirIndex[d] = i; }
             int n = r.ReadInt32();
-            var names = new List<string>(n); var parent = new List<int>(n); var minutes = new List<int>(n);
+            if (n < 0 || n > MaxEntries) return false;
+            var names = new List<string>(n + 1024); var parent = new List<int>(n + 1024); var minutes = new List<int>(n + 1024);
             for (int i = 0; i < n; i++)
             {
                 string name = r.ReadString(); int p = r.ReadInt32(), m = r.ReadInt32();

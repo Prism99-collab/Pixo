@@ -204,13 +204,20 @@ public partial class NotchWindow
         RenderWorkTab(animate: false);
     }
 
-    void OnWorkShown()
+    bool _workImported;
+    void ImportWorkHistory()
     {
-        // the first time: today's notifications from before the history existed go in it
+        if (_workImported) return;
         LoadTodaysToasts();
         List<(DateTime, string, string, string)> earlier;
         lock (_recentToasts) earlier = _recentToasts.ToList();
         NotifHistory.ImportOnce(earlier);
+        _workImported = true;
+    }
+
+    void OnWorkShown()
+    {
+        ImportWorkHistory();
         // a message came in since you last looked: the page opens right on Chats
         if (_workTab != ChatsTab && !_workTyping && !WorkDrafting() && NewChats() > 0 && !_chatsFocusBox) _workTab = ChatsTab;
         // a rename left half done: the page comes back without its box (a box only takes the keyboard after a click)
@@ -698,7 +705,8 @@ public partial class NotchWindow
         {
             GetWindowThreadProcessId(hwnd, out uint pid);
             exe = Interop.Native.ProcessPathById(pid) ?? "";
-            app = AppNameOf(pid);
+            app = AppNameSoon(pid);
+            if (app.Length == 0) app = System.IO.Path.GetFileNameWithoutExtension(exe);
             title = Interop.Native.WindowTitle(hwnd);
         }
         if (hwnd != IntPtr.Zero && WorkLog.Parse(exe, title) is { } w)

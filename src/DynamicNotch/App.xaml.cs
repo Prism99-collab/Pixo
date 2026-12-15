@@ -84,8 +84,10 @@ public partial class App : Application
         {
             AppLog.Write($"FATAL (background thread): {a.ExceptionObject}");
             AppLog.Flush(); // (written now: the process is about to end)
-            if (KeepAlive.CrashedTooOften()) AppLog.Write("crashed 3 times in 5 minutes: not restarting itself (opened again by hand or at the next login)");
-            else KeepAlive.RestartNow(_settings.KeepRunning); // come straight back
+            bool paused = KeepAlive.CrashedTooOften();
+            RecoveryHistory.Local.Record(RecoveryHistory.Kind.Fatal, a.ExceptionObject as Exception, paused);
+            if (paused) AppLog.Write("crashed 3 times in 5 minutes: not restarting itself (opened again by hand or at the next login)");
+            else if (Settings.DevData.Length == 0) KeepAlive.RestartNow(_settings.KeepRunning); // come straight back
             AppLog.Flush();
         };
         TaskScheduler.UnobservedTaskException += (_, a) => { AppLog.Write($"background task error: {a.Exception.GetBaseException()}"); a.SetObserved(); };
@@ -122,10 +124,12 @@ public partial class App : Application
             _window = new NotchWindow(_settings);
             _window.Show();
             _window.StartUpdateChecks();
+            RecoveryHistory.Local.StartupSucceeded();
         }
         catch (Exception ex)
         {
             // never run invisibly: tell the user what happened and where the details are
+            RecoveryHistory.Local.Record(RecoveryHistory.Kind.Startup, ex);
             AppLog.Write($"FATAL (startup): {ex}");
             AppLog.Flush();
             MessageBox.Show($"Pixo couldn't start on this PC.\n\n{ex.GetBaseException().Message}\n\nDetails are in {Path.Combine(Settings.Folder, "app.log")}",
@@ -295,12 +299,11 @@ public partial class App : Application
         _noting = true; // (nothing thrown while noting is noted: no going round in circles)
         try
         {
-            string at = (ex.StackTrace ?? "").Split('\n')[0].Trim();
-            int cut = at.IndexOf(" in ", StringComparison.Ordinal);
-            if (cut > 0) at = at[..cut]; // (no file paths)
-            if (!at.Contains("DynamicNotch")) return; // thrown inside Windows or a library: its caller's catch decides
-            string msg = ex.Message.Length > 160 ? ex.Message[..160] : ex.Message;
-            if (_quietSeen.TryAdd(ex.GetType().Name + "|" + at, true)) AppLog.Write($"quiet error: {ex.GetType().Name}: {msg} | {at}");
+            // Avoid formatting a full stack trace for every caught I/O or device exception.
+            var site = ex.TargetSite;
+            if (site?.DeclaringType is not { } type || type.Assembly != typeof(App).Assembly) return;
+            string at = $"{type.FullName}.{site.Name}";
+            if (_quietSeen.TryAdd(ex.GetType().Name + "|" + at, true)) AppLog.Write($"quiet error: {ex.GetType().Name} | {at}");
         }
         catch { }
         finally { _noting = false; }
@@ -320,6 +323,7 @@ public partial class App : Application
         {
             try
             {
+                RecoveryHistory.Local.Record(RecoveryHistory.Kind.Handled, e.Exception);
                 string path = Path.Combine(Settings.Folder, "error.log");
                 Directory.CreateDirectory(Settings.Folder);
                 var fi = new FileInfo(path);

@@ -380,7 +380,12 @@ public partial class NotchWindow
             if (connTask != null) { _hwConn = await connTask; if (_page == 1) HwRenderPing(); }
         }
         catch (Exception ex) { AppLog.Write("hardware page: " + ex.Message); }
-        finally { _hwBusy = false; }
+        finally
+        {
+            _hwBusy = false;
+            // A page change during the sample stopped the timer while the GPU query was busy.
+            if (_page != 1 || _mode != Mode.Expanded) HardwareHidden();
+        }
     }
 
     // ───────────── painting (in place: only numbers and bars change) ─────────────

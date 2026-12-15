@@ -102,8 +102,11 @@ public sealed partial class PreferencesWindow : Window
     {
         _notch = notch;
         _s = notch.PrefSettings;
+        Loaded += (_, _) => _notch.DisplaysChanged += RefreshDisplays;
+        Closed += (_, _) => _notch.DisplaysChanged -= RefreshDisplays;
         Loaded += (_, _) => _notch.UpdateChanged += RefreshUpdates;
         Closed += (_, _) => _notch.UpdateChanged -= RefreshUpdates;
+        Closed += (_, _) => _rollbackLifetime.Cancel();
         Title = Loc.T("Settings");
         Width = 940;
         Height = 660;
@@ -663,6 +666,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Themes, "Colours", "color colour accent wheel paint palette preset shuffle"),
         (Sec.Appearance, "Font", "font type typeface text letters"),
         (Sec.Appearance, "Sharpness", "sharp crisp soft smooth blurry text clear"),
+        (Sec.Appearance, "Display", "monitor primary display screen active window multiple"),
         (Sec.Appearance, "Closed", "closed notch capsule line size width height position distance edge resize"),
         (Sec.Appearance, "Beside the face", "clock date battery weather cpu claude parts"),
         (Sec.Appearance, "Open panel", "panel size scale compact large bigger smaller zoom"),
@@ -689,7 +693,8 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Calls, "When a call starts", "quiet others volume level lower duck"),
         (Sec.Downloads, "Where", "folder downloads location save"),
         (Sec.Downloads, "When one is done", "open show folder finished then"),
-        (Sec.Updates, "Updates", "version new release check update download installer github"),
+        (Sec.Updates, "Updates", "version new release check update download installer github rollback downgrade revert"),
+        (Sec.About, "Crash recovery", "crash recovery diagnostics error history restart"),
         (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer link browser"),
         (Sec.Sounds, "Sounds", "sound sounds volume loud quiet mute face voice typing click beep audio interface synth robot each"),
         (Sec.Toolbox, "Toolbox", "toolbox convert compress shrink resize rotate pdf merge split zip unzip qr base64 json gif mp3 mp4 webp png jpg icon quality folder save history clear fps frames width"),
@@ -736,8 +741,20 @@ public sealed partial class PreferencesWindow : Window
         Card(Rows().Where(r => r.Sec == Sec.General));
     }
 
+    void RefreshDisplays()
+    {
+        if (_sec == Sec.Appearance && _query.Length == 0) RenderContent(_scroll.VerticalOffset);
+    }
+
     void Appearance()
     {
+        Label(Loc.T("Display"));
+        var displays = new List<(string, string)> { ("", Loc.T("Primary")), (DisplayPlacement.Follow, Loc.T("Follow active window")) };
+        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            displays.Add((screen.DeviceName, $"{screen.DeviceName.Split('\\').Last()} · {screen.Bounds.Width} × {screen.Bounds.Height}"));
+        Choice(Loc.T("Notch display"), displays.ToArray(), () => _s.DisplayTarget, _notch.SetDisplay,
+            desc: displays.Any(d => d.Item1 == _s.DisplayTarget) ? Loc.T("Choose a screen or follow the active window when the notch is closed.")
+                : Loc.T("Display disconnected. Using the primary screen until it returns."));
         Label(Loc.T("Text"));
         Choice(Loc.T("Font"), NotchWindow.FontChoices(), () => _s.NotchFont, v => _notch.PrefSetFont(v), desc: Loc.T("The notch's text. Icons keep theirs, and Neon and Coffee keep their own type."));
         Choice(Loc.T("Sharpness"), new[] { ("soft", Loc.T("Soft")), ("standard", Loc.T("Standard")), ("sharp", Loc.T("Sharp")), ("crisp", Loc.T("Crisp")) },
@@ -2233,6 +2250,7 @@ public sealed partial class PreferencesWindow : Window
         hero.Children.Add(new TextBlock { Text = Loc.T("Version") + " " + Version, Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
         hero.Children.Add(new TextBlock { Text = Loc.T("A living island at the top of your screen."), Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
         _content.Children.Add(CardOf(hero));
+        RecoverySection();
 
         var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         actions.Children.Add(PillButton("", Loc.T("Open the settings folder"), () => Launch(Settings.Folder), primary: false));

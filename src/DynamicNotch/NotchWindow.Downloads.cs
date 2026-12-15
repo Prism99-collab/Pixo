@@ -124,7 +124,20 @@ public partial class NotchWindow
         return _dlPage;
     }
 
-    void OnDownloadsShown() => DlRender(); // (a link copied since is offered)
+    // Job progress already updates its own row. Refresh just the clipboard offer
+    // on return so we keep the scroll position and any text being edited.
+    string? _dlLayout;
+    Border? _dlOffer;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetClipboardSequenceNumber();
+    uint _dlClipboard;
+    string DownloadLayout => $"{Skin.Key}|{_accent}|{Loc.Lang}|{DlMode}|{DlFolder}|{_settings.DlPage}|{_settings.DlQuality}|{_settings.DlAudio}|{_settings.DlLargeImages}";
+
+    void OnDownloadsShown()
+    {
+        if (_dlLayout != DownloadLayout) DlRender();
+        else if (_dlClipboard == 0 || _dlClipboard != GetClipboardSequenceNumber()) DlOffer();
+    }
 
     string DlFolder => string.IsNullOrWhiteSpace(_settings.DlFolder)
         ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
@@ -157,6 +170,7 @@ public partial class NotchWindow
     void DlRender()
     {
         if (_dlPage == null) return;
+        _dlLayout = DownloadLayout;
         _dlPage.Children.Clear();
         foreach (var j in _dlJobs) j.Ui = null;
         var root = new Grid { Margin = new Thickness(14, 2, 14, 6) };
@@ -282,8 +296,10 @@ public partial class NotchWindow
     void DlOffer()
     {
         if (_dlList == null) return;
+        if (_dlOffer != null) { _dlList.Children.Remove(_dlOffer); _dlOffer = null; }
         string? clip = null;
-        try { if (Clipboard.ContainsText()) clip = Clipboard.GetText().Trim(); } catch { }
+        _dlClipboard = GetClipboardSequenceNumber();
+        try { if (Clipboard.ContainsText()) clip = Clipboard.GetText().Trim(); } catch { _dlClipboard = 0; }
         if (clip == null || clip.Length > 2000 || !Uri.TryCreate(clip, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https") || _dlJobs.Any(j => j.Url == clip)) return;
         string link = clip;
         var g = new Grid();
@@ -306,7 +322,8 @@ public partial class NotchWindow
         offer.MouseLeave += (_, _) => offer.Background = Brushes.Transparent;
         offer.MouseLeftButtonDown += (_, e) => e.Handled = true;
         offer.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); DlStart(link); };
-        _dlList.Children.Add(offer);
+        _dlOffer = offer;
+        _dlList.Children.Insert(0, offer);
     }
 
     // ───────────── pieces ─────────────

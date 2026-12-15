@@ -125,7 +125,7 @@ public partial class NotchWindow : Window
         if (FrameLog != null) LayoutUpdated += (_, _) => { if (_animating) _layouts++; };
         Loaded += async (_, _) => await InitServicesAsync();
         Loaded += (_, _) => After(4000, WarmExpanded);
-        Loaded += (_, _) => After(6000, KeepResident); // (NotchWindow.Smoothness)
+        Loaded += (_, _) => After(5500, WarmNextPage);
         Loaded += (_, _) => { if (_settings.HideFromCapture) CaptureGuard.Set(true); WireScriptNotices(); WirePanelScale(); ApplyUserFont(); ApplyTextSharpness(); }; // (Services/CaptureGuard, NotchWindow.ScriptNotices)
         Loaded += (_, _) => After(12000, TellFileTroubles); // saved data that couldn't be read: said once (NotchWindow.SaveAll)
         // a note being written is kept even if Windows shuts down or Pixo closes within its half second (NotchWindow.Notes)
@@ -260,7 +260,7 @@ public partial class NotchWindow : Window
         ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & ~WS_EX_APPWINDOW;
         SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(ex));
 
-        PositionWindow();
+        ResolveDisplay();
         // Win+Alt+N (another app may already own it: the notch still opens from the top edge and the tray icon)
         if (!RegisterHotKey(_hwnd, HotkeyId, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 0x4E)) Services.AppLog.Write("Win+Alt+N is taken by another app: open the notch from the top edge or its tray icon");
         RegisterLauncherKey(); // Alt+Space: the notch's search
@@ -301,7 +301,7 @@ public partial class NotchWindow : Window
         };
         _alertEventHook = SetWinEventHook(EVENT_SYSTEM_ALERT, EVENT_SYSTEM_ALERT, IntPtr.Zero, _alertEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 
-        DpiChanged += (_, _) => { PositionWindow(); ApplyTextSharpness(); }; // (moved to a screen of another scale: its own text fitting)
+        DpiChanged += (_, _) => ScheduleDisplayFit();
         RenderOptions.SetBitmapScalingMode(Expanded, BitmapScalingMode.HighQuality); // covers, icons and pictures drawn smaller than they are: smooth, not jagged or soft
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
@@ -313,7 +313,9 @@ public partial class NotchWindow : Window
 
     void OnDisplayChanged(object? s, EventArgs e) => Dispatcher.InvokeAsync(() =>
     {
-        PositionWindow();
+        ResolveDisplay();
+        CheckForeground();
+        DisplaysChanged?.Invoke();
         OnScreensChanged();
         // a monitor may have been plugged in, unplugged or switched on: look again, and keep looking a little while
         _ = _extBri.RefreshAsync(MonitorInUse(), rescan: true);
@@ -350,7 +352,7 @@ public partial class NotchWindow : Window
         try
         {
             await Task.Delay(800); // let Windows finish re-attaching displays
-            PositionWindow();
+            ResolveDisplay();
             KeepOnTop();
             CheckForeground();
             if (_mode == Mode.Expanded) Collapse();
@@ -385,18 +387,18 @@ public partial class NotchWindow : Window
     void PositionWindow()
     {
         if (_hwnd == IntPtr.Zero) return;
-        var primary = System.Windows.Forms.Screen.PrimaryScreen;
+        var display = TargetDisplay;
         // while the screen is off / locked Windows can report no display or an empty one: keep the old position
-        if (primary == null || primary.Bounds.Width <= 0 || primary.Bounds.Height <= 0) return;
-        var screen = primary.Bounds; // physical pixels (per-monitor DPI aware)
-        _scale = GetDpiForWindow(_hwnd) / 96.0;
+        if (display == null || display.Bounds.Width <= 0 || display.Bounds.Height <= 0) return;
+        var screen = display.Bounds; // physical pixels (per-monitor DPI aware)
+        _scale = Math.Max(1, GetDpiForWindow(_hwnd) / 96.0);
         // the screen may have switched between 60 and 180 Hz (asked again at most every few seconds: this runs on every
         // resize, the peek just before opening among them)
-        if ((DateTime.UtcNow - _refreshReadAt).TotalSeconds > 5) { _refreshHz = RefreshRate(); _refreshReadAt = DateTime.UtcNow; }
+        if ((DateTime.UtcNow - _refreshReadAt).TotalSeconds > 5) { _refreshHz = RefreshRate(display.DeviceName); _refreshReadAt = DateTime.UtcNow; }
         _mon = new RECT { Left = screen.Left, Top = screen.Top, Right = screen.Right, Bottom = screen.Bottom };
         _winW = (int)Math.Round(Width * _scale);
         int h = (int)Math.Round(Height * _scale);
-        _winLeft = screen.Left + (screen.Width - _winW) / 2 + (int)Math.Round(Math.Clamp(_settings.PosX, -1, 1) * (screen.Width - _winW) / 2.0);
+        _winLeft = DisplayPlacement.Left(screen.Left, screen.Width, _winW, _settings.PosX);
         _winTop = screen.Top;
         SetWindowPos(_hwnd, HWND_TOPMOST, _winLeft, _winTop, _winW, h, SWP_NOACTIVATE);
     }
@@ -998,6 +1000,9 @@ public partial class NotchWindow : Window
         CloseCallSheet(instant: true);
         UpdateTypeToSearch(false);
         _tick.Stop();
+        HardwareHidden();
+        MusicHidden();
+        MicLive(false);
         ShowDevices(false);
         CloseStrainLog(); // it opens again on the page, not on top of it
         CancelSleepConfirm();
@@ -1017,11 +1022,21 @@ public partial class NotchWindow : Window
         var now = DateTime.UtcNow;
         double dt = (now - _lastPoll).TotalMilliseconds;
         _lastPoll = now;
+        if (_pcLocked || _screenOff)
+        {
+            if (_poll.Interval.TotalMilliseconds != 1000) _poll.Interval = TimeSpan.FromSeconds(1);
+            TidyMemoryWhenIdle(now, double.PositiveInfinity);
+            return;
+        }
         if (++_pollCount % 8 == 0) CheckForeground(); // catches maximize / F11 without a focus change
         KeepLayered();
         WheelPoll(); // the wheel reaches the notch on every PC (NotchWindow.Wheel)
-        CheckLockKeys();
-        CheckKeyboardLayout();
+        double inactive = IdleTime().TotalMilliseconds;
+        if (inactive <= dt + 100 || _pollCount % 8 == 0)
+        {
+            CheckLockKeys();
+            CheckKeyboardLayout();
+        }
 
         if (!GetCursorPos(out var p)) return;
         if (Composed) EmptyUnderPointer(p);
@@ -1033,18 +1048,20 @@ public partial class NotchWindow : Window
         UpdateDropArming(p);
         if (_gestureLive && !button && Environment.TickCount64 - _fingerMoveAt > 600) CancelTouchGesture(); // a lift Windows never reported
 
-        // check often only when the cursor is near the notch; otherwise relax to save power
         // poll fast only when the cursor is close to the notch; relax elsewhere to save power
-        double fromTop = p.Y - _mon.Top;
-        // nobody there (locked, screen off, or no mouse or key for half a minute): a slow look now and then is enough
+        bool here = DisplayPlacement.Contains(p.X, p.Y, _mon.Left, _mon.Top, _mon.Right, _mon.Bottom);
+        double fromTop = here ? p.Y - _mon.Top : double.PositiveInfinity;
+        // A stationary cursor should not keep a closed notch polling at 30 ms.
         // (any input brings the quick pace back at the next look)
-        bool quiet = Unseen || _mode != Mode.Expanded && fromTop >= 160 * _scale && IdleTime().TotalSeconds > 30;
+        bool quiet = IsBase(_mode) && !_peek && !_touchMode && !button && !_gestureLive &&
+            !_dropArmed && !_animating && inactive > 3000;
         // the pointer on the move, away from the top: looked at every 60 ms, so a quick move up to the notch is seen
         // at once (at 180 ms it could reach the edge and wait there unseen, and the opening felt late); still: 180
         bool moving = Math.Abs(p.X - _pollLastX) + Math.Abs(p.Y - _pollLastY) > 2;
         _pollLastX = p.X; _pollLastY = p.Y;
         var interval = TimeSpan.FromMilliseconds(
-            Unseen ? 1000 : _mode == Mode.Expanded ? 60 : fromTop < 90 * _scale ? 30 : fromTop < 160 * _scale ? 60 : quiet ? 400 : Eco ? 300 : moving ? 60 : 180);
+            Unseen ? 1000 : _mode == Mode.Expanded ? 60 : quiet && !moving ? (fromTop < 160 * _scale ? 120 : 400)
+            : fromTop < 90 * _scale ? 30 : fromTop < 160 * _scale ? 60 : Eco ? 300 : moving ? 60 : 180);
         if (_poll.Interval != interval) _poll.Interval = interval;
         TidyMemoryWhenIdle(now, fromTop);
 
@@ -1059,7 +1076,7 @@ public partial class NotchWindow : Window
                 bool busyTop = _overWindow || _fgFullscreen;
                 double half = (busyTop ? Math.Max(_sw.Target / 2, 40) : Math.Max(_sw.Target / 2, 70) + 6) * _scale;
                 double cx = _winLeft + _winW / 2.0;
-                bool raw = p.Y <= _mon.Top + Math.Max(1, (int)Math.Round(_scale)) && p.X >= cx - half && p.X <= cx + half && !button;
+                bool raw = here && p.Y <= _mon.Top + Math.Max(1, (int)Math.Round(_scale)) && p.X >= cx - half && p.X <= cx + half && !button;
                 double moved = Math.Abs(p.X - _edgeLastX);
                 _edgeLastX = p.X;
                 if (!raw) _edgeSettle = 0;
@@ -1128,8 +1145,8 @@ public partial class NotchWindow : Window
 
     /// <summary>
     /// Gives memory back while nobody is looking: once the notch has been at rest for 10 s (closed, nothing
-    /// moving, cursor away from it) it compacts the heap a single time, so a cleanup can never land in the
-    /// middle of an animation. It runs again only after the notch has been used.
+    /// moving, cursor away from it) it releases unused previews and requests a background collection.
+    /// It runs again only after the notch has been used.
     /// </summary>
     void TidyMemoryWhenIdle(DateTime now, double fromTop)
     {
@@ -1140,11 +1157,17 @@ public partial class NotchWindow : Window
         // at most every twenty minutes: a full cleanup walks the whole memory, touching pages Windows had set aside, and
         // the next opening paid for it in page faults (every few minutes was far too often)
         if ((now - _lastTidy).TotalMinutes < 20) return;
+        // Reclaim decoded previews without disturbing live controls or transfer data.
+        _mediaCache.Clear();
+        Favicons.Clear();
+        _dlPics.Clear();
+        if (_hwIcons.Count > 48) _hwIcons.Clear();
+        if (_clipThumbs.Count > 12) _clipThumbs.Clear();
+        if (_iconCache.Count > 64) _iconCache.Clear();
         _lastTidy = now;
         // in the background, beside the app (a forced full stop-the-app cleanup every half hour could land on a hover,
         // a pop-up or a sound, and hold all of them for up to a second on a slow laptop)
         GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-        KeepResident(); // (the RAM floor again: a tool that "empties" Pixo's memory also clears it)
     }
 
     DateTime _lastTidy;
@@ -1153,10 +1176,13 @@ public partial class NotchWindow : Window
     {
         if (_hwnd == IntPtr.Zero) return;
         var fg = GetForegroundWindow();
+        FollowDisplay(fg);
         if (fg != IntPtr.Zero && fg != _hwnd && fg != _pulseWindow) { _pulseWindow = fg; CyberPulse(); } // another app in front
         bool fullscreen = false, over = false;
 
-        if (fg != IntPtr.Zero && fg != _hwnd && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST))
+        bool sameDisplay = fg != IntPtr.Zero && fg != _hwnd &&
+            MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+        if (sameDisplay)
         {
             string cls = ClassName(fg);
             bool shell = cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
@@ -1170,7 +1196,7 @@ public partial class NotchWindow : Window
         }
         // a D3D game in exclusive full screen. ("Presentation mode" isn't trusted: some PCs leave it on for good,
         // which would hide the notch forever; a real full-screen window is caught by the size check above.)
-        if (!fullscreen && D3DFullScreen) fullscreen = true;
+        if (!fullscreen && sameDisplay && D3DFullScreen) fullscreen = true;
 
         _fgFullscreen = fullscreen; // the companion never shows over full screen, whatever the notch does
         CheckGame(fg, fullscreen);
