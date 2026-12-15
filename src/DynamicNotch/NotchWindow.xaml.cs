@@ -490,6 +490,8 @@ public partial class NotchWindow : Window
 
     public void Shutdown()
     {
+        _updateClock.Stop();
+        _updateLifetime.Cancel();
         _poll.Stop();
         _shell?.Dispose(); // the Terminal page's PowerShell
         ScriptNotices.Listen(false, _ => { });

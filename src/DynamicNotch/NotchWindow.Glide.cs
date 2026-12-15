@@ -46,12 +46,21 @@ public partial class NotchWindow
         double target = (double)sv.GetValue(GlideTargetProperty);
         if (double.IsNaN(target)) target = sv.VerticalOffset;
         double was = target;
-        target = Math.Clamp(target - e.Delta * 0.55, 0, sv.ScrollableHeight);
+        // Two transfer rows per detent. Follow high-resolution input directly
+        // so the Phone list keeps up even as progress updates arrive.
+        bool phone = ReferenceEquals(sv, _phScroll);
+        target = Math.Clamp(target - e.Delta * (phone ? 76.0 / 120 : 0.55), 0, sv.ScrollableHeight);
         if (Math.Abs(target - was) > 0.5) ScrollSound(1 - target / Math.Max(1, sv.ScrollableHeight)); // a light tick, higher near the top
         FaceScrolled(Math.Abs(target - was) > 0.5, e.Delta < 0 ? 1 : -1); // its eyes follow; the end: a bump (NotchWindow.FacePages)
         sv.SetValue(GlideTargetProperty, target);
-        if (Eco) { sv.ScrollToVerticalOffset(target); sv.SetValue(GlideTargetProperty, double.NaN); return; }
-        var glide = new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        if (Eco || (phone && Math.Abs(e.Delta) < 120))
+        {
+            sv.BeginAnimation(GlideOffsetProperty, null);
+            sv.ScrollToVerticalOffset(target);
+            sv.SetValue(GlideTargetProperty, double.NaN);
+            return;
+        }
+        var glide = new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(phone ? 155 : 260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         glide.Completed += (_, _) =>
         {
             if ((double)sv.GetValue(GlideTargetProperty) == target) sv.SetValue(GlideTargetProperty, double.NaN);

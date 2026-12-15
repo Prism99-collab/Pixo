@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.10] — 2026-12-15
+
+- **Smoother phone transfers.** Pixo reuses the pairing code and looks up the network address in the background.
+  Scrolling the file list stays responsive while transfers report progress.
+- **Update alerts.** Pixo checks GitHub after startup and every 12 hours and alerts you once per new version.
+  Open Settings → Updates to check manually, read release notes, download the x64 or ARM64 installer or turn off checks.
+- **Upgrading from 1.0.9 or earlier.** Install this release manually once to start receiving future alerts.
+
 ## [1.0.9] — 2026-12-14
 
 - Swiping between pages feels smoother, even if you pause before letting go or change direction.

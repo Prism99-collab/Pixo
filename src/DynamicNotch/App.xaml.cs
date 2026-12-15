@@ -121,6 +121,7 @@ public partial class App : Application
         {
             _window = new NotchWindow(_settings);
             _window.Show();
+            _window.StartUpdateChecks();
         }
         catch (Exception ex)
         {
@@ -144,6 +145,10 @@ public partial class App : Application
         menu.Items.Add(Controls.DarkMenu.Header("Pixo"));
         var open = menu.Items.Add("", null, (_, _) => { if (_window?.IsLocked == true) _window.SetLocked(false); _window?.Expand(byHotkey: true); });
         var prefs = (Forms.ToolStripMenuItem)menu.Items.Add("", null, (_, _) => { if (_window != null) PreferencesWindow.ShowFor(_window); });
+        var updates = menu.Items.Add("", null, (_, _) =>
+        {
+            if (_window != null) PreferencesWindow.ShowFor(_window, PreferencesWindow.UpdatesSection);
+        });
         prefs.Font = new Drawing.Font("Segoe UI Variable Text", 9.5f, Drawing.FontStyle.Bold);
         var lockItem = new Forms.ToolStripMenuItem("") { CheckOnClick = true };
         lockItem.Click += (_, _) => _window?.SetLocked(lockItem.Checked);
@@ -156,6 +161,7 @@ public partial class App : Application
         {
             open.Text = Loc.T("Open control center") + "    Win+Alt+N";
             prefs.Text = Loc.T("Settings…");
+            updates.Text = Loc.T("Updates") + (_window?.UpdateAvailable == true ? "  •  " + _window.LatestRelease!.Version : "");
             lockItem.Text = Loc.T("Lock the notch (shows things, won't react)");
             exit.Text = Loc.T("Exit");
         }

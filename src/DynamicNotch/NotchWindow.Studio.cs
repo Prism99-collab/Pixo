@@ -636,13 +636,18 @@ public partial class NotchWindow
             b.Click += (_, _) => SelectSettingsTab(tab);
             SettingsTabs.Children.Add(b);
         }
-        // everything else (language, colours, pages, shortcuts): the Preferences window
-        var more = new Button { Width = 26, Height = 22, Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(0),
-            Content = new TextBlock { Text = "\uE713", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11 } };
-        more.Style = (Style)FindResource("Capsule");
-        more.Click += (_, _) => { Collapse(); PreferencesWindow.ShowFor(this); };
-        more.MouseEnter += (_, _) => ShowTip(more, Loc.T("Settings…"));
-        SettingsTabs.Children.Add(more);
+        void Shortcut(string icon, string hint, int section)
+        {
+            var button = new Button { Width = 26, Height = 22, Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(0),
+                Content = new TextBlock { Text = icon, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11 },
+                Style = (Style)FindResource("Capsule") };
+            button.Click += (_, _) => { Collapse(); PreferencesWindow.ShowFor(this, section); };
+            button.MouseEnter += (_, _) => ShowTip(button, Loc.T(hint));
+            System.Windows.Automation.AutomationProperties.SetName(button, Loc.T(hint));
+            SettingsTabs.Children.Add(button);
+        }
+        Shortcut("\uE895", "Updates", PreferencesWindow.UpdatesSection);
+        Shortcut("\uE713", "Settings…", -1);
         SelectSettingsTab(0, animate: false);
     }
 

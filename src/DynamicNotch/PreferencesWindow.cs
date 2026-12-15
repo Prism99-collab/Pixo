@@ -53,13 +53,15 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone, Toolbox, Sounds }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone, Toolbox, Sounds, Updates }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
+    public const int UpdatesSection = (int)Sec.Updates;
     static readonly (Sec Sec, string Glyph, string Name, string Sub)[] Sections =
     {
         (Sec.General, "", "General", "Language, start-up and power"),
+        (Sec.Updates, "\uE895", "Updates", "Version and release alerts"),
         (Sec.Appearance, "", "Appearance", "Theme, colours and how the notch looks"),
         (Sec.Themes, "\uE771", "Themes", "The notch's theme and colours, and this window's look"),
         (Sec.Sounds, "\uE767", "Sounds", "Which sounds play, how loud, and each one on its own"),
@@ -100,6 +102,8 @@ public sealed partial class PreferencesWindow : Window
     {
         _notch = notch;
         _s = notch.PrefSettings;
+        Loaded += (_, _) => _notch.UpdateChanged += RefreshUpdates;
+        Closed += (_, _) => _notch.UpdateChanged -= RefreshUpdates;
         Title = Loc.T("Settings");
         Width = 940;
         Height = 660;
@@ -392,7 +396,9 @@ public sealed partial class PreferencesWindow : Window
             // three groups (the notch itself, what it does for you, the reference), a little air between them
             if (sec is Sec.Search or Sec.Shortcuts) _nav.Children.Add(new Border { Height = 10 });
             var s = sec;
-            _nav.Children.Add(NavButton(glyph, Loc.T(name), _query.Length == 0 && sec == _sec, () =>
+            string label = Loc.T(name);
+            if (sec == Sec.Updates && _notch.UpdateAvailable) label += "  •";
+            _nav.Children.Add(NavButton(glyph, label, _query.Length == 0 && sec == _sec, () =>
             {
                 _sec = s;
                 if (_query.Length > 0) _search.Text = ""; else { RenderNav(); RenderContent(); }
@@ -425,6 +431,7 @@ public sealed partial class PreferencesWindow : Window
             case Sec.Phone: PhoneSection(); break;
             case Sec.Toolbox: ToolboxSection(); break;
             case Sec.Sounds: SoundsSection(); break;
+            case Sec.Updates: UpdatesView(); break;
             case Sec.About: About(); break;
         }
         if (keepAt >= 0)
@@ -502,6 +509,7 @@ public sealed partial class PreferencesWindow : Window
 
     List<Row> Rows() => new()
     {
+        new(Sec.Updates, "\uE895", "Check for updates automatically", "Check GitHub at startup and every 12 hours. Show an alert when a new version is ready.", () => _s.CheckUpdates, _notch.SetUpdateChecks),
         new(Sec.General, "", "Start with Windows", "Opens by itself when you sign in", () => _s.StartWithWindows, v => { _s.StartWithWindows = v; KeepAlive.Sync(_s); }),
         new(Sec.General, "", "Always keep running", "Comes back after a crash, a sleep or a lock", () => _s.KeepRunning, v => { _s.KeepRunning = v; KeepAlive.Sync(_s); }),
         new(Sec.General, "\uE7B3", "Hide from screen sharing", "Pixo stays on your screen but out of calls, recordings and screenshots (Teams, Zoom, Discord, OBS)", () => _s.HideFromCapture, v => { _s.HideFromCapture = v; CaptureGuard.Set(v); }),
@@ -681,6 +689,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Calls, "When a call starts", "quiet others volume level lower duck"),
         (Sec.Downloads, "Where", "folder downloads location save"),
         (Sec.Downloads, "When one is done", "open show folder finished then"),
+        (Sec.Updates, "Updates", "version new release check update download installer github"),
         (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer link browser"),
         (Sec.Sounds, "Sounds", "sound sounds volume loud quiet mute face voice typing click beep audio interface synth robot each"),
         (Sec.Toolbox, "Toolbox", "toolbox convert compress shrink resize rotate pdf merge split zip unzip qr base64 json gif mp3 mp4 webp png jpg icon quality folder save history clear fps frames width"),

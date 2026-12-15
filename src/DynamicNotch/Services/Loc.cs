@@ -29,6 +29,26 @@ public static class Loc
 
     static readonly Dictionary<string, string> Fr = new()
     {
+        // Updates
+        ["Updates"] = "Mises à jour",
+        ["Version and release alerts"] = "Version et alertes de mise à jour",
+        ["Check for updates automatically"] = "Rechercher les mises à jour automatiquement",
+        ["Check GitHub at startup and every 12 hours. Show an alert when a new version is ready."] = "Vérifier sur GitHub au démarrage et toutes les 12 heures. Afficher une alerte dès qu’une version est prête.",
+        ["Checking for updates…"] = "Recherche de mises à jour…",
+        ["Couldn't reach GitHub. Please try again."] = "Impossible de joindre GitHub. Réessayez.",
+        ["Pixo {0} is available"] = "Pixo {0} est disponible",
+        ["Click to view the update"] = "Cliquez pour voir la mise à jour",
+        ["Check for a new version"] = "Rechercher une nouvelle version",
+        ["Pixo is up to date"] = "Pixo est à jour",
+        ["Installed version {0}"] = "Version installée {0}",
+        ["Last checked {0}"] = "Dernière vérification le {0}",
+        ["Download {0}"] = "Télécharger {0}",
+        ["Check now"] = "Vérifier maintenant",
+        ["Release notes"] = "Notes de version",
+        ["The installer isn't ready yet. Check again later."] = "Le programme d’installation n’est pas encore prêt. Réessayez plus tard.",
+        ["Open the downloaded installer to finish updating."] = "Ouvrez le fichier téléchargé pour terminer la mise à jour.",
+        ["Update alerts"] = "Alertes de mise à jour",
+        ["Pixo checks public releases on GitHub. You choose when to download and install."] = "Pixo vérifie les versions publiques sur GitHub. Vous choisissez quand télécharger et installer la mise à jour.",
         // the System page, the live mic, notifications
         ["Copied"] = "Copié",
         ["A game or a video at full tilt"] = "Un jeu ou une vidéo à fond",
@@ -292,6 +312,26 @@ public static class Loc
 
     static readonly Dictionary<string, string> Ar = new()
     {
+        // Updates
+        ["Updates"] = "التحديثات",
+        ["Version and release alerts"] = "الإصدار وتنبيهات التحديث",
+        ["Check for updates automatically"] = "البحث عن التحديثات تلقائيًا",
+        ["Check GitHub at startup and every 12 hours. Show an alert when a new version is ready."] = "تحقق من GitHub عند بدء التشغيل وكل 12 ساعة واعرض تنبيهًا عند توفر إصدار جديد.",
+        ["Checking for updates…"] = "جارٍ البحث عن تحديثات…",
+        ["Couldn't reach GitHub. Please try again."] = "تعذر الاتصال بـ GitHub. حاول مرة أخرى.",
+        ["Pixo {0} is available"] = "يتوفر الآن Pixo {0}",
+        ["Click to view the update"] = "انقر لعرض التحديث",
+        ["Check for a new version"] = "البحث عن إصدار جديد",
+        ["Pixo is up to date"] = "لديك أحدث إصدار من Pixo",
+        ["Installed version {0}"] = "الإصدار المثبت {0}",
+        ["Last checked {0}"] = "آخر تحقق {0}",
+        ["Download {0}"] = "تنزيل {0}",
+        ["Check now"] = "تحقق الآن",
+        ["Release notes"] = "ملاحظات الإصدار",
+        ["The installer isn't ready yet. Check again later."] = "ملف التثبيت غير جاهز بعد. حاول لاحقًا.",
+        ["Open the downloaded installer to finish updating."] = "افتح ملف التثبيت الذي نزّلته لإكمال التحديث.",
+        ["Update alerts"] = "تنبيهات التحديث",
+        ["Pixo checks public releases on GitHub. You choose when to download and install."] = "يتحقق Pixo من الإصدارات العامة على GitHub. أنت تختار وقت التنزيل والتثبيت.",
         // the System page, the live mic, notifications
         ["Copied"] = "تم النسخ",
         ["A game or a video at full tilt"] = "لعبة أو فيديو بأقصى طاقة",

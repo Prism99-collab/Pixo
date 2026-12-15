@@ -1,6 +1,7 @@
 ﻿// The AI's checks: how messages are read, the calendar, and reading documents. Exit code 1 when something fails.
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using DynamicNotch;
 using System.Text.Json.Nodes;
 using DynamicNotch.Services;
@@ -533,6 +534,34 @@ Check(PhoneLink.WebLink("file:///C:/Windows/System32/calc.exe") == null && Phone
     Check(V("1.234,5") == 1234.5 && V("1.234.567") == 1234567 && V("1,234,567") == 1234567, $"European and English grouping (got {V("1.234,5")}, {V("1.234.567")}, {V("1,234,567")})");
     Check(V("1 234,5") == 1234.5 && V("1 234") == 1234, "French grouping with narrow and no-break spaces");
     Check(V("١٢٫٥") == 12.5 && V("۳") == 3, "Arabic-Indic digits and the Arabic decimal sign");
+}
+
+// Public release checks must compare numeric versions and never follow an arbitrary asset URL.
+{
+    string Feed(string tag = "v1.0.10", bool draft = false, bool prerelease = false,
+        string url = PixoRelease.Releases, string state = "uploaded", long size = 42)
+    {
+        var assets = new[] { "x64", "arm64" }.Select(arch =>
+        {
+            string name = $"Pixo-Setup-1.0.10-{arch}.exe";
+            return new { name, state, size, browser_download_url = $"{url}/download/{tag}/{name}" };
+        });
+        return System.Text.Json.JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, assets });
+    }
+    var latest = PixoRelease.Parse(Feed(), Architecture.X64);
+    Check(latest.NewerThan(new Version(1, 0, 9, 0)), "1.0.10 is newer than 1.0.9");
+    Check(!latest.NewerThan(new Version(1, 0, 10, 0)) && !latest.NewerThan(new Version(1, 1, 0)), "No repeat or downgrade");
+    Check(latest.Installer == PixoRelease.Releases + "/download/v1.0.10/Pixo-Setup-1.0.10-x64.exe", "Official x64 installer");
+    Check(PixoRelease.Parse(Feed(), Architecture.Arm64).Installer?.EndsWith("-arm64.exe") == true, "Native ARM64 installer");
+    foreach (string feed in new[] { Feed(url: "https://example.org"), Feed(state: "new"), Feed(size: 0), Feed("v1.0.11") })
+        Check(PixoRelease.Parse(feed, Architecture.X64).Installer == null, "Reject unrelated or incomplete installers");
+    foreach (string feed in new[] { Feed(draft: true), Feed(prerelease: true), Feed("v1.0.11-beta"), Feed("v1.0.11/other") })
+    {
+        bool rejected = false;
+        try { PixoRelease.Parse(feed, Architecture.X64); }
+        catch (System.Text.Json.JsonException) { rejected = true; }
+        Check(rejected, "Reject drafts, previews and malformed tags");
+    }
 }
 
 Console.WriteLine($"\n{passed} passed, {failed} failed");

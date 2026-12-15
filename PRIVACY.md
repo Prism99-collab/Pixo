@@ -1,9 +1,8 @@
 # Privacy policy
 
-*Pixo · updated 9 December 2026 (version 1.0.6)*
+*Pixo · updated 15 December 2026 (version 1.0.10)*
 
-Pixo has no account, no ads, no analytics and no telemetry. Nothing about you or your PC is sent to the
-developer or to anyone else.
+Pixo has no account, no ads, no analytics and no telemetry. The network services it uses are listed below.
 
 ## What it reads
 
@@ -70,7 +69,11 @@ You can delete any of it, and uninstalling removes it.
 - **Browser extension (optional):** talks to the app only on your own PC (`127.0.0.1`, port 47853), and only about
   tabs that play media, or the tab in front when you ask the AI about it.
 
-The app doesn't check for updates and never contacts the developer.
+- **Update checks (on by default):** Pixo requests the latest public release from GitHub shortly after startup
+  and every 12 hours, retrying after an hour if needed. GitHub receives your IP address and a generic Pixo
+  user agent. Version and processor comparisons happen on your PC. No files or phone pairing details are sent.
+  Turn this off in Settings → Updates. A manual check uses the same service. Downloads only start when you
+  choose them.
 
 ## Changes
 

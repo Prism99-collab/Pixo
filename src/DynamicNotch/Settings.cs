@@ -73,6 +73,10 @@ public sealed class Settings
     public Dictionary<string, DateTime> ChatsCleared { get; set; } = new();
     /// <summary>Calm alerts: shorter pop-ups; offers and floods don't pop up (the face glances, they wait in Notifs &amp; alerts).</summary>
     public bool CalmAlerts { get; set; } = true;
+    /// <summary>Check public releases and remember which version has already been announced.</summary>
+    public bool CheckUpdates { get; set; } = true;
+    public string UpdateNotified { get; set; } = "";
+
     // ── the Phone page (NotchWindow.PhoneLink, Services/PhoneLink)
     /// <summary>Receiving from the phone when the page opens.</summary>
     public bool PhoneOn { get; set; } = true;

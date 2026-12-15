@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -46,7 +45,12 @@ public partial class NotchWindow
     Rectangle? _phRim;
     Border? _phPaused, _phDot;
     TextBlock? _phStatus, _phAddr, _phToggleText;
-    Canvas? _phQr;
+    Image? _phQr;
+    BitmapSource? _phCodeImage;
+    int _phGeneration;
+    bool _phLooking, _phBreathing;
+    long _phCheckedAt;
+    string? _phIp;
     string _phQrFor = "", _phPhone = "";
     bool _phWired, _phPhoneHere, _phFake, _phStopArmed;
     bool PhOn => _phone.Running || _phFake; // (_phFake: the developer preview draws it as receiving)
@@ -65,7 +69,7 @@ public partial class NotchWindow
         PhWire();
         if (_settings.PhoneOn && !_phone.Running) PhStart();
         if (_phCard == null) PhRender(); else PhPaintState();
-        PhBreathe(true);
+        PhRefreshAddress();
     }
 
     // ───────────── the link ─────────────
@@ -74,6 +78,7 @@ public partial class NotchWindow
     {
         if (_phWired || _phPage == null) return;
         _phWired = true;
+        _phPage.IsVisibleChanged += (_, _) => PhBreathe(_phPage.IsVisible && _mode == Mode.Expanded && _page == PhonePage);
         _phone.Folder = () => PhoneFolder;
         _phone.PageHtml = () => Services.PhonePage.Html(Environment.MachineName, Loc.T);
         _phone.Logo = () =>
@@ -96,15 +101,10 @@ public partial class NotchWindow
             PhAddRow(it, animate: true);
             PhPaintState();
         });
-        _phone.FileProgress += (id, bytes) => Dispatcher.BeginInvoke(() =>
-        {
-            if (_phItems.FirstOrDefault(i => i.Id == id) is not { } it) return;
-            it.Bytes = bytes;
-            PhPaintRow(it);
-            PhPaintRim();
-        });
+        _phone.FileProgress += (id, bytes) => PhProgress(id, bytes, null);
         _phone.FileDone += (id, path) => Dispatcher.BeginInvoke(() =>
         {
+            lock (_phPending) _phPending.Remove(id);
             if (_phItems.FirstOrDefault(i => i.Id == id) is not { } it) return;
             it.Path = path; it.Done = true; it.Bytes = it.Size; it.Name = System.IO.Path.GetFileName(path);
             PhPaintRow(it);
@@ -115,6 +115,7 @@ public partial class NotchWindow
         });
         _phone.FileFailed += (id, why) => Dispatcher.BeginInvoke(() =>
         {
+            lock (_phPending) _phPending.Remove(id);
             if (_phItems.FirstOrDefault(i => i.Id == id) is not { } it) return;
             it.Failed = true;
             PhPaintRow(it);
@@ -122,15 +123,10 @@ public partial class NotchWindow
             PhPaintState();
         });
         // a shared file on its way to the phone, then wholly there: the row says so (and the notch, if you're elsewhere)
-        _phone.SharedProgress += (id, sent, size) => Dispatcher.BeginInvoke(() =>
-        {
-            if (_phItems.FirstOrDefault(i => i.Id == id && !i.Incoming) is not { } it) return;
-            it.Sending = true; it.Bytes = sent; it.Size = size;
-            PhPaintRow(it);
-            PhPaintState();
-        });
+        _phone.SharedProgress += (id, sent, size) => PhProgress(id, sent, size);
         _phone.SharedDone += id => Dispatcher.BeginInvoke(() =>
         {
+            lock (_phPending) _phPending.Remove(id);
             if (_phItems.FirstOrDefault(i => i.Id == id && !i.Incoming) is not { } it) return;
             it.Sending = false; it.Delivered = true; it.Bytes = it.Size; it.At = DateTime.Now;
             PhPaintRow(it);
@@ -164,6 +160,7 @@ public partial class NotchWindow
         _phIdle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _phIdle.Tick += (_, _) =>
         {
+            if (_phone.Running && _mode == Mode.Expanded && _page == PhonePage) PhRefreshAddress();
             if (!_phone.Running || _settings.PhoneStopAfter <= 0 || (_mode == Mode.Expanded && _page == PhonePage)) return;
             if ((DateTime.UtcNow - _phone.LastActivity).TotalMinutes >= _settings.PhoneStopAfter && !_phItems.Any(i => (i.Incoming && !i.Done && !i.Failed) || i.Sending)) PhStop();
         };
@@ -171,6 +168,50 @@ public partial class NotchWindow
         // several files in a row: one notice for them all, once they've stopped coming
         _phBatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _phBatch.Tick += (_, _) => { _phBatch.Stop(); PhBatchNotice(); };
+    }
+
+    // Transfer threads can report several chunks before the next frame.
+    // Keep the latest sample per file. Completion events cancel pending samples.
+    readonly Dictionary<string, (long Bytes, long? SendSize)> _phPending = new();
+    bool _phQueued;
+
+    void PhProgress(string id, long bytes, long? sendSize)
+    {
+        lock (_phPending)
+        {
+            _phPending[id] = (bytes, sendSize);
+            if (_phQueued) return;
+            _phQueued = true;
+        }
+        Dispatcher.InvokeAsync(PhFlushProgress, DispatcherPriority.Background);
+    }
+
+    void PhFlushProgress()
+    {
+        KeyValuePair<string, (long Bytes, long? SendSize)>[] samples;
+        lock (_phPending)
+        {
+            samples = _phPending.ToArray();
+            _phPending.Clear();
+            _phQueued = false;
+        }
+        bool beganSending = false, receiving = false;
+        foreach (var (id, sample) in samples)
+        {
+            var it = _phItems.FirstOrDefault(i => i.Id == id);
+            if (it == null || it.Failed || (it.Incoming && it.Done)) continue;
+            if (sample.SendSize is long size)
+            {
+                beganSending |= !it.Sending;
+                it.Sending = true;
+                it.Size = size;
+            }
+            else receiving = true;
+            it.Bytes = sample.Bytes;
+            PhPaintRow(it);
+        }
+        if (beganSending) PhPaintState();
+        else if (receiving) PhPaintRim();
     }
 
     void PhStart()
@@ -181,13 +222,15 @@ public partial class NotchWindow
         catch (Exception ex) { AppLog.Write("phone: start: " + ex.Message); return; }
         if (_phone.Port != _settings.PhonePort) { _settings.PhonePort = _phone.Port; _settings.Save(); }
         _phPhoneHere = false;
-        PhPaintQr();
+        PhResetAddress();
+        PhRefreshAddress();
         PhPaintState();
     }
 
     void PhStop()
     {
         _phone.Stop();
+        PhResetAddress();
         _phPhoneHere = false;
         PhPaintState();
     }
@@ -243,7 +286,7 @@ public partial class NotchWindow
     // ───────────── drawing ─────────────
 
     static readonly Brush PhInk = Frozen(Colors.White), PhDim = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)), PhFaint = Frozen(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)),
-        PhCard = Frozen(Color.FromRgb(0xF4, 0xF4, 0xF6)), PhCode = Frozen(Color.FromRgb(0x0E, 0x0E, 0x10));
+        PhCard = Frozen(Color.FromRgb(0xF4, 0xF4, 0xF6));
     static readonly Color PhGreen = Color.FromRgb(0x30, 0xD1, 0x58);
 
     TextBlock PhText(string text, double size, Brush fg, bool medium = false) => new()
@@ -254,11 +297,13 @@ public partial class NotchWindow
 
     TextBlock PhGlyph(string g, double size, Brush fg) => new() { Text = g, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = size, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
 
+    ScrollViewer? _phScroll;
+
     void PhRender()
     {
         if (_phPage == null) return;
         _phPage.Children.Clear();
-        _phQrFor = ""; // (a new card: its code is drawn again, even for the same address)
+        _phBreathing = false;
         var root = new Grid { Margin = new Thickness(22, 4, 22, 8) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
@@ -271,8 +316,8 @@ public partial class NotchWindow
         _phCard = new Grid { Width = 150, Height = 150, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Cursor = Cursors.Hand, ToolTip = Loc.T("Scan with your phone's camera") };
         _phRim = new Rectangle { Width = 158, Height = 158, RadiusX = 26, RadiusY = 26, StrokeThickness = 2, Stroke = Frozen(Colors.White), Opacity = 0, Margin = new Thickness(-4), IsHitTestVisible = false, StrokeDashCap = PenLineCap.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
         var plate = new Border { CornerRadius = new CornerRadius(22), Background = PhCard };
-        _phQr = new Canvas { Width = 116, Height = 116, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        RenderOptions.SetEdgeMode(_phQr, EdgeMode.Aliased); // (the code's squares meet without a seam)
+        _phQr = new Image { Width = 116, Height = 116, SnapsToDevicePixels = true, Source = _phCodeImage };
+        RenderOptions.SetBitmapScalingMode(_phQr, BitmapScalingMode.NearestNeighbor);
         _phPaused = new Border
         {
             CornerRadius = new CornerRadius(22), Background = Frozen(Color.FromArgb(0xE6, 0x16, 0x16, 0x18)), Visibility = Visibility.Collapsed,
@@ -338,8 +383,8 @@ public partial class NotchWindow
 
         _phListHost = new Grid { Margin = new Thickness(0, 4, 0, 4) };
         _phList = new StackPanel();
-        var scroll = new ScrollViewer { Content = _phList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly };
-        _phListHost.Children.Add(scroll);
+        _phScroll = new ScrollViewer { Content = _phList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly };
+        _phListHost.Children.Add(_phScroll);
         Grid.SetRow(_phListHost, 1);
         right.Children.Add(_phListHost);
 
@@ -361,7 +406,6 @@ public partial class NotchWindow
 
         _phList.Children.Clear();
         foreach (var it in _phItems) PhAddRow(it, animate: false, atEnd: true);
-        PhPaintQr();
         PhPaintState();
     }
 
@@ -379,60 +423,85 @@ public partial class NotchWindow
         return chip;
     }
 
-    /// <summary>The code for the page's address: drawn here, square by square, with rounded corners and soft finder eyes.</summary>
-    void PhPaintQr(string? previewUrl = null)
+    // The image, label and copy action always refer to one address snapshot.
+    // An old scan must never put a stopped or rotated pairing code back.
+    void PhResetAddress()
     {
-        if (_phQr == null || (previewUrl ?? _phone.Address) is not { } url || url == _phQrFor) { if (_phAddr != null) PhPaintAddress(); return; }
-        _phQrFor = url;
-        _phQr.Children.Clear();
-        var data = new QRCoder.QRCodeGenerator().CreateQrCode(url, QRCoder.QRCodeGenerator.ECCLevel.L); // (the lightest: fewer, bigger squares, read at a glance from further away)
-        var m = data.ModuleMatrix;
-        int quiet = 4, n = m.Count - quiet * 2;
-        double cell = _phQr.Width / n;
-        bool On(int r, int c) => r >= 0 && c >= 0 && r < n && c < n && m[r + quiet][c + quiet];
-        bool Eye(int r, int c) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
-        var dots = new GeometryGroup { FillRule = FillRule.Nonzero };
-        for (int r = 0; r < n; r++)
-            for (int c = 0; c < n; c++)
+        _phGeneration++;
+        _phLooking = false;
+        _phCheckedAt = 0;
+        _phIp = null;
+        _phQrFor = "";
+        _phCodeImage = null;
+        if (_phQr != null) _phQr.Source = null;
+    }
+
+    static BitmapSource PhCodeBitmap(string address)
+    {
+        using var generator = new QRCoder.QRCodeGenerator();
+        using var data = generator.CreateQrCode(address, QRCoder.QRCodeGenerator.ECCLevel.L);
+        // A single frozen image replaces hundreds of vector shapes. The card
+        // supplies the quiet zone around the matrix.
+        const int quiet = 4;
+        int n = data.ModuleMatrix.Count - 2 * quiet;
+        var pixels = new byte[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                pixels[y * n + x] = data.ModuleMatrix[y + quiet][x + quiet] ? (byte)14 : (byte)244;
+        var image = BitmapSource.Create(n, n, 96, 96, PixelFormats.Gray8, null, pixels, n);
+        image.Freeze();
+        return image;
+    }
+
+    async void PhRefreshAddress()
+    {
+        if (!_phone.Running || _phLooking || (_phCheckedAt != 0 && Environment.TickCount64 - _phCheckedAt < 5000)) return;
+        _phLooking = true;
+        int generation = _phGeneration;
+        int port = _phone.Port;
+        string token = _phone.Token, previous = _phQrFor;
+        try
+        {
+            var result = await Task.Run(() =>
             {
-                if (!On(r, c) || Eye(r, c)) continue;
-                // squares that touch their neighbours join, lone ones are soft
-                dots.Children.Add(new RectangleGeometry(new Rect(c * cell, r * cell, cell + 0.15, cell + 0.15), cell * 0.32, cell * 0.32));
-                if (On(r, c + 1) && !Eye(r, c + 1)) dots.Children.Add(new RectangleGeometry(new Rect(c * cell + cell / 2, r * cell, cell, cell + 0.15)));
-                if (On(r + 1, c) && !Eye(r + 1, c)) dots.Children.Add(new RectangleGeometry(new Rect(c * cell, r * cell + cell / 2, cell + 0.15, cell)));
+                string? ip = PhoneLink.LanAddress();
+                string url = ip == null ? "" : $"http://{ip}:{port}/{token}";
+                return (ip, url, image: url.Length > 0 && url != previous ? PhCodeBitmap(url) : null);
+            });
+            if (generation != _phGeneration || !_phone.Running) return;
+            _phCheckedAt = Environment.TickCount64;
+            _phIp = result.ip;
+            if (result.url != previous)
+            {
+                _phQrFor = result.url;
+                _phCodeImage = result.image;
+                if (_phQr != null) _phQr.Source = result.image;
             }
-        dots.Freeze();
-        _phQr.Children.Add(new System.Windows.Shapes.Path { Data = dots, Fill = PhCode });
-        foreach (var (r, c) in new[] { (0, 0), (0, n - 7), (n - 7, 0) })
-        {
-            var outer = new Border { Width = cell * 7, Height = cell * 7, CornerRadius = new CornerRadius(cell * 2.1), BorderBrush = PhCode, BorderThickness = new Thickness(cell) };
-            Canvas.SetLeft(outer, c * cell); Canvas.SetTop(outer, r * cell);
-            var inner = new Border { Width = cell * 3, Height = cell * 3, CornerRadius = new CornerRadius(cell * 1.1), Background = PhCode };
-            Canvas.SetLeft(inner, (c + 2) * cell); Canvas.SetTop(inner, (r + 2) * cell);
-            _phQr.Children.Add(outer);
-            _phQr.Children.Add(inner);
         }
-        if (!Eco)
+        catch (Exception ex) { AppLog.Write("phone: address refresh failed " + ex.GetType().Name); }
+        finally
         {
-            _phQr.Opacity = 0;
-            _phQr.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(320)));
+            if (generation == _phGeneration)
+            {
+                _phLooking = false;
+                PhPaintState();
+            }
         }
-        PhPaintAddress();
     }
 
     void PhPaintAddress()
     {
         if (_phAddr == null) return;
-        string? ip = PhoneLink.LanAddress();
-        if (_phFake) ip = "192.168.1.23";
+        string? ip = _phFake ? "192.168.1.23" : _phIp;
         // the address stays hidden unless asked for (Settings → Phone): the QR code carries it, and a stream or a screen share never shows it
-        _phAddr.Text = !PhOn ? Loc.T("Not receiving") : ip == null ? Loc.T("No Wi-Fi connection")
+        _phAddr.Text = !PhOn ? Loc.T("Not receiving") : ip == null ? (_phLooking ? "…" : Loc.T("No Wi-Fi connection"))
             : _settings.PhoneShowAddress ? $"{ip}:{(_phFake ? 48654 : _phone.Port)}" : Loc.T("Copy the address");
     }
 
     void PhCopyAddress()
     {
-        if (_phone.Address is not { } url) return;
+        if (!_phone.Running || _phQrFor.Length == 0) { PhRefreshAddress(); return; }
+        string url = _phQrFor;
         try { Clipboard.SetText(url); FeelSound(Services.Sfx.Cue.Tap); if (_phAddr != null) ShowTip(_phAddr, Loc.T("Address copied")); } catch { }
     }
 
@@ -446,7 +515,7 @@ public partial class NotchWindow
             : going > 0 && coming == 0 ? Loc.T("Sending to your phone…")
             : coming > 0 ? (coming == 1 ? Loc.T("Receiving…") : string.Format(Loc.T("Receiving {0} files…"), coming))
             : _phPhoneHere ? string.Format(Loc.T("{0} connected"), _phPhone)
-            : PhoneLink.LanAddress() == null && !_phFake ? Loc.T("Connect to Wi-Fi first") : Loc.T("Ready for your phone");
+            : _phIp == null && !_phFake ? (_phLooking ? "…" : Loc.T("Connect to Wi-Fi first")) : Loc.T("Ready for your phone");
         _phDot.Background = Frozen(!on ? Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF) : _phPhoneHere || coming > 0 || going > 0 ? PhGreen : Color.FromRgb(0xFF, 0x9F, 0x0A));
         if (!_phStopArmed) _phToggleText.Text = on ? Loc.T("Stop") : Loc.T("Start");
         bool show = !on;
@@ -457,20 +526,29 @@ public partial class NotchWindow
             if (!show) a.Completed += (_, _) => { if (PhOn) _phPaused.Visibility = Visibility.Collapsed; };
             _phPaused.BeginAnimation(OpacityProperty, a);
         }
-        if (_phQr != null) _phQr.Effect = show ? new BlurEffect { Radius = 6 } : null;
+
         PhPaintAddress();
         PhPaintRim();
-        if (_phList != null && _phItems.Count == 0) PhEmpty();
+        if (_phList != null && _phItems.Count == 0 && _phList.Children.Count == 0) PhEmpty();
     }
 
     /// <summary>The rim: a breath while it waits for a phone, a steady green once one is there, a ring filling while a file comes.</summary>
     void PhPaintRim()
     {
         if (_phRim == null) return;
-        var coming = _phItems.Where(i => i.Incoming && !i.Done && !i.Failed).ToList();
-        if (coming.Count > 0)
+        long size = 0, got = 0;
+        bool incoming = false;
+        foreach (var item in _phItems)
         {
-            long size = Math.Max(1, coming.Sum(i => i.Size)), got = coming.Sum(i => i.Bytes);
+            if (!item.Incoming || item.Done || item.Failed) continue;
+            incoming = true;
+            size += item.Size;
+            got += item.Bytes;
+        }
+        if (incoming || !PhOn || _phPhoneHere) _phBreathing = false;
+        if (incoming)
+        {
+            size = Math.Max(1, size);
             double perimeter = 2 * (158 + 158) - (8 - 2 * Math.PI) * 26, k = Math.Clamp((double)got / size, 0, 1);
             _phRim.BeginAnimation(OpacityProperty, null);
             _phRim.Opacity = 1;
@@ -482,7 +560,7 @@ public partial class NotchWindow
         if (!PhOn) { _phRim.BeginAnimation(OpacityProperty, null); _phRim.Opacity = 0; return; }
         if (_phPhoneHere) { _phRim.Stroke = Frozen(PhGreen); _phRim.BeginAnimation(OpacityProperty, null); _phRim.Opacity = 0.55; return; }
         _phRim.Stroke = Frozen(Colors.White);
-        PhBreathe(_mode == Mode.Expanded && _page == PhonePage);
+        PhBreathe(_phPage?.IsVisible == true && _mode == Mode.Expanded && _page == PhonePage);
     }
 
     Color LineInkOr(Color fallback) => CustomAccent is { } c && c != Colors.White ? c : fallback;
@@ -490,7 +568,9 @@ public partial class NotchWindow
     void PhBreathe(bool on)
     {
         if (_phRim == null || _phPhoneHere || !PhOn || _phItems.Any(i => i.Incoming && !i.Done && !i.Failed)) return;
-        if (!on || Eco) { _phRim.BeginAnimation(OpacityProperty, null); _phRim.Opacity = 0.18; return; }
+        if (_phBreathing && on && !Eco) return;
+        _phBreathing = on && !Eco;
+        if (!_phBreathing) { _phRim.BeginAnimation(OpacityProperty, null); _phRim.Opacity = 0.18; return; }
         var a = new DoubleAnimation(0.08, 0.42, TimeSpan.FromMilliseconds(1600)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
         Timeline.SetDesiredFrameRate(a, 30);
         _phRim.BeginAnimation(OpacityProperty, a);
@@ -575,7 +655,7 @@ public partial class NotchWindow
         else if (it.Text != null) actions.Children.Add(Act("", Loc.T("Copy"), () => PhCopy(it)));
         actions.Children.Add(Act("", it.Incoming ? Loc.T("Remove from the list (the file stays)") : Loc.T("Stop sharing"), () => PhRemove(it)));
         // the bar under a file on its way
-        it.Fill = new Border { Height = 2, CornerRadius = new CornerRadius(1), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Width = 0, Background = Frozen(LineInkOr(PhGreen)), Margin = new Thickness(34, 0, 0, 2) };
+        it.Fill = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom, RenderTransform = new ScaleTransform(0, 1), Background = Frozen(LineInkOr(PhGreen)), Margin = new Thickness(34, 0, 0, 2) };
         Grid.SetColumnSpan(it.Fill, 3);
         g.Children.Add(it.Fill);
         var row = new Border { Child = g, CornerRadius = new CornerRadius(CallsLook().Neon ? 0 : 10), Padding = new Thickness(4, 0, 4, 0), Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 2), Cursor = Cursors.Hand };
@@ -586,10 +666,10 @@ public partial class NotchWindow
         row.PreviewMouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); dragged = false; };
         row.PreviewMouseMove += (_, e) =>
         {
-            if (it.Path == null || !it.Done || e.LeftButton != MouseButtonState.Pressed || _swiping || _dragOut || !File.Exists(it.Path)) return;
+            if (it.Path == null || !it.Done || e.LeftButton != MouseButtonState.Pressed || _swiping || _dragOut) return;
             var at = e.GetPosition(this);
             double dx = at.X - down.X, dy = at.Y - down.Y;
-            if (Math.Abs(dy) < 8 || Math.Abs(dy) < Math.Abs(dx)) return;
+            if (Math.Abs(dy) < 8 || Math.Abs(dy) < Math.Abs(dx) || !File.Exists(it.Path)) return;
             _dragOut = true; _maybeSwipe = false; dragged = true;
             try { DragDrop.DoDragDrop(row, new DataObject(DataFormats.FileDrop, new[] { it.Path }), DragDropEffects.Copy | DragDropEffects.Move); } catch { }
             finally { _dragOut = false; }
@@ -622,8 +702,29 @@ public partial class NotchWindow
     void PhPaintRow(PhoneItem it)
     {
         if (it.Meta == null || it.Fill == null || it.Row == null) return;
+        var fill = it.Fill;
+        var scale = (ScaleTransform)fill.RenderTransform;
+        void Progress(double fraction)
+        {
+            fill.BeginAnimation(OpacityProperty, null);
+            fill.Opacity = 1;
+            if (Eco || !fill.IsVisible || fraction <= 0)
+            {
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                scale.ScaleX = fraction;
+            }
+            else scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(fraction, TimeSpan.FromMilliseconds(115)));
+        }
+        void Finish()
+        {
+            if (Eco || !fill.IsVisible || scale.ScaleX <= 0) { Progress(0); return; }
+            Progress(1);
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(320));
+            fade.Completed += (_, _) => Progress(0);
+            fill.BeginAnimation(OpacityProperty, fade);
+        }
         string when = it.At.ToString("t", CultureInfo.CurrentCulture);
-        if (it.Failed) { it.Meta.Text = Loc.T("Didn't arrive"); it.Meta.Foreground = Frozen(Color.FromRgb(0xFF, 0x69, 0x61)); it.Fill.Width = 0; return; }
+        if (it.Failed) { it.Meta.Text = Loc.T("Didn't arrive"); it.Meta.Foreground = Frozen(Color.FromRgb(0xFF, 0x69, 0x61)); Progress(0); return; }
         if (!it.Incoming)
         {
             if (it.Sending && it.Size > 0)
@@ -631,41 +732,30 @@ public partial class NotchWindow
                 double k = Math.Clamp((double)it.Bytes / it.Size, 0, 1);
                 it.Meta.Text = string.Format(Loc.T("On its way to your phone · {0}%"), Math.Round(k * 100));
                 it.Meta.Foreground = PhDim;
-                double w = Math.Max(0, it.Row.ActualWidth - 42);
-                it.Fill.BeginAnimation(OpacityProperty, null); it.Fill.Opacity = 1;
-                if (Eco || w <= 0) it.Fill.Width = w * k; else it.Fill.BeginAnimation(WidthProperty, new DoubleAnimation(w * k, TimeSpan.FromMilliseconds(240)));
+                Progress(k);
                 return;
             }
             if (it.Delivered)
             {
                 it.Meta.Text = $"{Loc.T("On your phone")} ✓ · {it.At.ToString("t", CultureInfo.CurrentCulture)}";
                 it.Meta.Foreground = Frozen(PhGreen);
-                var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 420));
-                fade.Completed += (_, _) => { it.Fill.BeginAnimation(WidthProperty, null); it.Fill.Width = 0; };
-                it.Fill.BeginAnimation(OpacityProperty, fade);
+                Finish();
                 return;
             }
             it.Meta.Text = it.Text != null ? Loc.T("Text · on your phone's page") : $"{SystemMonitor.Bytes(it.Size)} · {Loc.T("waiting on your phone's page")}";
-            it.Fill.Width = 0;
+            Progress(0);
             return;
         }
-        if (it.Text != null) { it.Meta.Text = (_settings.PhoneCopyText ? Loc.T("Text · copied") : Loc.T("Text · click to copy")) + " · " + when; it.Fill.Width = 0; return; }
+        if (it.Text != null) { it.Meta.Text = (_settings.PhoneCopyText ? Loc.T("Text · copied") : Loc.T("Text · click to copy")) + " · " + when; Progress(0); return; }
         if (!it.Done)
         {
             double k = it.Size > 0 ? Math.Clamp((double)it.Bytes / it.Size, 0, 1) : 0;
             it.Meta.Text = $"{k * 100:0}% · {SystemMonitor.Bytes(it.Bytes)} / {SystemMonitor.Bytes(it.Size)}";
-            double w = Math.Max(0, it.Row.ActualWidth - 42);
-            if (Eco || w <= 0) it.Fill.Width = w * k;
-            else it.Fill.BeginAnimation(WidthProperty, new DoubleAnimation(w * k, TimeSpan.FromMilliseconds(240)));
+            Progress(k);
             return;
         }
         it.Meta.Text = $"{SystemMonitor.Bytes(it.Size)} · {when}";
-        if (it.Fill.Width > 0 || it.Fill.HasAnimatedProperties)
-        {
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 420));
-            fade.Completed += (_, _) => { it.Fill.BeginAnimation(WidthProperty, null); it.Fill.Width = 0; it.Fill.Opacity = 1; };
-            it.Fill.BeginAnimation(OpacityProperty, fade);
-        }
+        Finish();
     }
 
     /// <summary>A picture's small preview, read off the window's thread.</summary>
@@ -780,7 +870,7 @@ public partial class NotchWindow
             _phFake = true;
             _phPage = new Grid { Width = PageWidth, Height = 216 };
             PhRender();
-            PhPaintQr("http://192.168.1.23:48654/" + PhoneLink.NewToken());
+            _phQr!.Source = PhCodeBitmap("http://192.168.1.23:48654/" + PhoneLink.NewToken());
             _phQr!.BeginAnimation(OpacityProperty, null); _phQr.Opacity = 1; // (no time passes here for its fade)
             Save("phone-ready");
             _phItems.AddRange(new[]
@@ -792,7 +882,7 @@ public partial class NotchWindow
             });
             _phPhoneHere = true; _phPhone = "iPhone";
             PhRender();
-            PhPaintQr("http://192.168.1.23:48654/" + PhoneLink.NewToken());
+            _phQr!.Source = PhCodeBitmap("http://192.168.1.23:48654/" + PhoneLink.NewToken());
             _phQr!.BeginAnimation(OpacityProperty, null); _phQr.Opacity = 1;
             Save("phone-busy");
         }

@@ -19,6 +19,10 @@ A notch for Windows: live activity at the top of the screen, a control center un
 Download the installer from the [latest release](https://github.com/Prism99-collab/Pixo/releases/latest):
 `x64` for Intel and AMD PCs, `arm64` for Snapdragon PCs. If you're not sure, use `x64`. No admin rights needed.
 
+**Updating from 1.0.9 or earlier?** Install the latest release once to enable update alerts.
+From 1.0.10 onward, open **Settings → Updates** to check for a release, read the notes or
+download the installer for your PC. Run the downloaded installer to finish updating.
+
 The app isn't code-signed yet, so Windows may warn about an unknown publisher: choose **More info → Run anyway**.
 Checksums are in `SHA256SUMS.txt`.
 
