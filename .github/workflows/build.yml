@@ -36,6 +36,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "fetching the tools failed for $rid" }
           }
 
+      - name: Run Pixo regression checks
+        shell: pwsh
+        run: |
+          $env:DYNAMICNOTCH_DATA = Join-Path $env:RUNNER_TEMP "PixoChecks"
+          dotnet run --project tests/AiChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Pixo checks failed" }
+
       - name: Build installers
         shell: pwsh
         env:

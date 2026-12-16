@@ -186,6 +186,8 @@ public partial class NotchWindow
             if (tools == null && role == "tool") { list.Add(new JsonObject { ["role"] = "user", ["content"] = "(result of an earlier step) " + Cut(m["content"]?.ToString() ?? "", old ? 700 : 4000) }); continue; }
             var copy = m.DeepClone().AsObject();
             copy.Remove("shown");
+            copy.Remove("stepState");
+            copy.Remove("messageStep");
             copy.Remove("auto");
             copy.Remove("at");
             copy.Remove("file");

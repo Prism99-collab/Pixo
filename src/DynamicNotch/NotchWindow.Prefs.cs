@@ -228,6 +228,7 @@ public partial class NotchWindow
             if (_mode == Mode.Expanded && _page == 4) OnColorsShown();
         }
         UpdateDots(animate: false);
+        StylePlayback();
         AppLog.Write("language: " + Loc.Lang);
     }
 }

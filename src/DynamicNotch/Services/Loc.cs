@@ -29,6 +29,20 @@ public static class Loc
 
     static readonly Dictionary<string, string> Fr = new()
     {
+        ["Home"] = "Accueil", ["All pages"] = "Toutes les pages", ["Page bar"] = "Barre de pages",
+        ["Show all icons"] = "Toutes les icônes", ["Restore custom"] = "Ma sélection", ["Customize bar"] = "Personnaliser",
+        ["Picker.Clipboard & Files"] = "Copies et fichiers",
+        ["Previous track"] = "Titre précédent", ["Next track"] = "Titre suivant",
+        ["Chat message"] = "Message", ["Message to {0} on {1}"] = "Message à {0} sur {1}",
+        ["Completed"] = "Terminé", ["Failed"] = "Échec", ["Declined"] = "Refusé", ["Not run"] = "Non exécuté",
+        ["Unconfirmed"] = "Non confirmé", ["Check draft"] = "Voir le brouillon",
+        ["This step did not run."] = "Cette étape n’a pas été exécutée.",
+        ["Stopped before completion. Check the app before retrying."] = "Étape interrompue. Vérifiez l’application avant de réessayer.",
+        ["You declined this request."] = "Vous avez refusé cette demande.",
+        ["Check the draft. Pixo stopped before pressing Enter."] = "Vérifiez le brouillon. Pixo s’est arrêté avant d’appuyer sur Entrée.",
+        ["Pixo couldn’t verify the result."] = "Pixo n’a pas pu vérifier le résultat.",
+        ["This step failed. Check the reply for details."] = "Cette étape a échoué. Consultez la réponse pour en savoir plus.",
+        ["Pixo finished this step."] = "Pixo a terminé cette étape.",
         ["Incoming calls appear here"] = "Les appels s’affichent ici",
         ["Tap the mic, speak, then pause for replay"] = "Touchez le micro, parlez et faites une pause",
         ["Copied, not sent"] = "Copié, non envoyé",
@@ -376,6 +390,20 @@ public static class Loc
 
     static readonly Dictionary<string, string> Ar = new()
     {
+        ["Home"] = "الرئيسية", ["All pages"] = "كل الصفحات", ["Page bar"] = "شريط الصفحات",
+        ["Show all icons"] = "عرض كل الأيقونات", ["Restore custom"] = "استعادة اختياري", ["Customize bar"] = "تخصيص الشريط",
+        ["Picker.AI usage"] = "استخدام AI",
+        ["Previous track"] = "المقطع السابق", ["Next track"] = "المقطع التالي",
+        ["Chat message"] = "رسالة", ["Message to {0} on {1}"] = "رسالة إلى {0} على {1}",
+        ["Completed"] = "اكتمل", ["Failed"] = "فشل", ["Declined"] = "مرفوض", ["Not run"] = "لم يُنفَّذ",
+        ["Unconfirmed"] = "غير مؤكد", ["Check draft"] = "راجع المسودة",
+        ["This step did not run."] = "لم تُنفَّذ هذه الخطوة.",
+        ["Stopped before completion. Check the app before retrying."] = "توقفت الخطوة قبل اكتمالها. تحقّق من التطبيق قبل المحاولة مجددًا.",
+        ["You declined this request."] = "رفضت هذا الطلب.",
+        ["Check the draft. Pixo stopped before pressing Enter."] = "راجع المسودة. توقّف بيكسو قبل الضغط على مفتاح الإدخال.",
+        ["Pixo couldn’t verify the result."] = "تعذّر على بيكسو التحقق من النتيجة.",
+        ["This step failed. Check the reply for details."] = "فشلت هذه الخطوة. راجع الرد لمعرفة التفاصيل.",
+        ["Pixo finished this step."] = "أكمل بيكسو هذه الخطوة.",
         ["Incoming calls appear here"] = "تظهر المكالمات الواردة هنا",
         ["Tap the mic, speak, then pause for replay"] = "اضغط على الميكروفون وتحدث ثم توقف للاستماع",
         ["Copied, not sent"] = "تم النسخ دون إرسال",

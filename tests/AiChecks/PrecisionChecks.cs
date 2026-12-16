@@ -80,6 +80,50 @@ internal static class PrecisionChecks
             check(ChatGuard.DiscordConversation("Alex - Discord",label+" @Alex","Alex") &&
                 !ChatGuard.DiscordConversation("@Alex - Discord",label+" @Other","Alex"), "localized exact recipient "+label);
 
+        var history = JsonNode.Parse("""
+            [{"role":"assistant","tool_calls":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"},{"id":"f"}]},
+             {"role":"tool","tool_call_id":"b","content":"Error: missing file"},
+             {"role":"tool","tool_call_id":"a","content":"Done: Opened"},
+             {"role":"tool","tool_call_id":"c","content":"Not run: stopped"},
+             {"role":"tool","tool_call_id":"e","content":"Done: requested","stepState":"Stopped"},
+             {"role":"tool","tool_call_id":"f","content":"The user declined"},
+             {"role":"user","content":"again"},
+             {"role":"assistant","tool_calls":[{"id":"d"}]},
+             {"role":"tool","tool_call_id":"d","content":"Done: second turn"}]
+            """)!.AsArray();
+        var replay = ChatSteps.Replay(history, 0).ToArray();
+        check(replay.Select(r => r.State).SequenceEqual(new[]{ChatStepResult.Succeeded, ChatStepResult.Failed,
+            ChatStepResult.Skipped, ChatStepResult.Unknown, ChatStepResult.Stopped, ChatStepResult.Declined}),
+            "replay by ID within turn, including missing and saved stopped states");
+        check(replay[0].Detail=="Opened" && ChatSteps.Replay(history,7).Single().Detail=="second turn","reused IDs across turns");
+        history.Add(history[8]!.DeepClone());
+        check(ChatSteps.Replay(history,7).Single().State==ChatStepResult.Unknown,"duplicate results cannot confirm a step");
+        check(ChatSteps.Evaluate("Cancelled by the user.")==ChatStepResult.Stopped &&
+            ChatSteps.Evaluate("…(shortened when saved)")==ChatStepResult.Unknown &&
+            ChatSteps.Evaluate("")==ChatStepResult.Unknown,"interrupted or missing results stay unconfirmed");
+        check(ChatSteps.MessageState("Unconfirmed") == ChatStepResult.Unknown &&
+            ChatSteps.MessageState("Started", true) == ChatStepResult.Unknown,
+            "no proof of delivery stays unconfirmed, even when cancelled");
+        check(ChatSteps.MessageState("Sent") == ChatStepResult.Succeeded &&
+            ChatSteps.MessageState("Typed") == ChatStepResult.Draft &&
+            ChatSteps.MessageState("Failed") == ChatStepResult.Failed, "delivery, draft and failure are distinct");
+        check(ChatSteps.MessageState("Busy") == ChatStepResult.Skipped &&
+            ChatSteps.MessageState(null) == ChatStepResult.Skipped &&
+            ChatSteps.MessageState("Failed", true) == ChatStepResult.Stopped, "blocked retries cannot show a second confirmation");
+        var language = Loc.Lang;
+        try
+        {
+            foreach (var lang in new[] { "fr", "ar" })
+            {
+                Loc.Set(lang);
+                var labels = new[] { "Home", "All pages", "Page bar", "Show all icons", "Restore custom", "Customize bar",
+                    "Done", "Close", "Completed", "Failed", "Not run", "Check draft", "Unconfirmed" };
+                check(labels.All(label => Loc.T(label) != label && Loc.T(label).Length > 0), $"localized picker and results in {lang}");
+                check(Loc.Rtl == (lang == "ar") && string.Format(Loc.T("Message to {0} on {1}"), "Sam", "Discord").Contains("Sam"),
+                    $"direction and recipient formatting in {lang}");
+            }
+        }
+        finally { Loc.Set(language); }
         var journal = new ActionJournal();
         for(int i=0;i<52;i++) journal.Add("send_message","private-body",false,false,"Unconfirmed");
         journal.Add("private-command","private-error",false,true);

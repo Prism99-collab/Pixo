@@ -621,6 +621,7 @@ public partial class NotchWindow : Window
     {
         bool modeChanged = m != _mode;
         var from = _mode;
+        if (modeChanged) ClosePagePicker();
         if (modeChanged) MotionPower(m); // full speed while it moves, even on battery (NotchWindow.Smoothness)
         if (modeChanged) { HideTip(); HideLiveMenu(); TipHide(); } // hints and the face's tip never outlive the shape they were for
         if (m != Mode.Game) SetSmallWindow(false); // anything else gets the full window back before it starts to grow
@@ -645,6 +646,12 @@ public partial class NotchWindow : Window
 
         ApplyShape();
         ShowPanel(panel);
+        if (modeChanged)
+        {
+            CompactPlayback();
+            if (m != Mode.Activity) CompactTask();
+            if (!_cyber && EaseCompact && m == Mode.Media) EnterCompact(CompactMedia);
+        }
         StyleSync(); // resting with an island style: it takes over from the pill (and hands back for the rest)
         Fade(EarL, m == Mode.Slim ? 0 : 1, 160);
         Fade(EarR, m == Mode.Slim ? 0 : 1, 160);

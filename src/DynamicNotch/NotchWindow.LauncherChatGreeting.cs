@@ -120,6 +120,20 @@ public partial class NotchWindow
         root.Loaded += (_, _) => { if (_launchBox != null) _launchBox.TextChanged += retype; };
         root.Unloaded += (_, _) => { if (_launchBox != null) _launchBox.TextChanged -= retype; };
 
+        if (!_cyber)
+        {
+            cursor.Visibility = Visibility.Collapsed;
+            root.Margin = new Thickness(0,1,0,0);
+            root.Unloaded += (_, _) => think.Stop();
+            if (!Eco && SystemParameters.ClientAreaAnimation)
+            {
+                var glide = new TranslateTransform();
+                root.RenderTransform = glide;
+                glide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5,0,TimeSpan.FromMilliseconds(260))
+                    { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            }
+            return root;
+        }
         if (Eco) { cursor.Visibility = Visibility.Collapsed; return root; }
 
         // ── it comes alive

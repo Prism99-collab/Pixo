@@ -192,6 +192,7 @@ public partial class NotchWindow
     {
         if (!ThemeOrder.Contains(key)) key = "mono";
         if (key == ThemeKey) return;
+        ResetHomeDetails();
         string old = ThemeKey;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var steps = new System.Text.StringBuilder();

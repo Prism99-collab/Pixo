@@ -97,6 +97,7 @@ public partial class NotchWindow
         foreach (var s in new[] { VolSlider, BriSlider, ExtBriSlider, AppVolSlider }) s.FillBrush = fill;
         foreach (var row in _mixerRows.Values) row.Slider.FillBrush = fill;
         UpdateDots(animate: false);
+        HomeDetails();
         PaintBars(); // the music bars wear the theme too
     }
 

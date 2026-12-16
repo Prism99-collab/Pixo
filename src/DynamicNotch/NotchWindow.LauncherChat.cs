@@ -350,8 +350,9 @@ public partial class NotchWindow
         UpdateChatHeader();
         if (!OpenRouter.HasKey) { ChatSetupCard(); return; }
         if (s.Messages.Count == 0) { ChatWelcome(); return; }
-        foreach (var m in s.Messages)
+        for (int index = 0; index < s.Messages.Count; index++)
         {
+            var m = s.Messages[index];
             string role = m?["role"]?.ToString() ?? "";
             string content = m?["content"] is JsonValue v && v.TryGetValue(out string? c) ? c : "";
             if (role == "user" && m?["auto"] != null) continue; // a picture the AI took for itself
@@ -360,9 +361,15 @@ public partial class NotchWindow
             else if (role == "assistant")
             {
                 if (m?["dropped"] != null) continue; // an answer it improved on right after (only the better one is shown)
-                if (m?["tool_calls"] is JsonArray calls)
-                    foreach (var call in calls)
-                        ChatStep(call?["function"]?["name"]?.ToString() ?? "", call?["function"]?["arguments"]?.ToString() ?? "", animate: false).Done(true, null);
+                if (m?["localOnly"] != null && m["messageStep"]?.ToString() is { } saved &&
+                    Enum.TryParse<ChatStepResult>(saved, out var messageState) && Enum.IsDefined(messageState))
+                    ChatStep("send_message", "{}", animate: false).Done(messageState, ChatSteps.Detail("", messageState));
+                if (m?["tool_calls"] is JsonArray)
+                    foreach (var (call, state, detail) in ChatSteps.Replay(s.Messages, index))
+                    {
+                        var function = call["function"] as JsonObject;
+                        ChatStep(function?["name"]?.ToString() ?? "", function?["arguments"]?.ToString() ?? "", animate: false).Done(state, detail);
+                    }
                 if (content.Trim().Length > 0)
                 {
                     var b = ChatAssistant(animate: false);
@@ -447,7 +454,9 @@ public partial class NotchWindow
         var box = new StackPanel { Margin = new Thickness(0, 14, 0, 0), Tag = "welcome", HorizontalAlignment = HorizontalAlignment.Stretch };
 
         // the AI's face (NotchWindow.LauncherChatFace)
-        box.Children.Add(WelcomeFace(acc));
+        var face = WelcomeFace(acc);
+        if (_cyber) box.Children.Add(face);
+        else box.Children.Add(new Viewbox { Child = face, Height = 78, StretchDirection = System.Windows.Controls.StretchDirection.DownOnly });
 
         // the greeting (NotchWindow.LauncherChatGreeting)
         box.Children.Add(Greeting());
@@ -468,7 +477,11 @@ public partial class NotchWindow
     {
         if (_chatScroll == null || _chatStack == null) return;
         foreach (var w in _chatStack.Children.OfType<Grid>().Where(x => x.Tag as string == "welcome"))
+        {
             w.MinHeight = Math.Max(0, _chatScroll.ViewportHeight - 24);
+            if (!_cyber && w.Children[0] is StackPanel panel && panel.Children[0] is Viewbox face)
+                face.Height = Math.Clamp(w.MinHeight - 54, 40, 146);
+        }
     }
 
     /// <summary>An idea's icon and colour, by what it touches.</summary>
@@ -590,7 +603,8 @@ public partial class NotchWindow
             _chatHistList.Children.Add(new TextBlock
             {
                 Text = !_settings.AiHistory ? "Keeping chats is off (Settings → AI chat)." : _launchBox?.Text.Length > 0 ? "No chat mentions that." : "No chats yet. They're kept here as you go.",
-                FontSize = 11.5, Foreground = DimBrush, Margin = new Thickness(4, 10, 0, 0), TextWrapping = TextWrapping.Wrap,
+                FontSize = _cyber ? 11.5 : 12, Foreground = DimBrush, Margin = _cyber ? new Thickness(4,10,0,0) : new Thickness(14,40,14,0),
+                TextAlignment = _cyber ? TextAlignment.Left : TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
             });
             return;
         }
@@ -629,7 +643,8 @@ public partial class NotchWindow
         // a heading when the day changes: Today, Yesterday, This week, Earlier
         var (glyph, tone) = ChatTopicLook(item.Title);
         if (armed) tone = Color.FromRgb(0xFF, 0x5A, 0x5F);
-        var row = new Grid { Height = 46, Margin = new Thickness(0, 0, 0, 4), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        var row = new Grid { Height = _cyber ? 46 : 48, Margin = new Thickness(0, 0, 0, 4), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        if (!_cyber) row.ToolTip = item.Title;
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -652,7 +667,7 @@ public partial class NotchWindow
         };
         row.Children.Add(icon);
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0) };
-        words.Children.Add(new TextBlock { Text = item.Title.Length > 0 ? item.Title : "Untitled", FontSize = 12, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal, FontFamily = ThemeText });
+        words.Children.Add(new TextBlock { Text = item.Title.Length > 0 ? item.Title : "Untitled", FontSize = _cyber ? 12 : 12.5, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal, FontFamily = ThemeText });
         var meta = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
         words.Children.Add(meta);
         if (armed) meta.Children.Add(new TextBlock { Text = "Press Delete again to remove it", FontSize = 11, Foreground = Frozen(Color.FromRgb(0xFF, 0x7A, 0x70)) });
@@ -1394,12 +1409,12 @@ public partial class NotchWindow
                         (CommandScope.ChangesPc(c.Name, "") && ToolOutcome(result) is "failed" or "didn't work")) _actionStopped = true;
                     acted |= !_actionStopped && !result.StartsWith("Error") && !result.StartsWith("Not run");
                     if (result.Length > 12000) result = result[..12000] + "\n…(cut)";
-                    string outcome = ToolOutcome(result);
-                    bool stepOk = outcome is not ("failed" or "didn't work" or "not run") && !_actionStopped;
+                    var state = ChatSteps.Evaluate(result, _actionStopped || cancel.IsCancellationRequested);
+                    bool stepOk = state == ChatStepResult.Succeeded;
                     Activity.Add(c.Name, result, stepOk, cancel.IsCancellationRequested, args:c.Args.ToString());
-                    step.Done(stepOk, outcome == "done" ? null : outcome);
+                    step.Done(state, ChatSteps.Detail(result, state));
                     turnSteps.Add((c.Name, c.Args.ToString(), stepOk));
-                    session.Messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.Id, ["content"] = result });
+                    session.Messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.Id, ["content"] = result, ["stepState"] = state.ToString() });
                 }
                 if (_pendingSight is { } sight)
                 {
@@ -1658,9 +1673,9 @@ public partial class NotchWindow
         if (_cyber) NeonCorner(bubble, 0, 7);
         else
         {
-            bubble.Background = SurfaceFill(0x50);
+            bubble.Background = Frozen(new LinearGradientBrush(A(acc, 0x39), A(acc, 0x24), 12));
             bubble.BorderThickness = new Thickness(1);
-            bubble.BorderBrush = Frozen(A(SectionTint, 0x42));
+            bubble.BorderBrush = Frozen(A(acc, 0x44));
         }
         var column = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
         if (_cyber)
@@ -1755,13 +1770,16 @@ public partial class NotchWindow
             Child = column, BorderBrush = Frozen(new LinearGradientBrush(A(acc, _cyber ? (byte)0xE0 : (byte)0xB0), A(_cyber ? AiSecond : acc, _cyber ? (byte)0x50 : (byte)0x30), 90)), BorderThickness = new Thickness(2, 0, 0, 0),
             Padding = new Thickness(10, 0, 0, 0),
         };
-        var root = new Grid { Margin = new Thickness(0, 16, 18, 2), Background = Brushes.Transparent };
+        var root = new Grid { Margin = new Thickness(0, _cyber ? 16 : 9, _cyber ? 18 : 10, 2), Background = Brushes.Transparent };
         if (!_cyber)
         {
-            rail.Background = SurfaceFill(0x14);
-            rail.Padding = new Thickness(12, 8, 11, 8);
-            rail.BorderThickness = new Thickness(2, 0, 0, 0);
-            rail.CornerRadius = SurfaceRadius(10);
+            rail.Background = SurfaceFill(0x0C);
+            rail.Padding = new Thickness(10, 6, 10, 7);
+            rail.BorderThickness = new Thickness(0);
+            rail.CornerRadius = SurfaceRadius(12);
+            label.FontSize = 12;
+            label.MaxWidth = 270;
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
         }
         root.Children.Add(rail);
         if (!Eco)
@@ -2161,11 +2179,11 @@ public partial class NotchWindow
                 }
                 if (ChartBlock(body) is { } chart) { doc.Blocks.Add(chart); return; } // NotchWindow.LauncherChatRich
             }
-            var bar = new Grid { Margin = new Thickness(9, 4, 8, 0) };
-            bar.Children.Add(new TextBlock { Text = language.Length > 0 ? language : "code", FontSize = 10, Foreground = Frozen(A(acc, 0xB0)), FontFamily = ChatMono });
+            var bar = new Grid { Margin = _cyber ? new Thickness(9, 4, 8, 0) : new Thickness(10, 5, 9, 5) };
+            bar.Children.Add(new TextBlock { Text = language.Length > 0 ? language : "code", FontSize = _cyber ? 10 : 11, Foreground = Frozen(A(acc, _cyber ? (byte)0xB0 : (byte)0xCA)), FontFamily = ChatMono, MaxWidth = _cyber ? double.PositiveInfinity : 170, HorizontalAlignment = _cyber ? HorizontalAlignment.Stretch : HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis });
             if (!open)
             {
-                var copy = new TextBlock { Text = "Copy", FontSize = 10, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand };
+                var copy = new TextBlock { Text = "Copy", FontSize = _cyber ? 10 : 11, Padding = _cyber ? new Thickness() : new Thickness(4,2,4,2), Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand };
                 copy.MouseEnter += (_, _) => copy.Foreground = Frozen(acc);
                 copy.MouseLeave += (_, _) => copy.Foreground = DimBrush;
                 copy.MouseLeftButtonUp += (_, e) => { e.Handled = true; CopyText(body, "Code copied"); };
@@ -2174,17 +2192,18 @@ public partial class NotchWindow
             // the code itself is selectable too
             var text = new TextBox
             {
-                Text = body, IsReadOnly = true, FontFamily = ChatMono, FontSize = 11, Foreground = Frozen(CodeTone), Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 1, 6, 6), Padding = new Thickness(0), SelectionBrush = Frozen(acc), SelectionOpacity = 0.35, FocusVisualStyle = null,
+                Text = body, IsReadOnly = true, FontFamily = ChatMono, FontSize = _cyber ? 11 : 11.5, Foreground = Frozen(CodeTone), Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                TextWrapping = TextWrapping.Wrap, Margin = _cyber ? new Thickness(6, 1, 6, 6) : new Thickness(8, 7, 8, 8), Padding = new Thickness(0), SelectionBrush = Frozen(acc), SelectionOpacity = 0.35, FocusVisualStyle = null,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, IsUndoEnabled = false, CaretBrush = Brushes.Transparent,
             };
             text.PreviewMouseLeftButtonUp += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (text.SelectionLength == 0) _launchBox?.Focus(); });
             var stack = new StackPanel();
-            stack.Children.Add(bar);
+            if (_cyber) stack.Children.Add(bar);
+            else stack.Children.Add(new Border { Background = Frozen(A(acc,0x16)), CornerRadius = new CornerRadius(8,8,0,0), Child = bar });
             stack.Children.Add(text);
             if (!open && !streaming && Runnable(language))
             {
-                var run = new TextBlock { Text = _cyber ? "\u25B6 RUN" : "\u25B6 Run", FontSize = _cyber ? 9.5 : 10, Foreground = Frozen(A(acc, 0xE0)), HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 44, 0), ToolTip = "Run it on this PC (anything risky asks first)" };
+                var run = new TextBlock { Text = _cyber ? "\u25B6 RUN" : "\u25B6 Run", FontSize = _cyber ? 9.5 : 10, Foreground = Frozen(A(acc, 0xE0)), HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand, Margin = _cyber ? new Thickness(0, 0, 44, 0) : new Thickness(0,2,50,0), ToolTip = "Run it on this PC (anything risky asks first)" };
                 run.MouseEnter += (_, _) => run.Foreground = Frozen(Lighten(acc, 0.3));
                 run.MouseLeave += (_, _) => run.Foreground = Frozen(A(acc, 0xE0));
                 run.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (run.IsEnabled) RunCodeBlock(body, stack, run); };

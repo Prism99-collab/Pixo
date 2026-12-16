@@ -671,7 +671,7 @@ public partial class NotchWindow
             "write_file" => "Writing " + Path.GetFileName(a),
             "open" => "Opening " + a,
             "clipboard" => a == "write" ? "Copying to the clipboard" : "Reading the clipboard",
-            "web_search" => $"Searching the web for “{a}”",
+            "web_search" => a.Length == 0 ? "Searching the web" : $"Searching the web for “{a}”",
             "research" => $"Researching “{a}”",
             "news" => a.Length > 0 ? $"Reading the news on “{a}”" : "Reading today's headlines",
             "read_webpage" => "Reading " + (Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Host : a),
@@ -684,7 +684,9 @@ public partial class NotchWindow
             "run_powershell" => Why(argsJson),
             "manage_window" => "Window: " + a,
             "use_app" => AppStep(argsJson),
-            "send_message" => System.Text.Json.Nodes.JsonNode.Parse(argsJson) is { } sm ? $"Message{(sm["to"]?.ToString() is { Length: > 0 } t ? " to " + t : "")} on {sm["app"]}" : "Sending a message",
+            "send_message" => System.Text.Json.Nodes.JsonNode.Parse(argsJson) is { } sm && sm["app"]?.ToString() is { Length: > 0 } app
+                ? (sm["to"]?.ToString() is { Length: > 0 } t ? string.Format(Loc.T("Message to {0} on {1}"), t, app) : app)
+                : Loc.T("Chat message"),
             "see_screen" => "Looking at your screen",
             "youtube" => System.Text.Json.Nodes.JsonNode.Parse(argsJson) is { } yn ? $"YouTube{(yn["live"]?.ToString() == "true" ? " live" : "")}: “{yn["query"]}”" : "YouTube",
             "play_music" => System.Text.Json.Nodes.JsonNode.Parse(argsJson) is { } pn ? $"Playing “{pn["query"]}”{(pn["where"]?.ToString() is { Length: > 0 } w ? " on " + char.ToUpperInvariant(w[0]) + w[1..] : "")}" : "Playing",

@@ -113,12 +113,14 @@ public partial class NotchWindow
             catch (Exception ex) { result = "Error: " + ex.Message; }
             if (_pendingUndo is { } u && !result.StartsWith("Error")) AttachUndo(step, u);
             _pendingUndo = null;
-            bool ok = ToolOutcome(result) is not ("failed" or "didn't work" or "not run") && !result.Contains(": couldn't") && !result.Contains("didn't show up") && !result.Contains("couldn't be started") && !result.Contains("isn't confirmed") && !result.Contains("didn't load");
-            if (!ok && result.Contains("Say it isn't confirmed")) result = result.Replace(" Say it isn't confirmed.", " (not confirmed)");
+            if (result.Contains("Say it isn't confirmed")) result = result.Replace(" Say it isn't confirmed.", " (not confirmed)");
             bool stopped = _chatCancel?.IsCancellationRequested == true;
+            var dispatch = currentDispatch?.Invoke();
+            var state = tool == "send_message" ? ChatSteps.MessageState(dispatch, stopped) : ChatSteps.Evaluate(result, stopped);
+            bool ok = state == ChatStepResult.Succeeded;
             if (!ok || stopped) _actionStopped = true;
-            Activity.Add(tool, result, ok, stopped, currentDispatch?.Invoke(), args);
-            step.Done(ok, null);
+            Activity.Add(tool, result, ok, stopped, dispatch, args);
+            step.Done(state, state == ChatStepResult.Succeeded ? null : ChatSteps.Detail(result, state));
             if (ok && tool is not ("send_message" or "find_files") && _settings.AiMemory && _chatLastUser.Length > 0) AiLearn.Record(_chatLastUser, new[] { (tool, args, true) }, (DateTime.Now - started).TotalSeconds); // habits learn from these too
 
             // the answer, in one line
@@ -146,6 +148,8 @@ public partial class NotchWindow
             _chatLastAnswer = reply;
             var answer = new JsonObject { ["role"] = "assistant", ["content"] = reply };
             if (tool is "send_message" or "find_files") answer["localOnly"] = true;
+            // Keep the actual attempt separate from the previous dispatch retained for retry protection.
+            if (tool == "send_message") answer["messageStep"] = state.ToString();
             session.Messages.Add(answer);
             AnswerReady(reply, acted: ok);
         }

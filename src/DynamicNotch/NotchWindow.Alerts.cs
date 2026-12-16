@@ -255,7 +255,7 @@ public partial class NotchWindow
         CyberSkinSoon();
         if (_secondShown != LiveActivity.None) FillSecond(_secondShown);
         CyberProgress(null, default); // set again below for what has a progress (Neon)
-        if (CurrentActivity == LiveActivity.Call) { FillCallPill(); return; }
+        if (CurrentActivity == LiveActivity.Call) { FillCallPill(); CompactTask(); return; }
         ResetCallPill();
         switch (CurrentActivity)
         {
@@ -284,6 +284,7 @@ public partial class NotchWindow
                 CyberProgress(DownloadShareNow, CyCyan);
                 break;
         }
+        CompactTask();
     }
 
     // ───────────────────────────── pop-ups ─────────────────────────────
@@ -415,6 +416,19 @@ public partial class NotchWindow
         // a ringing call and a call's End call: their buttons are there from the start, every time it shows
         else if (Sticky(r) && r.Look?.Actions is { Count: > 0 }) After(300, () => { if (_mode == Mode.Osd && ReferenceEquals(_osd, r) && !_osdHover) { CardOpen(); ApplyShape(); } });
         if (sameKind) return;
+        if (!_cyber && EaseCompact && r.Battery != null)
+        {
+            var grow = new ScaleTransform();
+            OsdBattery.RenderTransformOrigin = new Point(.5,.5);
+            OsdBattery.RenderTransform = grow;
+            var settle = new DoubleAnimation(.75,1,TimeSpan.FromMilliseconds(320))
+            {
+                BeginTime = TimeSpan.FromMilliseconds(70), EasingFunction = new BackEase { Amplitude = .45, EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            grow.BeginAnimation(ScaleTransform.ScaleXProperty,settle);
+            grow.BeginAnimation(ScaleTransform.ScaleYProperty,settle);
+        }
         PlayMotion(ResolveMotion(r.Kind, r.Motion));
         // good news: once the pop-up has grown, a band of light sweeps across it in its colour
         if (IsGoodNews(r.Kind, r.GlyphBrush, r.Battery))

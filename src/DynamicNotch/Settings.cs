@@ -11,6 +11,9 @@ public sealed class Settings
     public bool EcoOnBattery { get; set; } = true;
     /// <summary>The pages after Home in the order chosen in Preferences (empty: the usual order).</summary>
     public List<int> PageOrder { get; set; } = new();
+    // Null shows all enabled pages in the configured order. An empty list pins only Home.
+    public List<int>? PinnedPages { get; set; }
+    public bool ShowAllPageIcons { get; set; }
     /// <summary>Clicking another page slides the strip to it (off: the page fades in where you look, faster).</summary>
     public bool PageSlide { get; set; }
     /// <summary>The closed notch's size: small, standard, large or xl (NotchWindow.NotchSize).</summary>

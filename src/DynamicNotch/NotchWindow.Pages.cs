@@ -124,6 +124,12 @@ public partial class NotchWindow
             var icon = new Border { Width = 28, Height = 18, Background = Brushes.Transparent, Child = glyph, Opacity = 0.5 };
             var hit = new Border { Background = Brushes.Transparent, Padding = new Thickness(0), Child = icon, Cursor = Cursors.Hand };
             hit.MouseLeftButtonUp += (_, e) => { GoToPage(idx); e.Handled = true; };
+            hit.MouseRightButtonUp += (_, e) =>
+            {
+                if (_cyber) return;
+                e.Handled = true;
+                ShowPagePicker(true);
+            };
             hit.MouseEnter += (_, _) => PageBarHover(idx, true);
             hit.MouseLeave += (_, _) => PageBarHover(idx, false);
             _dots.Add(icon);
@@ -165,6 +171,7 @@ public partial class NotchWindow
             // the capsule finds its place again whenever the bar changes width (a page switched off) or comes into view
             Dots.SizeChanged += (_, _) => PlaceBarLit(animate: false);
             WireBarScrub();
+            PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && _pagePicker != null) { ClosePagePicker(); e.Handled = true; } };
             Dots.IsVisibleChanged += (_, _) => { if (Dots.IsVisible) PlaceBarLit(animate: false); else PageBarHover(-1, false); };
         }
         UpdateDots(animate: false);
@@ -223,6 +230,7 @@ public partial class NotchWindow
     /// <param name="velocity">Finger speed in px/s; the page keeps that momentum as it settles.</param>
     void GoToPage(int page, double velocity = 0, bool instant = false)
     {
+        ClosePagePicker();
         page = Math.Clamp(page, 0, PageNames.Length - 1);
         bool silent = instant;
         if (!SystemParameters.ClientAreaAnimation) instant = true;
@@ -545,8 +553,9 @@ public partial class NotchWindow
         var lit = BarAccent();
         var litBrush = Frozen(lit);
         bool cy = _cyber;
+        LayoutPageBar();
         // Neon: a touch tighter and higher (clear of the frame's step), cyan icons, the page on a slanted solid plate
-        double cell = Math.Min(cy ? 24 : 28, _dotW); // (many pages: narrower, see ApplyPageVisibility)
+        double cell = cy ? Math.Min(24, _dotW) : _dotW; // (many pages: narrower, see ApplyPageVisibility)
         var margin = new Thickness(0, 0, 0, cy ? 4 : 2);
         if (Dots.Margin != margin) Dots.Margin = margin;
         Brush idle = cy ? CyCyanBrush : Brushes.White, onIcon = cy ? litBrush : Brushes.White;
@@ -555,7 +564,14 @@ public partial class NotchWindow
         {
             bool on = i == _page;
             _dots[i].Width = cell;
-            if (_dots[i].Child is TextBlock g) g.Foreground = on ? onIcon : idle;
+            if (!cy) System.Windows.Automation.AutomationProperties.SetName(_pageHits[i],PageLabel(i));
+            _dots[i].Height = cy ? 18 : 20;
+            if (_dots[i].Child is TextBlock g)
+            {
+                g.Foreground = on ? onIcon : idle;
+                g.FontSize = cy || cell < 25 ? 11 : 13;
+                if ((cy || on) && g.RenderTransform is TranslateTransform) g.RenderTransform = Transform.Identity;
+            }
             double o = on ? 1 : _barHover == i ? BarHot : BarRest;
             if (animate && !Eco && Math.Abs(_dots[i].Opacity - o) > 0.01)
                 _dots[i].BeginAnimation(OpacityProperty, new DoubleAnimation(o, t));
@@ -568,7 +584,7 @@ public partial class NotchWindow
         if (_barLit != null && _barPlate != null)
         {
             _barLit.Width = BarCap;
-            _barLit.Height = cy ? 16 : 18;
+            _barLit.Height = cy ? 16 : 19;
             _barLit.Margin = margin;
             bool white = lit == Colors.White;
             _barPlate.Background = Frozen(A(lit, (byte)(cy ? 0x26 : white ? 0x32 : 0x70)));
@@ -603,12 +619,14 @@ public partial class NotchWindow
         new PropertyMetadata(0.0, (d, e) => ((NotchWindow)d).BarStep((double)e.NewValue)));
 
     double _dotW = 28; // each page icon's width (NotchWindow.Prefs.ApplyPageVisibility)
-    double BarCap => Math.Min(_cyber ? 22 : 26, _dotW - 2);
+    double BarCap => Math.Min(_cyber ? 22 : 31, _dotW - 2);
 
     /// <summary>The capsule's left and right edge when it sits on a page's icon (in the panel's space).</summary>
     (double L, double R)? BarSpanOf(int page)
     {
-        if (page < 0 || page >= _dots.Count || _dots[page].Parent is not FrameworkElement hit || Dots.Parent is not Grid bottom || hit.ActualWidth <= 0 || !hit.IsVisible) return null;
+        if (page < 0 || page >= _dots.Count || _dots[page].Parent is not FrameworkElement hit || Dots.Parent is not Grid bottom) return null;
+        if (!_cyber && !hit.IsVisible && _browsePages != null) hit = _browsePages;
+        if (hit.ActualWidth <= 0 || !hit.IsVisible) return null;
         double l = hit.TranslatePoint(new Point((hit.ActualWidth - BarCap) / 2, 0), bottom).X;
         return (l, l + BarCap);
     }
@@ -652,7 +670,7 @@ public partial class NotchWindow
     /// <summary>The lit capsule glides under the page you're on (a soft spring; instant on Eco or before the bar is laid out).</summary>
     void PlaceBarLit(bool animate)
     {
-        if (_barLit == null || !Dots.IsVisible || BarSpanOf(_page) is not { } to) return; // not laid out yet: SizeChanged brings it back
+        if (_barLit == null || _launcherOpen || !Dots.IsVisible || BarSpanOf(_page) is not { } to) return; // not laid out yet: SizeChanged brings it back
         bool first = _barLit.Opacity < 0.01;
         if (animate && !Eco && !first && (Math.Abs(to.L - _barL) > 0.5 || Math.Abs(to.R - (_barL + _barW)) > 0.5))
         {
@@ -727,7 +745,7 @@ public partial class NotchWindow
         // every press starts clean: a release outside the notch (never seen) can't leave a drag or a scrub armed
         // with an old starting point (the controls below set their own again as the press reaches them)
         AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => { if (Mouse.Captured == null) { _scrubDown = false; _maybeSwipe = false; _cardDrag = false; } }), true);
-        Dots.PreviewMouseLeftButtonDown += (_, e) => { _scrubDown = true; _scrubbing = false; _scrubFrom = e.GetPosition(Dots); _scrubDownAt = DateTime.UtcNow; };
+        Dots.PreviewMouseLeftButtonDown += (_, e) => { if (_browsePages?.IsMouseOver == true) return; _scrubDown = true; _scrubbing = false; _scrubFrom = e.GetPosition(Dots); _scrubDownAt = DateTime.UtcNow; };
         Dots.PreviewMouseMove += (_, e) =>
         {
             if (!_scrubDown) return;
@@ -780,7 +798,16 @@ public partial class NotchWindow
         var fade = TimeSpan.FromMilliseconds(Eco ? 1 : 140);
         foreach (int i in new[] { was, _barHover })
             if (i >= 0 && i < _dots.Count && i != _page)
+            {
                 _dots[i].BeginAnimation(OpacityProperty, new DoubleAnimation(i == _barHover ? BarHot : BarRest, fade));
+                if (!_cyber && !ReduceMotion && _dots[i].Child is TextBlock glyph)
+                {
+                    var rise = glyph.RenderTransform as TranslateTransform;
+                    if (rise == null || rise.IsFrozen) glyph.RenderTransform = rise = new TranslateTransform();
+                    rise.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(i == _barHover ? -1.5 : 0, fade)
+                        { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                }
+            }
         if (_barTag == null) return;
         var tag = _barTag;
         var tt = (TranslateTransform)tag.RenderTransform;
@@ -993,6 +1020,7 @@ public partial class NotchWindow
     void OnExpandedWheel(object sender, MouseWheelEventArgs e)
     {
         var src = e.OriginalSource as DependencyObject;
+        if (_pagePicker != null) { e.Handled = true; return; }
         if (_launcherOpen) return; // the launcher is in front: the page behind it stays put
         if (FindParent<PillSlider>(src) != null) return;
         if (FindParent<ScrollViewer>(src) is { } sv && (Keyboard.Modifiers != ModifierKeys.Shift || sv.ScrollableHeight > 0)) return;

@@ -27,9 +27,9 @@ public partial class NotchWindow
     sealed class StepView
     {
         public StackPanel? Extras;
-        public Action<bool, string?>? OnDone;
+        public Action<ChatStepResult, string?>? OnDone;
         public void AddExtra(UIElement e) => Extras?.Children.Add(e);
-        public void Done(bool ok, string? note) => OnDone?.Invoke(ok, note);
+        public void Done(ChatStepResult state, string? note) => OnDone?.Invoke(state, note);
     }
 
     Grid? _lastStepRow;
@@ -75,13 +75,18 @@ public partial class NotchWindow
 
         // what it does
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(4, 4, 6, 4) };
-        var first = new StackPanel { Orientation = Orientation.Horizontal };
+        bool compactStep = !_cyber;
+        Panel first = !compactStep ? new StackPanel { Orientation = Orientation.Horizontal } : new DockPanel();
         first.Children.Add(new TextBlock { Text = ToolGlyph(name), FontFamily = icons, FontSize = 10, Foreground = Frozen(tone), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) });
         var shimmer = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
         var baseText = Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF);
         var g1 = new GradientStop(baseText, -0.4); var g2 = new GradientStop(Lighten(tone, 0.55), -0.2); var g3 = new GradientStop(baseText, 0);
         shimmer.GradientStops.Add(new GradientStop(baseText, 0)); shimmer.GradientStops.Add(g1); shimmer.GradientStops.Add(g2); shimmer.GradientStops.Add(g3); shimmer.GradientStops.Add(new GradientStop(baseText, 1));
         var label = new TextBlock { Text = ToolLabel(name, args), FontSize = 11, Foreground = live ? shimmer : Frozen(baseText), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText, ToolTip = ToolLabel(name, args) };
+        var expand = new TextBlock { FontFamily = icons, FontSize = 9, Foreground = DimBrush, Margin = new Thickness(7,0,0,0),
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Text = "\uE70D" };
+        DockPanel.SetDock(expand, Dock.Right);
+        if (compactStep) first.Children.Add(expand);
         first.Children.Add(label);
         words.Children.Add(first);
         var note = new TextBlock { FontSize = 11, Foreground = DimBrush, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(16, 1, 0, 0), Visibility = Visibility.Collapsed };
@@ -115,21 +120,25 @@ public partial class NotchWindow
 
         var started = DateTime.UtcNow;
         var view = new StepView { Extras = extras };
-        view.OnDone = (ok, outcome) =>
+        view.OnDone = (state, outcome) =>
         {
+            bool ok = state == ChatStepResult.Succeeded;
+            bool quiet = state is ChatStepResult.Skipped or ChatStepResult.Stopped or ChatStepResult.Declined;
+            string status = Loc.T(ok ? "Completed" : outcome ?? "Unconfirmed");
+            System.Windows.Automation.AutomationProperties.SetName(row, $"{label.Text} · {status}");
             var halo2 = (ScaleTransform)halo.RenderTransform;
             halo2.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             halo2.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             halo.BeginAnimation(OpacityProperty, null);
             halo.Opacity = 0;
             label.Foreground = Frozen(baseText);
-            var end = ok ? Ok : Warn;
+            var end = ok ? Ok : quiet ? Color.FromRgb(106,112,125) : Warn;
             core.Fill = Frozen(end);
             core.Stroke = Frozen(Lighten(end, 0.2));
             core.Width = core.Height = 11;
-            mark.Text = ok ? "" : "";
+            mark.Text = ok ? "\uE73E" : quiet ? "\uE738" : state == ChatStepResult.Unknown ? "\uE897" : "\uE711";
             mark.Visibility = Visibility.Visible;
-            if (!Eco)
+            if (!Eco && animate)
             {
                 var pop = new DoubleAnimation(0.9, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
                 dot.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -141,9 +150,42 @@ public partial class NotchWindow
             if (animate && sec >= 0.3) took.Text = sec < 10 ? $"{sec:0.0}s" : $"{sec:0}s";
             if (outcome is { Length: > 0 })
             {
-                note.Text = outcome;
-                note.Foreground = Frozen(ok ? Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF) : Lighten(Warn, 0.2));
+                note.Text = ok ? outcome : status;
+                note.Foreground = Frozen(ok || quiet ? Color.FromArgb(0xAC, 0xFF, 0xFF, 0xFF) : Lighten(Warn, 0.2));
                 note.Visibility = Visibility.Visible;
+            }
+            if (compactStep)
+            {
+                label.FontSize = 11.5;
+                bool open = false;
+                words.Cursor = Cursors.Hand;
+                words.Background = Brushes.Transparent;
+                expand.Visibility = Visibility.Visible;
+                var summary = new TextBlock { Text = status, Foreground = Frozen(quiet ? baseText : Lighten(end,0.30)),
+                    Margin = new Thickness(6,0,0,0), VerticalAlignment = VerticalAlignment.Center, FontSize = 10.5 };
+                DockPanel.SetDock(summary, Dock.Right);
+                first.Children.Insert(2,summary);
+                note.Visibility = Visibility.Collapsed;
+                note.TextWrapping = TextWrapping.Wrap;
+                note.Text = ok && !string.IsNullOrWhiteSpace(outcome) ? outcome : Loc.T(state switch
+                {
+                    ChatStepResult.Skipped => "This step did not run.",
+                    ChatStepResult.Stopped => "Stopped before completion. Check the app before retrying.",
+                    ChatStepResult.Declined => "You declined this request.",
+                    ChatStepResult.Draft => "Check the draft. Pixo stopped before pressing Enter.",
+                    ChatStepResult.Unknown when name == "send_message" => "Check the chat before retrying",
+                    ChatStepResult.Unknown => "Pixo couldn’t verify the result.",
+                    ChatStepResult.Failed => "This step failed. Check the reply for details.",
+                    _ => "Pixo finished this step."
+                });
+                words.MouseLeftButtonUp += (_, e) =>
+                {
+                    e.Handled = true;
+                    open = !open;
+                    expand.Text = open ? "\uE70E" : "\uE70D";
+                    note.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                    label.TextWrapping = open ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                };
             }
         };
 
@@ -178,12 +220,15 @@ public partial class NotchWindow
         var badge = new Border { Child = badgeLine, Padding = new Thickness(8, 2, 8, 3), CornerRadius = new CornerRadius(_cyber ? 0 : 8), Background = Frozen(A(tone, 0x24)), BorderBrush = Frozen(A(tone, 0x80)), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center };
         top.Children.Add(badge);
         card.Children.Add(top);
-        card.Children.Add(new TextBlock { Text = why, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), FontFamily = ThemeText });
+        var prompt = new TextBlock { Text = why, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap,
+            Margin = _cyber ? new Thickness(0,8,0,0) : new Thickness(9,0,0,0), VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText };
+        if (_cyber) card.Children.Add(prompt);
+        else { Grid.SetColumn(prompt,1); top.Children.Add(prompt); }
 
         // what will run
         bool shell = Regex.IsMatch(code, @"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b|\|\s*\w|\$\w");
         var panel = new StackPanel();
-        panel.Children.Add(new TextBlock { Text = shell ? "PowerShell" : "Details", FontSize = _cyber ? 9 : 10, Foreground = Frozen(A(tone, 0xC0)), FontFamily = ThemeText, Margin = new Thickness(0, 0, 0, 3) });
+        if (shell || _cyber) panel.Children.Add(new TextBlock { Text = shell ? "PowerShell" : "Details", FontSize = _cyber ? 9 : 10, Foreground = Frozen(A(tone, 0xC0)), FontFamily = ThemeText, Margin = new Thickness(0, 0, 0, 3) });
         panel.Children.Add(new TextBox
         {
             Text = code, IsReadOnly = true, FontFamily = ChatMono, FontSize = 10.5, Foreground = Frozen(CodeTone), Background = Brushes.Transparent,
@@ -261,12 +306,12 @@ public partial class NotchWindow
 
         // decided: one quiet line instead of the card
         var done = answer > 0 ? Ok : Color.FromArgb(0xA0, 0xFF, 0xFF, 0xFF);
-        var summary = new StackPanel { Orientation = Orientation.Horizontal };
+        Panel summary = _cyber ? new StackPanel { Orientation = Orientation.Horizontal } : new DockPanel();
         summary.Children.Add(new TextBlock { Text = answer > 0 ? "" : "", FontFamily = icons, FontSize = 9.5, Foreground = Frozen(done), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) });
         summary.Children.Add(new TextBlock
         {
             Text = why + (answer == 2 ? "  ·  allowed for this chat" : answer == 1 ? "  ·  allowed" : "  ·  not run"), FontSize = 11, Foreground = Frozen(answer > 0 ? Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)),
-            TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = code, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText,
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = _cyber ? TextWrapping.NoWrap : TextWrapping.Wrap, ToolTip = code, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText,
         });
         border.Child = summary;
         border.Padding = new Thickness(10, 4, 10, 5);

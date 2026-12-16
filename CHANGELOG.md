@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.2.0] — 2026-12-16
+
+All your pages are still on the bottom bar when you open Pixo. Now you can give the ones you use most a little more room.
+
+### Choose what stays on the bar
+
+Open **… → Customize bar** or right-click any page icon. Click a page to take it off the bar, then click it again to bring it back. Home stays put. There’s no limit on how many other pages you can keep.
+
+Every page you take off the bar is still under **…**. Choose **Show all icons** to get the full row back. **Restore custom** brings back your selection.
+
+### A clearer answer after you send a message
+
+If Discord doesn’t confirm a send, Ask AI now shows **Unconfirmed**. Check the conversation before sending again. If the text is still in the message box, you’ll see **Check draft**. Those results stay visible when you reopen a saved chat, and a blocked retry won’t earn another checkmark.
+
+### A few smaller changes
+
+- Home groups the playback controls together and makes the volume and brightness sliders easier to tell apart.
+- A slim progress line lets you follow a song or timer with the notch closed.
+- The new page menu, bar controls and action statuses are available in French and Arabic. Neon keeps its original layout.
+
+Already using Pixo? Open **Settings → Updates** to check for the new version.
+
 ## [2.1.0] — 2026-12-16
 
 You remember downloading a PDF yesterday. The filename? No idea. Open **Search** and type **“the PDF I downloaded yesterday”**. Pixo checks your Downloads folders on this PC, using the date each file was created there.

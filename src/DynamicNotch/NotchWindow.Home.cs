@@ -141,6 +141,7 @@ public partial class NotchWindow
         var now = DateTime.Now;
         SetDigits(ClockText, now.ToShortTimeString()); // Neon: changed digits decode in
         DateText.Text = now.ToString("ddd d MMM", WxCulture);
+        if (_mode == Mode.Media) CompactPlayback();
         // the progress bar lives on Home; don't redraw it while another page is showing
         if (_mode == Mode.Expanded && _page != 0) return;
 
@@ -189,6 +190,7 @@ public partial class NotchWindow
         WaveLife();
         PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
         PlayBtn.IsEnabled = has;
+        StylePlayback();
         NextBtn.IsEnabled = has && _media.CanNext;      // only what the player can really do
         PrevBtn.IsEnabled = has && _media.CanPrevious;
         RefreshAppVolume();
@@ -679,7 +681,7 @@ public partial class NotchWindow
             if (d.IsDefault && !_cyber)
             {
                 // the one in use: a soft capsule in the accent behind the whole row
-                var on = new Border { CornerRadius = new CornerRadius(10), Margin = new Thickness(-10, 0, -10, 0), Background = Frozen(A(acc, 0x26)), BorderBrush = Frozen(A(acc, 0x55)), BorderThickness = new Thickness(1), IsHitTestVisible = false };
+                var on = new Border { CornerRadius = new CornerRadius(9), Margin = new Thickness(-7, 0, -7, 0), Background = Frozen(A(acc, 0x20)), BorderBrush = Frozen(A(acc, 0x45)), BorderThickness = new Thickness(1), IsHitTestVisible = false };
                 Grid.SetColumnSpan(on, 3);
                 row.Children.Add(on);
             }

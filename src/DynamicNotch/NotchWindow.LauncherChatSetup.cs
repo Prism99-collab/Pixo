@@ -41,7 +41,7 @@ public partial class NotchWindow
         card.Children.Add(head);
 
         // the three steps, on a line that fills as you go
-        var steps = new Grid { Margin = new Thickness(0, 14, 0, 4) };
+        var steps = new Grid { Margin = _cyber ? new Thickness(0,14,0,4) : new Thickness(0,7,0,1) };
         for (int i = 0; i < 3; i++) steps.ColumnDefinitions.Add(new ColumnDefinition());
         var track = new Border { Height = 2, Margin = new Thickness(0, 10, 0, 0), VerticalAlignment = VerticalAlignment.Top, Background = Frozen(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), CornerRadius = new CornerRadius(1) };
         var fill = new Border { Height = 2, Margin = new Thickness(0, 10, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left, Width = 0, CornerRadius = new CornerRadius(1), Background = Frozen(_cyber ? new LinearGradientBrush(acc, AiSecond, 0) : new LinearGradientBrush(Lighten(acc, 0.2), acc, 0)) };
@@ -49,7 +49,7 @@ public partial class NotchWindow
         Grid.SetColumnSpan(trackHost, 3);
         trackHost.Children.Add(track);
         trackHost.Children.Add(fill);
-        steps.Children.Add(trackHost);
+        if (_cyber) steps.Children.Add(trackHost);
         var circles = new List<(Border Circle, TextBlock Number, TextBlock Label)>();
         string[] names = { "Get a free key", "Copy it", "Paste it here" };
         for (int i = 0; i < 3; i++)
@@ -58,6 +58,14 @@ public partial class NotchWindow
             var number = new TextBlock { Text = (i + 1).ToString(), FontSize = 10.5, FontWeight = _cyber ? FontWeights.Bold : FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText };
             var circle = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(_cyber ? 0 : 11), BorderThickness = new Thickness(1.5), Child = number, HorizontalAlignment = HorizontalAlignment.Center };
             var label = new TextBlock { Text = names[i], FontSize = _cyber ? 10 : 11, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0), FontFamily = ThemeText };
+            if (!_cyber)
+            {
+                col.Orientation = Orientation.Horizontal;
+                label.VerticalAlignment = VerticalAlignment.Center;
+                label.Margin = new Thickness(5,0,0,0);
+                circle.Width = circle.Height = 17;
+                circle.BorderThickness = new Thickness(1);
+            }
             col.Children.Add(circle);
             col.Children.Add(label);
             Grid.SetColumn(col, i);
@@ -83,6 +91,7 @@ public partial class NotchWindow
                 label.Foreground = done || now ? Brushes.White : DimBrush;
                 label.FontWeight = now ? FontWeights.SemiBold : FontWeights.Normal;
             }
+            if (!_cyber) return;
             // the line fills to the step you're on
             // the line runs from the first circle's centre to the last one's
             double width = steps.ActualWidth > 0 ? steps.ActualWidth : 280, edge = width / 6;
@@ -100,9 +109,14 @@ public partial class NotchWindow
         goLine.Children.Add(new TextBlock { Text = "", FontFamily = icons, FontSize = 11, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 8, 0) });
         goLine.Children.Add(new TextBlock { Text = _cyber ? "GET MY FREE KEY" : "Get my free key", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText });
         Brush goRest = Frozen(new LinearGradientBrush(A(acc, 0xD0), A(_cyber ? AiSecond : Darken(acc, 0.2), 0xB0), 0)), goHover = Frozen(new LinearGradientBrush(acc, _cyber ? AiSecond : Darken(acc, 0.15), 0));
+        if (!_cyber)
+        {
+            goRest = Frozen(A(acc,0x25));
+            goHover = Frozen(A(acc,0x46));
+        }
         var go = new Border
         {
-            Child = goLine, Height = 32, Margin = new Thickness(0, 10, 0, 0), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 10), Background = goRest,
+            Child = goLine, Height = _cyber ? 32 : 28, Margin = new Thickness(0, _cyber ? 10 : 6, 0, 0), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 10), Background = goRest,
             BorderBrush = Frozen(Lighten(acc, 0.3)), BorderThickness = new Thickness(1), ToolTip = "Opens Google AI Studio: sign in, then “Create API key”",
         };
         go.MouseEnter += (_, _) => go.Background = goHover;
@@ -118,7 +132,7 @@ public partial class NotchWindow
         card.Children.Add(new TextBlock { Text = "Sign in with Google, click “Create API key”, copy it.", FontSize = 11, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
 
         // step 3: the key box
-        var field = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        var field = new Grid { Margin = new Thickness(0, _cyber ? 12 : 6, 0, 0) };
         field.ColumnDefinitions.Add(new ColumnDefinition());
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -164,7 +178,7 @@ public partial class NotchWindow
                 return;
             }
             status.Foreground = DimBrush;
-            string provider = OpenRouter.KindOf(key) == "openrouter" ? "OpenRouter" : "Google";
+            string provider = OpenRouter.KindOf(key) switch { "openrouter" => "OpenRouter", "groq" => "Groq", _ => "Google" };
             status.Text = $"Checking with {provider}…";
             _keyBox.IsEnabled = false;
             bool? ok = await OpenRouter.CheckKey(key);
@@ -218,7 +232,7 @@ public partial class NotchWindow
 
         var border = new Border
         {
-            Child = card, Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 6, 8, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 14),
+            Child = card, Padding = _cyber ? new Thickness(14, 12, 14, 12) : new Thickness(11,6,11,8), Margin = new Thickness(0,_cyber ? 6 : 0,8,4), CornerRadius = new CornerRadius(_cyber ? 0 : 14),
             Background = Frozen(new LinearGradientBrush(A(acc, 0x1C), Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF), 90)), BorderBrush = Frozen(new LinearGradientBrush(A(acc, 0x80), A(_cyber ? AiSecond : acc, 0x30), 45)), BorderThickness = new Thickness(1),
         };
         _chatStack.Children.Add(border);
@@ -226,7 +240,13 @@ public partial class NotchWindow
         Stage(0);
         StyleChatLine();
         ChatKeys();
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { _keyBox?.Focus(); Keyboard.Focus(_keyBox); });
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (_keyBox?.IsVisible != true) return;
+            _keyBox.Focus();
+            Keyboard.Focus(_keyBox);
+            if (!_cyber && problem == null) _chatScroll?.ScrollToTop();
+        });
     }
 
     /// <summary>The key works: the card gives way to a ✓ that draws itself, and a word on what's connected.</summary>
