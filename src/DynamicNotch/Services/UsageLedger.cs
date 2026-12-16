@@ -36,8 +36,10 @@ internal sealed class UsageLedger
         public string Model { get; set; } = "";
         public long[] Last { get; set; } = [];
     }
+    internal static volatile bool Monthly;
     internal sealed class Cache
     {
+        public DateTime From { get; set; }
         public Dictionary<string, Cursor> Files { get; set; } = new();
         public Dictionary<string, Entry> Events { get; set; } = new();
     }
@@ -145,7 +147,11 @@ internal sealed class UsageLedger
     internal sealed record Source(string Provider, string Root);
     internal List<Entry> Scan(IEnumerable<Source> sources, DateTime today)
     {
-        DateTime from = today.Date.AddDays(-6);
+        DateTime from = Spending.Start(today, Monthly);
+        // A month alert can extend the scan beyond the usual seven days. Replay
+        // older log entries once, with the same deduplication keys.
+        if (from < state.From || state.From == default && Monthly) state.Files.Clear();
+        if (state.From != from) { dirty = true; state.From = from; }
         var live = new HashSet<string>();
         foreach (var (key, entry) in state.Events.ToArray())
             if (entry == null || entry.Day < from || entry.Day > today.Date) dirty |= state.Events.Remove(key);
@@ -263,7 +269,7 @@ internal sealed class UsageLedger
     // the assistant counters as JSON, but differ in table name and model path.
     internal static List<Entry> OpenCodeRows(string path, DateTime today)
     {
-        long since = new DateTimeOffset(today.Date.AddDays(-6)).ToUnixTimeMilliseconds();
+        long since = new DateTimeOffset(Spending.Start(today, Monthly)).ToUnixTimeMilliseconds();
         var rows = new List<Entry>();
         foreach (var (table, where) in new[]{("session_message","type='assistant'"),("message","json_extract(data,'$.role')='assistant'")})
         {
@@ -307,7 +313,9 @@ internal sealed class UsageLedger
                 try { api = JsonSerializer.Deserialize<List<Entry>>(File.ReadAllBytes(ApiPath)); } catch { }
                 api ??= [];
             }
-            api.RemoveAll(r => r == null || r.Day < DateTime.Today.AddDays(-6) || r.Day > DateTime.Today);
+            var from = Spending.Start(DateTime.Today,Monthly);
+            if (api.RemoveAll(r => r == null || r.Day < from || r.Day > DateTime.Today) > 0)
+                WeatherService.SafeWrite(ApiPath, JsonSerializer.Serialize(api));
             return [..api];
         }
     }

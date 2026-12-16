@@ -137,10 +137,10 @@ public static class LocalSpeech
         {
             return await Task.Run(async () =>
             {
-                Load(m);
+                var factory = Load(m);
                 // the encoder sized to what was said (whisper's 30-second window made a 3-second command take 3 times longer)
                 int ctx = Math.Min(1500, (int)Math.Ceiling(samples.Length / 16000.0 * 50) + 64);
-                var builder = _factory.CreateBuilder()
+                var builder = factory.CreateBuilder()
                     // the language given (decided once per recording, see Detect): guessing it among ~100 on every look
                     // took 5 times longer than writing the words down, and short speech came out as German or Hebrew
                     .WithLanguage(language is { Length: >= 2 } l && l != "auto" ? l[..2].ToLowerInvariant() : "auto")
@@ -182,12 +182,15 @@ public static class LocalSpeech
         }
     }
 
-    static void Load(Model m)
+    static WhisperFactory Load(Model m)
     {
-        if (_factory != null && _loaded == m) return;
+        if (_factory != null && _loaded == m) return _factory;
         _factory?.Dispose();
+        _factory = null;
+        _loaded = null;
         _factory = WhisperFactory.FromPath(PathOf(m));
         _loaded = m;
+        return _factory;
     }
 
     /// <summary>

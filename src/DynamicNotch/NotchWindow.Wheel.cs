@@ -82,7 +82,8 @@ public partial class NotchWindow
             PeekMessage(out _, IntPtr.Zero, 0, 0, 0); // a message queue first, so a stop can always reach this thread
             Interlocked.Exchange(ref run.ThreadId, (int)GetCurrentThreadId());
             if (Interlocked.CompareExchange(ref run.Stop, 0, 0) == 1) return;
-            hook = SetWindowsHookEx(14 /* WH_MOUSE_LL */, _wheelProc, GetModuleHandle(null), 0);
+            if (_wheelProc is not { } callback) return;
+            hook = SetWindowsHookEx(14 /* WH_MOUSE_LL */, callback, GetModuleHandle(null), 0);
             if (hook == IntPtr.Zero) { Services.AppLog.Write("wheel: the hook was refused"); return; }
             if (!_wheelLogged) { _wheelLogged = true; Services.AppLog.Write("wheel: delivered to the notch directly (works whatever Windows' scroll setting)"); }
             while (Volatile.Read(ref run.Stop) == 0 && GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }

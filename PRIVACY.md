@@ -8,11 +8,15 @@ Pixo has no account, no ads, no analytics and no telemetry. The network services
 
 The Cost view reads local usage records from Claude Code, Codex, Gemini CLI and OpenCode. Pixo also counts usage returned by its own Gemini, Groq and OpenRouter requests. You can choose which providers to display. Browser conversations without accessible usage records do not appear.
 
-Pixo keeps a seven-day usage window on this PC. The meter stores dates, model names, token counters and prices. It also caches hashed identifiers and file positions to avoid counting the same request twice. It does not copy prompts, responses or file paths into the usage cache. Prices use reported amounts where available and standard API rate estimates elsewhere. Subscription payments, credits and custom rates can differ. Unknown prices stay unpriced.
+Pixo keeps a seven-day usage window on this PC. Enabling a monthly spending alert extends it to include the current calendar month. When alerts are enabled, Pixo checks local counters in the background. It can only include available records. The meter stores dates, model names, token counters and prices. It also caches hashed identifiers and file positions to avoid counting the same request twice. It does not copy prompts, responses or file paths into the usage cache. Prices use reported amounts where available and standard API rate estimates elsewhere. Subscription payments, credits and custom rates can differ. Unknown prices stay unpriced.
 
 The Limits view can contact the selected provider using your existing local sign-in to check subscription usage. Those percentages are separate from model costs.
 
 An explicit chat message command uses local Windows accessibility controls to check the recipient and draft. The message can appear in your Pixo chat history like any other request. If a send cannot be confirmed, check the destination chat before sending again.
+
+Settings → Diagnostics shows up to 50 recent assistant steps. The list stays in memory until cleared or Pixo exits. It records action categories, times and outcomes, without message text, command arguments or file paths. Normal chat history has separate settings.
+
+Queries such as “the PDF I downloaded yesterday” use the file creation date in Windows Downloads and the folder selected in Pixo. This is an approximation of when the file arrived. The query runs locally in Search and in supported direct chat searches with PC actions enabled.
 
 ## What it reads
 

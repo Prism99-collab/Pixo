@@ -89,7 +89,7 @@ public sealed class BluetoothService
             if (id.StartsWith("BluetoothLE", StringComparison.OrdinalIgnoreCase))
             {
                 var le = await Windows.Devices.Bluetooth.BluetoothLEDevice.FromIdAsync(id);
-                if (le == null || _links.ContainsKey(id)) { le?.Dispose(); return; }
+                if (_stopping || le == null || _links.ContainsKey(id)) { le?.Dispose(); return; }
                 _links[id] = le;
                 le.ConnectionStatusChanged += (s, _) => { bool on = s.ConnectionStatus == Windows.Devices.Bluetooth.BluetoothConnectionStatus.Connected; _ui.InvokeAsync(async () => await UpdateAsync(id, on)); };
                 if (le.ConnectionStatus != Windows.Devices.Bluetooth.BluetoothConnectionStatus.Connected) await UpdateAsync(id, false);
@@ -97,7 +97,7 @@ public sealed class BluetoothService
             else
             {
                 var bt = await Windows.Devices.Bluetooth.BluetoothDevice.FromIdAsync(id);
-                if (bt == null || _links.ContainsKey(id)) { bt?.Dispose(); return; }
+                if (_stopping || bt == null || _links.ContainsKey(id)) { bt?.Dispose(); return; }
                 _links[id] = bt;
                 bt.ConnectionStatusChanged += (s, _) => { bool on = s.ConnectionStatus == Windows.Devices.Bluetooth.BluetoothConnectionStatus.Connected; _ui.InvokeAsync(async () => await UpdateAsync(id, on)); };
                 if (bt.ConnectionStatus != Windows.Devices.Bluetooth.BluetoothConnectionStatus.Connected) await UpdateAsync(id, false);
@@ -115,6 +115,7 @@ public sealed class BluetoothService
     /// <summary>Every 20 s while something is connected: each link asked directly (a missed event can't leave a ghost).</summary>
     void StartLinkCheck()
     {
+        if (_stopping) return;
         if (_linkCheck != null) { if (!_linkCheck.IsEnabled) _linkCheck.Start(); return; }
         _linkCheck = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(20) };
         _linkCheck.Tick += async (_, _) =>
@@ -185,6 +186,17 @@ public sealed class BluetoothService
     }
 
     bool _stopping;
+
+    public void Stop()
+    {
+        _stopping = true;
+        _batteryTimer.Stop();
+        _linkCheck?.Stop();
+        try { _watcher?.Stop(); } catch { }
+        _watcher = null;
+        foreach (var link in _links.Values) try { link.Dispose(); } catch { }
+        _links.Clear();
+    }
 
     /// <summary>
     /// Reads every paired device's connection from Windows again and corrects what's shown, quietly (no

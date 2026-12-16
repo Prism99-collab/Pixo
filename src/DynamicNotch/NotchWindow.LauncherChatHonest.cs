@@ -26,7 +26,7 @@ public partial class NotchWindow
 
     // ───────────────────────────── sending a message, checked ─────────────────────────────
 
-    static readonly Regex MessageBoxName = new(@"^(message\b|type a message|write a message|send a message|enter a message|new message|reply|écrire|ecrire|écris|tapez|taper un message|saisi(r|ssez) un message|envoyer un message|rédiger|escribe|escribir un mensaje|mensaje|nachricht|scrivi|messaggio)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex MessageBoxName = new(@"^(message\b|type a message|write a message|send a message|enter a message|new message|reply|écrire|ecrire|écris|tapez|taper un message|saisi(r|ssez) un message|envoyer un message|rédiger|enviar mensaje|escribe|escribir un mensaje|mensaje|nachricht|scrivi|messaggio)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SearchBoxName = new(@"^(search|rechercher|recherche|buscar|suchen|cerca|pesquisar|find|search or start)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     bool _actionStopped;
@@ -51,12 +51,15 @@ public partial class NotchWindow
             user["originalSend"] = previous["originalSend"]?.ToString() ?? previous["shown"]?.ToString();
             user["dispatch"] = previous["dispatch"]?.ToString();
         }
+        // A blocked retry keeps the previous dispatch on the message for duplicate prevention.
+        // Only a new attempt counts as a dispatch in the session journal.
+        string? attempt = null;
         await RunInstant(session, "send_message", args, async () =>
         {
             if (stop != null || request == null) return "Error: " + stop;
-            user["dispatch"] = "Started";
+            user["dispatch"] = attempt = "Started";
             var result = await DispatchAsync(() => SendToChatAsync(request.App, request.To, request.Body, cancel, assistant: true));
-            user["dispatch"] = result.ToString();
+            user["dispatch"] = attempt = result.ToString();
             string target = $"{request.To} on {request.App}";
             return result switch
             {
@@ -67,7 +70,7 @@ public partial class NotchWindow
                 _ when cancel.IsCancellationRequested => "Error: Stopped. Check the chat before trying again.",
                 _ => $"Error: I couldn’t verify {target} and an empty message box. Open the exact chat, clear any draft and type “try again”."
             };
-        }, stop == null ? request?.Body : null);
+        }, stop == null ? request?.Body : null, () => attempt);
     }
 
     // ───────────────────────────── the screen, as a picture ─────────────────────────────

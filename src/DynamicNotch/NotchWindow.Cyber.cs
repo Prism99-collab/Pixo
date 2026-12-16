@@ -677,32 +677,6 @@ public partial class NotchWindow
                     After(t, () => { GoToPage(0, instant: true); _devHold = false; Collapse(); Services.AppLog.Write("pages look done"); });
                     return;
                 }
-                void DrawPageOff(int p, string file)
-                {
-                    try
-                    {
-                        if (_pageEls[p] is not FrameworkElement el) return;
-                        var cell = _pageCells[p];
-                        if (cell != null) cell.Child = null;
-                        var vis = el.Visibility; el.Visibility = Visibility.Visible;
-                        const double h = 216;
-                        for (int i = 0; i < 2; i++) { el.Measure(new Size(PageWidth, h)); el.Arrange(new Rect(0, 0, PageWidth, h)); el.UpdateLayout(); }
-                        var dv = new DrawingVisual();
-                        using (var dc = dv.RenderOpen())
-                        {
-                            dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, PageWidth, h));
-                            dc.DrawRectangle(new VisualBrush(el) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, PageWidth, h), ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, PageWidth, h) }, null, new Rect(0, 0, PageWidth, h));
-                        }
-                        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)PageWidth * 2, (int)h * 2, 192, 192, PixelFormats.Pbgra32);
-                        rtb.Render(dv);
-                        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
-                        using (var f = System.IO.File.Create(file)) enc.Save(f);
-                        el.Visibility = vis;
-                        if (cell != null) cell.Child = el;
-                    }
-                    catch (Exception ex) { Services.AppLog.Write("pages look: " + ex.Message); }
-                }
                 if (open.StartsWith("page-shots:"))
                 {
                     // every page as it is, drawn to a picture each (DYNAMICNOTCH_OPEN=page-shots:<folder>), for a look at the

@@ -39,41 +39,63 @@ public partial class NotchWindow
     static readonly Regex SwitcherGroup = new(@"^(?<n>.+), (?:Group Message|Group DM|Message de groupe|MP de groupe|Mensaje de grupo|Mensagem de grupo|Gruppennachricht|Messaggio di gruppo|Groepsbericht|Wiadomość grupowa|Grup Mesajı|Групповое сообщение)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SwitcherChannel = new(@"^#?(?<n>.+?), (?:Text Channel|Channel|Salon textuel|Salon|Canal de texto|Canal|Textkanal|Kanal|Canale testuale|Canale|Tekstkanaal|Kanał tekstowy|Metin Kanalı|Текстовый канал)(?:, (?<server>.+))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    /// <summary>
-    /// In Discord's open quick switcher: the result that is exactly this person (a result marked "User" with that name or
-    /// username), this group ("Group Message"), or this channel, never a game, a server or another person with a close
-    /// name. Its centre, to click; null when there's no such result (then nothing is opened).
-    /// </summary>
-    async Task<Point?> DiscordResultAsync(IntPtr hwnd, string who)
+    sealed record DiscordHit(Point At, string Handle);
+
+    async Task<(Point? At,string Recipient)> DiscordResultAsync(IntPtr hwnd, string who, bool assistant,
+        Func<bool> present, CancellationToken cancel)
     {
-        string t = who.Trim();
-        bool channel = t.StartsWith('#');
-        string target = Norm(DiscordQuery(t));
-        bool group = target.Contains(',');
-        static string Norm(string s) => Regex.Replace(s.Trim().TrimStart('@', '#', '~').ToLowerInvariant(), @"\s*,\s*", ", ").Trim();
-        bool Same(string? s) => s != null && Norm(s) == target && !s.EndsWith('…');
-        for (int attempt = 0; attempt < 3; attempt++) // (the results arrive as the search runs)
+        var target = DiscordQuery(who);
+        bool channel = who.StartsWith('#'), group = !channel && target.Contains(',');
+        bool Same(string value) => ChatGuard.SameName(value,target);
+        Task<List<DiscordHit>> Read() => InspectChat(() =>
         {
-            var hit = await InspectChat<Point?>(() =>
+            var options = new List<DiscordHit>();
+            foreach (var (el,kind,name) in Elements(hwnd, fullNames:true))
             {
-                Point? unique = null;
-                foreach (var (el, kind, name) in Elements(hwnd))
+                if (kind is not ("list item" or "data item") || !el.Cached.IsEnabled) continue;
+                string handle = "";
+                if (channel)
                 {
-                    if (kind is not ("list item" or "data item") || !el.Cached.IsEnabled) continue;
-                    bool match = channel ? SwitcherChannel.Match(name) is { Success: true } c && Same(c.Groups["n"].Value) && ChatGuard.SameName(c.Groups["server"].Value, ChatGuard.Destination(who).Server ?? "")
-                        : group ? SwitcherGroup.Match(name) is { Success: true } g && Same(g.Groups["n"].Value)
-                        : SwitcherPerson.Match(name) is { Success: true } p && (Same(p.Groups["n"].Value) || p.Groups["u"].Success && Same(p.Groups["u"].Value));
-                    if (!match) continue;
-                    var r = el.Cached.BoundingRectangle;
-                    if (unique != null) return null;
-                    unique = new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
+                    var c = SwitcherChannel.Match(name);
+                    if (!c.Success || !Same(c.Groups["n"].Value) ||
+                        !ChatGuard.SameName(c.Groups["server"].Value,ChatGuard.Destination(who).Server ?? "")) continue;
                 }
-                return unique;
-            }, null);
-            if (hit != null) return hit;
-            await Task.Delay(450);
+                else if (group)
+                {
+                    var g = SwitcherGroup.Match(name);
+                    if (!g.Success || !Same(g.Groups["n"].Value)) continue;
+                }
+                else
+                {
+                    var p = SwitcherPerson.Match(name);
+                    if (!p.Success) continue;
+                    handle = p.Groups["u"].Value.Trim().TrimStart('@');
+                    if (!Same(handle) && (who.StartsWith('@') || !Same(p.Groups["n"].Value))) continue;
+                }
+                var r = el.Cached.BoundingRectangle;
+                if (!r.IsEmpty) options.Add(new(new Point(r.Left + r.Width/2,r.Top + r.Height/2),handle));
+            }
+            return options;
+        }, new List<DiscordHit>());
+
+        for (int i = 0; i < 3 && present(); i++)
+        {
+            var hits = await Read();
+            if (hits.Count == 0) { await Task.Delay(350, cancel); continue; }
+            if (hits.Count == 1) return (hits[0].At,who);
+            // Resolve duplicate names locally. Re-read positions and handles after the
+            // choice, as the quick switcher can reorder or close while Pixo has focus.
+            if (!assistant || channel || group || _chatStack == null || !present()) break;
+            var labels = ChatGuard.Handles(hits.Select(h => h.Handle));
+            if (labels.Count == 0) break;
+            if (!ChatOnScreen) ReopenChat();
+            var selected = await AskChoicesInChat("Which Discord account should receive this message?",labels,cancel,explicitChoice:true);
+            if (!labels.Contains(selected) || cancel.IsCancellationRequested || !await Front(hwnd) || !present()) break;
+            if (!await SearchFocused(hwnd,target)) break;
+            var current = (await Read()).Where(h => "@"+h.Handle == selected).ToList();
+            return (current.Count == 1 ? current[0].At : null,selected);
         }
-        return null;
+        return (null,who);
     }
 
     /// <summary>The app's main window, in front: restored if it was minimized, started (or brought back from the tray) if no window was showing.</summary>
@@ -239,8 +261,9 @@ public partial class NotchWindow
             if (!Present() || !await SearchFocused(hwnd, "") || !Present()) return Fallback();
             TypeText(query);
             await Task.Delay(700, stop);
-            Point? spot = key == "discord" ? await DiscordResultAsync(hwnd, who)
-                : await InspectChat<Point?>(() =>
+            Point? spot;
+            if (key == "discord") (spot,who) = await DiscordResultAsync(hwnd,who,assistant,Present,stop);
+            else spot = await InspectChat<Point?>(() =>
                 {
                     var rows = Elements(hwnd).Where(e => e.Kind is "list item" or "tree item" or "data item" or "hyperlink"
                         && ChatGuard.SameName(e.Name, who)).ToList();

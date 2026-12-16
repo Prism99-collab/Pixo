@@ -31,7 +31,7 @@ public partial class NotchWindow
     {
         if (_filesStarted || !_settings.SearchWholePc) return;
         _filesStarted = true;
-        _fileIndex.Start(() => !InGame && !Eco);
+        _fileIndex.Start(() => _settings.SearchWholePc && !InGame && !Eco && !_screenOff && !_pcLocked);
     }
 
     // ───────────────────────────── the desktop ─────────────────────────────

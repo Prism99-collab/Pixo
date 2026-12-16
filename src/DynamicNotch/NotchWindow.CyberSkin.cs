@@ -248,7 +248,7 @@ public partial class NotchWindow
         var known = _baseStyles;
         if (known == null)
         {
-            known = BaseStyleKeys.Select(k => (Application.Current.TryFindResource(k), k)).ToArray();
+            known = BaseStyleKeys.Select(k => ((object?)Application.Current.TryFindResource(k), k)).ToArray();
             if (known.All(x => x.Item1 != null)) _baseStyles = known; // (asked too early, before they're all there: asked again next time)
         }
         foreach (var (style, key) in known)

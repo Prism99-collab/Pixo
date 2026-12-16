@@ -73,9 +73,66 @@ internal static class PrecisionChecks
             new("GPT cost","file:///local","")]);
         check(hits.Count == 1 && hits[0].Title == "GPT cost","retain a relevant lower result and drop unrelated duplicates");
 
+        check(ChatGuard.Handles(["ava","ava_two"]).SequenceEqual(["@ava","@ava_two"]), "distinct handles offered for a duplicate name");
+        check(ChatGuard.Handles(["ava","AVA"]).Count == 0 && ChatGuard.Handles(["ava",""]).Count == 0 &&
+            ChatGuard.Handles(["ava","ben","cal","dee","eve"]).Count==0,"no incomplete or ambiguous username choices");
+        foreach (var label in new[]{"Message","Envoyer un message à","Enviar mensaje a","Nachricht an","Messaggio a"})
+            check(ChatGuard.DiscordConversation("Alex - Discord",label+" @Alex","Alex") &&
+                !ChatGuard.DiscordConversation("@Alex - Discord",label+" @Other","Alex"), "localized exact recipient "+label);
+
+        var journal = new ActionJournal();
+        for(int i=0;i<52;i++) journal.Add("send_message","private-body",false,false,"Unconfirmed");
+        journal.Add("private-command","private-error",false,true);
+        check(journal.Latest.Count()==50 && journal.Latest.First().Status=="Stopped" &&
+            journal.Latest.Last().Status=="Check chat", "bounded chronological activity");
+        check(!JsonSerializer.Serialize(journal.Latest).Contains("private"),"activity contains no raw data");
+        journal.Add("do_on_pc","",true,false,args:"""{"command":"volume 30"}""");
+        check(journal.Latest.First().Title=="Volume","specific action label without arguments");
+        journal.Add("send_message","",true,false,"Sent","""{"app":"discord","to":"private-user"}""");
+        check(journal.Latest.First().Title=="Message · discord" && !JsonSerializer.Serialize(journal.Latest).Contains("private"),"only app shown in the journal");
+        journal.Add("send_message","Error: I won’t send a duplicate.",false,false);
+        check(journal.Latest.First().Status=="Skipped","rejected retry is not a new delivery");
+        journal.Clear();
+        check(!journal.Latest.Any(),"clear activity");
+
+        check(Spending.TryLimit("1,25",out var limit) && limit == 1.25m && Spending.TryLimit("0",out _)
+            && !Spending.TryLimit("1.002",out _) && !Spending.TryLimit("-5",out _),"validate spending thresholds");
+        var date = new DateTime(2026,4,27);
+        var costs = Spending.Calculate([new("test","unit",date,10,1m,5,5,0,0),
+            new("test","unit",date,11,null,6,5,0,0),new("test","unit",new DateTime(2026,4,1),20,2m,20,0,0,0),
+            new("test","unit",new DateTime(2026,3,31),40,99m,40,0,0,0)],date);
+        check(costs.Day.Usd==1m && costs.Day.Missing && costs.Month.Usd==3m && costs.Month.Tokens==41,"calendar budgets and partial prices");
+        check(Spending.Due(1m,costs.Day,"now","before") && !Spending.Due(1m,costs.Day,"now","now")
+            && !Spending.Due(0,costs.Day,"now","") && !Spending.Due(2m,costs.Day,"now",""),"one alert per period");
+        check(Spending.Start(date,true)==new DateTime(2026,4,1) && Spending.Start(date,false)==date.AddDays(-6)
+            && Spending.Start(new DateTime(2027,1,1),true)==new DateTime(2026,12,26),"budget window preserves weekly data across year");
+
+        foreach(uint dpi in new uint[]{96,120,144,168,192,240,96})
+        {
+            var frame = DisplayPlacement.Frame(-1920,-1080,1920,440,272,0,dpi);
+            check(frame.Left*2+frame.Width == -1920 && frame.Top == -1080 && frame.Height==272*dpi/96 &&
+                frame.Width==440*dpi/96, "monitor transition "+dpi);
+        }
+        var (downloadName,downloadFilter) = SearchFilter.Parse("the PDF I downloaded yesterday",date);
+        check(downloadName=="" && downloadFilter is { Downloads:true } &&
+            downloadFilter.Allows("paper.pdf",false,date.AddHours(-1)) && !downloadFilter.Allows("paper.pdf",false,date) &&
+            !downloadFilter.Allows("paper.jpg",false,date.AddHours(-1)), "downloads by date and file type");
+        check(SearchFilter.Parse("le PDF que j’ai téléchargé hier",date) is ("",{ Downloads:true }),"French download request");
+        check(SearchFilter.Parse("find me the invoice pdf in my downloads",date) is ("invoice",{ Downloads:true }),"search by download name");
+        check(!DownloadSearch.Requested("how do I open downloaded apps") && !DownloadSearch.Requested("open downloads"),
+            "download help and app commands remain separate");
+
         var folder = Directory.CreateTempSubdirectory("pixo-meter-");
         try
         {
+            string files = folder.CreateSubdirectory("Downloads").FullName;
+            string target = Path.Combine(files,"invoice.pdf");
+            File.WriteAllText(target,"sample");
+            File.SetCreationTime(target,date.AddHours(-3));
+            File.SetLastWriteTime(target,date.AddDays(-9));
+            File.WriteAllText(Path.Combine(files,"invoice.pdf.part"),"partial");
+            check(new DownloadSearch().Find([files,files],"invoice",downloadFilter!) is [{Name:"invoice.pdf"}],
+                "download uses arrival date and ignores partial copies");
             var today = DateTime.Today;
             foreach (string schema in new[] {"session_message", "message"})
             {

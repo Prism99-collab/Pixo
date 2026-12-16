@@ -261,6 +261,7 @@ public partial class NotchWindow : Window
         ResolveDisplay();
         // Win+Alt+N (another app may already own it: the notch still opens from the top edge and the tray icon)
         if (!RegisterHotKey(_hwnd, HotkeyId, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 0x4E)) Services.AppLog.Write("Win+Alt+N is taken by another app: open the notch from the top edge or its tray icon");
+        ConfigureSpending();
         RegisterLauncherKey(); // Alt+Space: the notch's search
         System.Windows.Media.RenderCapability.TierChanged += (_, _) =>
         {
@@ -389,16 +390,22 @@ public partial class NotchWindow : Window
         // while the screen is off / locked Windows can report no display or an empty one: keep the old position
         if (display == null || display.Bounds.Width <= 0 || display.Bounds.Height <= 0) return;
         var screen = display.Bounds; // physical pixels (per-monitor DPI aware)
-        _scale = Math.Max(1, GetDpiForWindow(_hwnd) / 96.0);
         // the screen may have switched between 60 and 180 Hz (asked again at most every few seconds: this runs on every
         // resize, the peek just before opening among them)
         if ((DateTime.UtcNow - _refreshReadAt).TotalSeconds > 5) { _refreshHz = RefreshRate(display.DeviceName); _refreshReadAt = DateTime.UtcNow; }
         _mon = new RECT { Left = screen.Left, Top = screen.Top, Right = screen.Right, Bottom = screen.Bottom };
-        _winW = (int)Math.Round(Width * _scale);
-        int h = (int)Math.Round(Height * _scale);
-        _winLeft = DisplayPlacement.Left(screen.Left, screen.Width, _winW, _settings.PosX);
-        _winTop = screen.Top;
-        SetWindowPos(_hwnd, HWND_TOPMOST, _winLeft, _winTop, _winW, h, SWP_NOACTIVATE);
+        // The first move onto another screen may synchronously change the window DPI.
+        // Recompute from logical dimensions, never from the previous rounded width.
+        uint dpi = GetDpiForWindow(_hwnd);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var frame = DisplayPlacement.Frame(screen.Left,screen.Top,screen.Width,Width,Height,_settings.PosX,dpi);
+            (_winLeft,_winTop,_winW,_scale) = (frame.Left,frame.Top,frame.Width,frame.Scale);
+            SetWindowPos(_hwnd, HWND_TOPMOST, _winLeft, _winTop, _winW, frame.Height, SWP_NOACTIVATE);
+            uint current = GetDpiForWindow(_hwnd);
+            if (current == dpi || current == 0) break;
+            dpi = current;
+        }
     }
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -409,6 +416,10 @@ public partial class NotchWindow : Window
             case WM_MOUSEACTIVATE:
                 handled = true;
                 return new IntPtr(LauncherTakesClicks ? 1 /* MA_ACTIVATE */ : MA_NOACTIVATE);
+            case WM_HOTKEY when wParam.ToInt32() == StopAiKey:
+                handled = true;
+                StopAssistant();
+                return IntPtr.Zero;
             case WM_HOTKEY when wParam.ToInt32() == LauncherHotkeyId:
                 handled = true;
                 OnLauncherHotkey();
@@ -496,10 +507,14 @@ public partial class NotchWindow : Window
         _shell?.Dispose(); // the Terminal page's PowerShell
         ScriptNotices.Listen(false, _ => { });
         StopGameTracing(); // a frame-count trace must not outlive the notch
+        _bt.Stop();
         _devices.Dispose();
         _notificationSound.Dispose();
         if (_hwnd != IntPtr.Zero)
         {
+            _budgetTimer.Stop();
+            StopAssistant();
+            if (_stopRegistered) UnregisterHotKey(_hwnd, StopAiKey);
             UnregisterHotKey(_hwnd, HotkeyId);
             UnregisterHotKey(_hwnd, LauncherHotkeyId);
             _fileIndex.SaveIfChanged();

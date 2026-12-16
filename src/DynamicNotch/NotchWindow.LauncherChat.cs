@@ -324,7 +324,7 @@ public partial class NotchWindow
 
     void StartSession(ChatSession? s)
     {
-        _chatCancel?.Cancel();
+        StopAssistant();
         _session = s ?? NewSession();
         _chatLastAnswer = "";
         var lastUser = s?.Messages.LastOrDefault(m => m?["role"]?.ToString() == "user");
@@ -813,19 +813,20 @@ public partial class NotchWindow
         _launchEsc.Foreground = Frozen(_chatBusy ? Warn : _chatView == ChatView.History || typed ? A(ChatAccent, 0xF0) : Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF));
         _launchEsc.FontWeight = typed && !_chatBusy && _chatView == ChatView.Chat ? FontWeights.SemiBold : FontWeights.Normal;
         ChatTypeGlow(typed && _chatView == ChatView.Chat);
-        _launchEsc.ToolTip = _chatBusy ? "Stop the answer  ·  Esc" : null;
+        _launchEsc.ToolTip = _chatBusy ? "Stop  ·  Esc  ·  " + StopKeyStatus : null;
     }
 
     void OnLaunchEscClick()
     {
         if (!_chatMode) { CloseLauncher(giveBack: true); return; }
-        if (_chatBusy) { _chatCancel?.Cancel(); return; }
+        if (_chatBusy) { StopAssistant(); return; }
         if (_chatView == ChatView.History) { ShowChatView(ChatView.Chat); return; }
         SendTyped();
     }
 
     void ChatKeys()
     {
+        SyncStopKey();
         if (_chatOrb != null) { if (_chatBusy && !Eco) _chatOrb.Busy(true); else { _chatOrb.Busy(false); _chatOrb.Stop(); } }
         if (!_chatMode) return;
         // the dock sits where the key hints were: in the chat they stay hidden (the dock's hints carry the keys)
@@ -837,6 +838,7 @@ public partial class NotchWindow
     {
         if (_launchBox == null) return;
         var mods = Keyboard.Modifiers;
+        if (_chatBusy && e.Key == Key.Escape) { e.Handled = true; StopAssistant(); return; }
         if (_chatView == ChatView.History) { OnHistoryKey(e); return; }
         if (e.Key == Key.M && mods == ModifierKeys.Control) { e.Handled = true; ToggleListening(); return; }
         if (e.Key == Key.Escape && _listening) { e.Handled = true; FinishListening(cancel: true); return; }
@@ -854,7 +856,6 @@ public partial class NotchWindow
             case Key.Escape:
                 e.Handled = true;
                 if (_dockSheet != null) { CloseDockSheet(); break; }
-                if (_chatBusy) { _chatCancel?.Cancel(); break; }
                 if (_launchBox.Text.Length > 0) { _launchBox.Text = ""; break; }
                 if (ChatPopped) PopIn(); else LeaveChat();
                 break;
@@ -1039,7 +1040,10 @@ public partial class NotchWindow
     {
         var direct = CommandScope.Parse(text);
         bool retry = CommandScope.IsRetry(text);
-        bool scoped = direct != null || retry || CommandScope.IsMessage(text);
+        bool message = direct != null || retry || CommandScope.IsMessage(text);
+        bool localFiles = !message && _settings.AiTools && _chatAttach == null && _chatPictures.Count == 0 &&
+            !text.StartsWith('/') && DownloadSearch.Requested(text);
+        bool scoped = message || localFiles;
         if (!scoped && CalendarFeed.FindLink(text) is { } calLink && text.Trim().Length < calLink.Length + 60) { ConnectCalendar(calLink); return; } // never sent to the AI
         if (!scoped && KeyIn(text) is { } groqKey && groqKey.StartsWith("gsk_") && text.Trim().Length < 120 && _keyBox == null) { if (_launchBox != null) _launchBox.Text = ""; GroqKeyPasted(groqKey); return; } // the second engine, added on the spot
         if (!scoped && KeyIn(text) is { } pasted && text.Trim().Length < 120) { _chatAwaitingKey = true; if (_keyBox == null) ChatSetupCard(); if (_keyBox != null) _keyBox.Password = pasted; return; }
@@ -1064,7 +1068,17 @@ public partial class NotchWindow
         var intent = CommandScope.Resolve(text, previous);
         _actionStopped = false;
         // "what's on my screen?": a real picture of it goes with the question
-        if (!scoped && ScreenAsk.IsMatch(text) && _chatPictures.Count == 0 && _settings.AiTools && await CaptureScreen() is { } screenShot) _chatPictures.Add(screenShot);
+        if (!scoped && ScreenAsk.IsMatch(text) && _chatPictures.Count == 0 && _settings.AiTools)
+        {
+            int generation = _stopGeneration;
+            _chatBusy = true;
+            ChatKeys();
+            byte[]? shot;
+            try { shot = await CaptureScreen(); }
+            finally { _chatBusy = false; ChatKeys(); }
+            if (generation != _stopGeneration || session != _session) return;
+            if (shot != null) _chatPictures.Add(shot);
+        }
         // the same question again right after itself (a retry): kept once
         if (session.Messages.Count > 0 && session.Messages[^1] is System.Text.Json.Nodes.JsonObject lastQ && lastQ["role"]?.ToString() == "user" && lastQ["shown"]?.ToString() == text) session.Messages.RemoveAt(session.Messages.Count - 1);
         string? attachedName = null;
@@ -1093,7 +1107,24 @@ public partial class NotchWindow
         CloseDockSheet();
         ChatUser(text, attached: attachedName, pictures: pictures, at: DateTime.Now);
         UpdateChatHeader();
-        if (scoped)
+        if (localFiles)
+        {
+            session.Messages[^1]!["localOnly"] = true;
+            await RunInstant(session, "find_files", "{}", async () =>
+            {
+                var cancel = _chatCancel!.Token;
+                var plan = await Task.Run(() => ComputePlan(text,-1,literal:true),cancel);
+                cancel.ThrowIfCancellationRequested();
+                if (plan.Filter?.Downloads != true || plan.Files.Count == 0)
+                    return "No matching downloads. Try a different file type or date.";
+                ShowCards(plan.Files.Select(f => new ResultCard("file", f.E.Name,
+                    $"Downloads · {f.Item.Modified:ddd d MMM HH:mm}", f.E.Target)).ToList());
+                return plan.Files.Count == 1 ? "One match in Downloads." :
+                    $"Showing {plan.Files.Count} matches in Downloads, newest first.";
+            });
+            return;
+        }
+        if (message)
         {
             var user = session.Messages[^1]!.AsObject();
             if (intent.Request != null || intent.Stop != null || !retry || selectedKey == null ||
@@ -1311,6 +1342,14 @@ public partial class NotchWindow
                     calls.Add(call);
                 }
                 session.Messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = said.Length > 0 ? said : null, ["tool_calls"] = calls });
+                var changes = turn.Calls.Where(c => CommandScope.ChangesPc(c.Name, "")).ToList();
+                if (changes.Count > 1 && !_actionStopped && !turn.Calls.Any(c => c.Name == "ask_user") &&
+                    !cancel.IsCancellationRequested)
+                {
+                    string plan = string.Join("\n", changes.Select((c,i) => $"{i+1}. {ToolLabel(c.Name,c.Args.ToString())}"));
+                    if (await ConfirmInChat("Review the proposed steps", plan, cancel, once:true) == 0)
+                        _actionStopped = true;
+                }
                 foreach (var c in turn.Calls)
                 {
                     string result;
@@ -1357,6 +1396,7 @@ public partial class NotchWindow
                     if (result.Length > 12000) result = result[..12000] + "\n…(cut)";
                     string outcome = ToolOutcome(result);
                     bool stepOk = outcome is not ("failed" or "didn't work" or "not run") && !_actionStopped;
+                    Activity.Add(c.Name, result, stepOk, cancel.IsCancellationRequested, args:c.Args.ToString());
                     step.Done(stepOk, outcome == "done" ? null : outcome);
                     turnSteps.Add((c.Name, c.Args.ToString(), stepOk));
                     session.Messages.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = c.Id, ["content"] = result });
@@ -1400,13 +1440,7 @@ public partial class NotchWindow
             FollowChat();
             if (!cancel.IsCancellationRequested) { AnswerReady(finalAnswer, acted); MaybeSpeak(finalAnswer); }
             else _spokenTurn = false;
-            // what you typed meanwhile goes next
-            if (_chatQueue.Count > 0 && !cancel.IsCancellationRequested)
-            {
-                string next = _chatQueue.Dequeue();
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () => SendChat(next));
-            }
-            else if (cancel.IsCancellationRequested) _chatQueue.Clear();
+            ContinueQueue();
         }
     }
 
@@ -1425,6 +1459,13 @@ public partial class NotchWindow
             case "/new":
             case "/clear":
                 NewChat();
+                return true;
+            case "/stop":
+                StopAssistant();
+                return true;
+            case "/actions":
+            case "/diagnostics":
+                AssistantActivity();
                 return true;
             case "/undo":
                 Toast(UndoLast());

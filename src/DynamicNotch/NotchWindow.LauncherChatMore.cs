@@ -230,6 +230,7 @@ public partial class NotchWindow
         {
             ("\uE710", "/new", "A new chat", false, () => { _launchBox.Text = ""; NewChat(); }),
             ("\uE81C", "/chats", "Your saved chats", false, () => { _launchBox.Text = ""; ShowChatView(ChatView.History); }),
+            ("\uE9D9", "/actions", "Activity, diagnostics and spending alerts", false, () => { _launchBox.Text = ""; AssistantActivity(); }),
             ("\uE7A7", "/undo", "Take back the last thing it did", false, () => { _launchBox.Text = ""; Toast(UndoLast()); }),
             ("\uE950", "/model", "Which model answers", false, () => { _launchBox.Text = ""; ModelMenu(); }),
             ("\uE8D7", "/key", "Enter the key again", false, () => Use("/key")),

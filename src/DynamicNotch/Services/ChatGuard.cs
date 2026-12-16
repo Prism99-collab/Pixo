@@ -34,6 +34,14 @@ internal static class ChatGuard
         return (parts[0], parts.Length == 2 ? parts[1].TrimEnd(')').Trim() : parts.Length > 2 ? "" : null);
     }
 
+    public static List<string> Handles(IEnumerable<string> values)
+    {
+        var names = values.ToList();
+        if (names.Count is < 2 or > 4 || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Count ||
+            names.Any(s => !Regex.IsMatch(s, @"\A[a-zA-Z0-9_.]{2,32}\z"))) return [];
+        return names.Select(s => "@" + s).ToList();
+    }
+
     public static bool DiscordTitle(string title, string recipient)
     {
         var parts = Regex.Split(Regex.Replace(title.Trim(), @"^\(\d+\)\s*", ""), @"\s+[|\-–—]\s+");
@@ -52,7 +60,7 @@ internal static class ChatGuard
         // Some builds omit @ in the title. Require an explicit @name in the
         // composer as an independent identity check in that case.
         if (recipient.StartsWith('#') || recipient.Contains(',')) return false;
-        var named = Regex.Match(label.Trim(), @"^(?:message|envoyer un message à|send a message to)\s+(@.+)$", RegexOptions.IgnoreCase);
+        var named = Regex.Match(label.Trim(), @"^(?:message|envoyer un message à|send a message to|mensaje a|enviar mensaje a|nachricht an|messaggio a)\s+(@.+)$", RegexOptions.IgnoreCase);
         var parts = Regex.Split(Regex.Replace(title.Trim(), @"^\(\d+\)\s*", ""), @"\s+[|\-–—]\s+");
         return named.Success && SameName(named.Groups[1].Value, recipient) && parts.Length == 2 &&
             SameName(parts[0], recipient) && parts[1].Equals("Discord", StringComparison.OrdinalIgnoreCase);
@@ -61,7 +69,7 @@ internal static class ChatGuard
     // Thread panes and the main conversation can have different recipients in the same window.
     public static bool ComposerMatches(string label, string recipient)
     {
-        var named = Regex.Match(label.Trim(), @"^(?:message\s+([@#].+)|(?:reply to|send a message to|envoyer un message à)\s+(.+))$", RegexOptions.IgnoreCase);
+        var named = Regex.Match(label.Trim(), @"^(?:message\s+([@#].+)|(?:reply to|send a message to|envoyer un message à|mensaje a|enviar mensaje a|nachricht an|messaggio a)\s+(.+))$", RegexOptions.IgnoreCase);
         return !named.Success || SameName(named.Groups[1].Success ? named.Groups[1].Value : named.Groups[2].Value, Destination(recipient).Name);
     }
 

@@ -108,6 +108,7 @@ public partial class NotchWindow
         root.Children.Add(new Border { Height = 1, Background = Frozen(AiuLine), VerticalAlignment = VerticalAlignment.Bottom });
         root.Children.Add(AiuViewSwitch());
         var head = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        head.Children.Add(AiuButton("\uE7ED", "Spending alerts", () => PreferencesWindow.ShowFor(this, PreferencesWindow.DiagnosticsSection)));
         head.Children.Add(AiuButton("", Loc.T("Ask again"), () => { _aiuScanAfter = 0; AiuRefresh(); }));
         head.Children.Add(AiuButton("", Loc.T("Choose"), () => AiuShowChoose(_aiuChoose?.Visibility != Visibility.Visible)));
         root.Children.Add(head);

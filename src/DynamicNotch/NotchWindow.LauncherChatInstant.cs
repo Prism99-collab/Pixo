@@ -54,8 +54,19 @@ public partial class NotchWindow
         // "play X (on spotify / youtube)": straight there, checked (NotchWindow.LauncherChatPlay)
         if (_settings.AiTools && CommandScope.MayPlay(text) && text.Length <= 90 && !text.Contains('?') && PlayRequest(text) is { } play)
             return await RunInstant(session, "play_music", new JsonObject { ["query"] = play.Where == "liked" ? "your Liked Songs" : play.Query, ["where"] = play.Where == "liked" ? "spotify" : play.Where }.ToJsonString(), () => PlayMusic(play.Query, play.Where, _chatCancel!.Token));
-        if (InstantPlan(text) == null) return false;
-        return await RunInstant(session, "do_on_pc", new JsonObject { ["command"] = text }.ToJsonString(), () => ToolDo(text, _chatCancel!.Token));
+        var plan = InstantPlan(text);
+        if (plan == null) return false;
+        return await RunInstant(session, "do_on_pc", new JsonObject { ["command"] = text }.ToJsonString(), async () =>
+        {
+            var cancel = _chatCancel!.Token;
+            if (plan.Count > 1)
+            {
+                string steps = string.Join("\n", plan.Select((s,i) => $"{i+1}. {s.Title} · {s.Detail}"));
+                if (await ConfirmInChat("Review these steps", steps, cancel, once:true) == 0)
+                    return "The user declined this action.";
+            }
+            return await ToolDo(text, cancel);
+        });
     }
 
     /// <summary>The plain, safe PC commands in these words, as they'd be done at once; null when they're for the AI.</summary>
@@ -81,7 +92,7 @@ public partial class NotchWindow
     }
 
     /// <summary>One step done at once, shown as a step, answered in one line, kept in the chat.</summary>
-    async Task<bool> RunInstant(ChatSession session, string tool, string args, Func<Task<string>> act, string? copyDraft = null)
+    async Task<bool> RunInstant(ChatSession session, string tool, string args, Func<Task<string>> act, string? copyDraft = null, Func<string?>? currentDispatch = null)
     {
         if (tool != "send_message")
         {
@@ -104,8 +115,11 @@ public partial class NotchWindow
             _pendingUndo = null;
             bool ok = ToolOutcome(result) is not ("failed" or "didn't work" or "not run") && !result.Contains(": couldn't") && !result.Contains("didn't show up") && !result.Contains("couldn't be started") && !result.Contains("isn't confirmed") && !result.Contains("didn't load");
             if (!ok && result.Contains("Say it isn't confirmed")) result = result.Replace(" Say it isn't confirmed.", " (not confirmed)");
+            bool stopped = _chatCancel?.IsCancellationRequested == true;
+            if (!ok || stopped) _actionStopped = true;
+            Activity.Add(tool, result, ok, stopped, currentDispatch?.Invoke(), args);
             step.Done(ok, null);
-            if (ok && tool != "send_message" && _settings.AiMemory && _chatLastUser.Length > 0) AiLearn.Record(_chatLastUser, new[] { (tool, args, true) }, (DateTime.Now - started).TotalSeconds); // habits learn from these too
+            if (ok && tool is not ("send_message" or "find_files") && _settings.AiMemory && _chatLastUser.Length > 0) AiLearn.Record(_chatLastUser, new[] { (tool, args, true) }, (DateTime.Now - started).TotalSeconds); // habits learn from these too
 
             // the answer, in one line
             if (tool == "youtube" && Regex.Match(result, @"^Opened: (?<what>.+?) (?<url>https://www\.youtube\.com/watch\?v=[\w-]{11})") is { Success: true } yt)
@@ -131,7 +145,7 @@ public partial class NotchWindow
             bubble.Finished?.Invoke();
             _chatLastAnswer = reply;
             var answer = new JsonObject { ["role"] = "assistant", ["content"] = reply };
-            if (tool == "send_message") answer["localOnly"] = true;
+            if (tool is "send_message" or "find_files") answer["localOnly"] = true;
             session.Messages.Add(answer);
             AnswerReady(reply, acted: ok);
         }
@@ -146,12 +160,7 @@ public partial class NotchWindow
             }
             ChatKeys();
             FollowChat();
-            if (_chatCancel?.IsCancellationRequested == true && tool == "send_message") _chatQueue.Clear();
-            if (_chatQueue.Count > 0)
-            {
-                string next = _chatQueue.Dequeue();
-                _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () => SendChat(next));
-            }
+            ContinueQueue();
         }
         return true;
     }

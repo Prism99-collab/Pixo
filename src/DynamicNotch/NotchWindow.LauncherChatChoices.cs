@@ -19,11 +19,12 @@ public partial class NotchWindow
     TaskCompletionSource<string>? _choice; // a question with options, waiting for you
     List<string> _choiceOptions = new();
     Border? _choiceCard;
+    bool _explicitChoice;
 
     /// <summary>The question as a card; the option chosen, what you typed instead, or that you skipped it.</summary>
-    async Task<string> AskChoicesInChat(string question, List<string> options, CancellationToken cancel)
+    async Task<string> AskChoicesInChat(string question, List<string> options, CancellationToken cancel, bool explicitChoice = false)
     {
-        if (_chatStack == null || options.Count == 0) return "(the question couldn't be shown: go with the likeliest option and say which)";
+        if (_chatStack == null || options.Count == 0) return "Cancelled: no choice was shown.";
         var tone = _cyber ? CyCyan : Color.FromRgb(0x8E, 0x8C, 0xFF);
         var icons = (FontFamily)FindResource("IconFont");
         var card = new StackPanel();
@@ -38,7 +39,7 @@ public partial class NotchWindow
         for (int i = 0; i < options.Count; i++)
         {
             string label = options[i];
-            bool first = i == 0;
+            bool first = !explicitChoice && i == 0;
             var line = new Grid();
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             line.ColumnDefinitions.Add(new ColumnDefinition());
@@ -60,7 +61,7 @@ public partial class NotchWindow
             list.Children.Add(b);
         }
         card.Children.Add(list);
-        card.Children.Add(new TextBlock { Text = Loc.T("1–4 or click · or type your own answer · Esc skips"), FontSize = _cyber ? 9 : 10, Foreground = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(1, 2, 0, 0), FontFamily = ThemeText });
+        card.Children.Add(new TextBlock { Text = explicitChoice ? "Choose a username by number or click · Esc cancels" : Loc.T("1–4 or click · or type your own answer · Esc skips"), FontSize = _cyber ? 9 : 10, Foreground = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(1, 2, 0, 0), FontFamily = ThemeText });
 
         var border = new Border
         {
@@ -74,12 +75,14 @@ public partial class NotchWindow
         if (!ChatOnScreen)
             ShowOsd("ai", "", null, Loc.T("The AI has a question"), question, null, glyphBrush: Frozen(tone), seconds: 6, force: true, prio: Prio.Normal, onClick: ReopenChat);
 
+        _explicitChoice = explicitChoice;
         _choice = tcs;
         _choiceOptions = options;
         using var reg = cancel.Register(() => tcs.TrySetResult("\u0000skip"));
         ChatKeys();
         var waited = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromMinutes(5)));
         string answer = waited == tcs.Task ? tcs.Task.Result : "\u0000timeout";
+        _explicitChoice = false;
         _choice = null;
         _choiceOptions = new();
         _choiceCard = null;
@@ -101,6 +104,7 @@ public partial class NotchWindow
         ChatKeys();
         _launchBox?.Focus();
 
+        if (explicitChoice) return skipped || typed ? "" : answer;
         if (answer == "\u0000timeout") return "The user didn't answer within 5 minutes: don't act; say in one line what you'd need to know.";
         if (skipped) return "The user skipped the question: don't do any of the options; ask nothing more and stop here.";
         return typed ? "The user answered in their own words: " + answer : "The user chose: " + answer;
@@ -115,6 +119,7 @@ public partial class NotchWindow
         if (_choice == null || _launchBox == null || _launchBox.Text.Length > 0 || Keyboard.Modifiers != ModifierKeys.None) return false;
         if (key == Key.Escape) { _choice.TrySetResult("\u0000skip"); return true; }
         if (key != Key.Enter || _choiceOptions.Count == 0) return false;
+        if (_explicitChoice) return true;
         _choice.TrySetResult(_choiceOptions[0]);
         return true;
     }
@@ -133,6 +138,7 @@ public partial class NotchWindow
     bool AnswerChoice(string text)
     {
         if (_choice == null || text.Trim().Length == 0) return false;
+        if (_explicitChoice) { Toast("Select a username or press Esc"); return true; }
         // only typed into the chat while the card is on screen: a question asked from the search later, or an old
         // button, is a new message, not the answer (the waiting question is skipped first)
         if (!ChatOnScreen || _choiceCard?.Parent != _chatStack) { _choice.TrySetResult("\u0000skip"); return false; }

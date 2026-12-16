@@ -346,6 +346,10 @@ public sealed class Settings
     /// <summary>The AI assistant offered for questions: "chatgpt", "claude", "perplexity", "copilot" or "off".</summary>
     public string SearchAssistant { get; set; } = "chatgpt";
     /// <summary>The AI chat inside the search (OpenRouter; the key is kept apart, encrypted).</summary>
+    public decimal AiDayBudget { get; set; }
+    public decimal AiMonthBudget { get; set; }
+    public string AiDayAlert { get; set; } = "";
+    public string AiMonthAlert { get; set; } = "";
     public bool AiChat { get; set; } = true;
     /// <summary>The Work page: Recent folded away; what you work on not noted (paused).</summary>
     public bool WorkRecentHidden { get; set; }

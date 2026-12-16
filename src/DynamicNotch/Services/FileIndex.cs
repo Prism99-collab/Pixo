@@ -41,7 +41,8 @@ public sealed class FileIndex
     List<int> _iniStart = new();
     int _version; // changes whenever the list does (answers kept for later are only good for one version)
 
-    public bool Ready { get; private set; }
+    volatile bool _ready;
+    public bool Ready => _ready;
     public int Count => _count;
 
     static string IndexFile => Path.Combine(Settings.Folder, "files.idx");
@@ -84,20 +85,25 @@ public sealed class FileIndex
             try
             {
                 bool loaded = Load();
-                if (loaded) { Ready = true; Watch(); }
+                if (loaded) { _ready = true; Watch(); }
                 // the first build only waits a moment (a new PC should find everything soon); a refresh waits for the PC to settle
                 Thread.Sleep(loaded ? 90_000 : 8_000);
                 while (true)
                 {
                     bool stale = !loaded || _rescanWanted || DateTime.UtcNow - SavedAt() > TimeSpan.FromHours(24);
-                    if (stale && mayWork())
+                    if (stale && !mayWork())
+                    {
+                        Thread.Sleep(TimeSpan.FromSeconds(30));
+                        continue;
+                    }
+                    if (stale)
                     {
                         var sw = System.Diagnostics.Stopwatch.StartNew();
-                        Build();
+                        Build(mayWork);
                         Save();
                         loaded = true;
                         _rescanWanted = false;
-                        Ready = true;
+                        _ready = true;
                         Watch();
                         AppLog.Write($"file index: {_count:N0} names in {_dirs.Count:N0} folders, {sw.Elapsed.TotalSeconds:0.0} s");
                     }
@@ -164,7 +170,7 @@ public sealed class FileIndex
         "Cache", "Caches", "GPUCache", "Code Cache", "ShaderCache", "CachedData", "Crashpad", "CrashDumps", "DerivedDataCache", "Intermediate",
     };
 
-    void Build()
+    void Build(Func<bool> mayWork)
     {
         var dirs = new List<string>();
         var dirIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -182,6 +188,7 @@ public sealed class FileIndex
             dirs.Add(path);
             return dirIndex[path] = dirs.Count - 1;
         }
+        int visited = 0;
         foreach (var root in Roots())
         {
             bool filesOnly = root.StartsWith("|files|");
@@ -190,6 +197,9 @@ public sealed class FileIndex
             stack.Push(start);
             while (stack.Count > 0 && names.Count < MaxEntries)
             {
+                // The user can enter a game or battery saver partway through a long scan.
+                if ((visited++ & 63) == 0)
+                    while (!mayWork()) Thread.Sleep(TimeSpan.FromSeconds(10));
                 string folder = stack.Pop();
                 int di = Dir(folder);
                 int inFolder = 0;
@@ -199,7 +209,7 @@ public sealed class FileIndex
                         (ref FileSystemEntry e) => (e.FileName.ToString(), e.IsDirectory, (e.Attributes & FileAttributes.ReparsePoint) != 0, e.LastWriteTimeUtc.UtcDateTime), opts);
                     foreach (var (name, isDir, link, when) in items)
                     {
-                        if (++inFolder > MaxPerFolder) break;
+                        if (++inFolder > MaxPerFolder || names.Count >= MaxEntries) break;
                         if (isDir)
                         {
                             if (link || SkipAnywhere.Contains(name) || name.StartsWith('.') || name.StartsWith('$') || IsBuildOutput(folder, name)) continue;
@@ -218,13 +228,28 @@ public sealed class FileIndex
         }
         // Keep space for live changes without retaining the scan's peak capacity.
         names.Capacity = parent.Capacity = minutes.Capacity = names.Count + 1024;
+        Publish(dirs,dirIndex,names,parent,minutes);
+    }
+
+    // Fold the names on the index thread before swapping the snapshot. A search
+    // can continue to read the previous index through the entire buffer build.
+    void Publish(List<string> dirs, Dictionary<string,int> dirIndex, List<string> names,
+        List<int> parent, List<int> minutes)
+    {
+        var next = new FileIndex { _dirs = dirs, _names = names };
+        next.BuildBuffers();
+        var gone = new List<bool>(new bool[names.Count]);
         lock (_gate)
         {
             _dirs = dirs; _dirIndex = dirIndex; _names = names; _parent = parent; _minutes = minutes;
-            _gone = new List<bool>(new bool[names.Count]);
-            _count = names.Count;
+            _gone = gone; _count = names.Count;
+            _buf = next._buf; _bufLen = next._bufLen; _start = next._start;
+            _ini = next._ini; _iniLen = next._iniLen; _iniStart = next._iniStart;
+            _dirBonus = next._dirBonus;
+            _last = null;
+            _kept.Clear();
             ForgetLookups();
-            BuildBuffers();
+            _version++;
         }
     }
 
@@ -463,7 +488,13 @@ public sealed class FileIndex
 
     DateTime SavedAt() { try { return File.Exists(IndexFile) ? File.GetLastWriteTimeUtc(IndexFile) : DateTime.MinValue; } catch { return DateTime.MinValue; } }
 
+    readonly object _saveGate = new();
     void Save()
+    {
+        lock (_saveGate) SaveSnapshot();
+    }
+
+    void SaveSnapshot()
     {
         try
         {
@@ -508,6 +539,7 @@ public sealed class FileIndex
             using var r = new BinaryReader(gz);
             if (r.ReadInt32() != 2) return false;
             int nd = r.ReadInt32();
+            if (nd < 0 || nd > MaxEntries * 2) return false;
             var dirs = new List<string>(nd);
             var dirIndex = new Dictionary<string, int>(nd, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < nd; i++) { var d = r.ReadString(); dirs.Add(d); dirIndex[d] = i; }
@@ -517,17 +549,11 @@ public sealed class FileIndex
             for (int i = 0; i < n; i++)
             {
                 string name = r.ReadString(); int p = r.ReadInt32(), m = r.ReadInt32();
+                if (p < 0 || p >= nd) return false;
                 if (IsJunk(name, m < 0)) continue; // a list saved before the junk was left out: cleaned on the way in
                 names.Add(name); parent.Add(p); minutes.Add(m);
             }
-            lock (_gate)
-            {
-                _dirs = dirs; _dirIndex = dirIndex; _names = names; _parent = parent; _minutes = minutes;
-                _gone = new List<bool>(new bool[names.Count]);
-                _count = names.Count;
-                ForgetLookups();
-                BuildBuffers();
-            }
+            Publish(dirs,dirIndex,names,parent,minutes);
             return true;
         }
         catch (Exception ex) { AppLog.Write("file index load: " + ex.Message); return false; }

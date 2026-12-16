@@ -341,12 +341,14 @@ public partial class NotchWindow
                 if (e.Kind is LauncherIndex.Kind.File or LauncherIndex.Kind.Folder && !e.Target.StartsWith("shell:"))
                 {
                     var f = FileFacts(e.Target, e.Kind == LauncherIndex.Kind.Folder);
-                    if (f.When > DateTime.MinValue.AddYears(1)) when = $" · changed {f.When:yyyy-MM-dd HH:mm}";
+                    if (plan.Filter?.Downloads == true && plan.Files.FirstOrDefault(x => x.E.Target == e.Target).Item is { } download)
+                        when = $" · arrived {download.Modified:yyyy-MM-dd HH:mm}";
+                    else if (f.When > DateTime.MinValue.AddYears(1)) when = $" · changed {f.When:yyyy-MM-dd HH:mm}";
                     if (f.Size >= 0 && e.Kind == LauncherIndex.Kind.File) when += " · " + SystemMonitor.Bytes(f.Size);
                 }
                 return $"[{kind}] {e.Name} — {e.Target}{when}";
             }).ToList();
-        if (_settings.SearchWholePc && !_fileIndex.Ready) lines.Add("(The notch is still reading the drives: more files may appear later.)");
+        if (plan.Filter?.Downloads != true && _settings.SearchWholePc && !_fileIndex.Ready) lines.Add("(The notch is still reading the drives: more files may appear later.)");
         return lines.Count == 0 ? "Nothing found." : string.Join("\n", lines);
     }
 
@@ -415,7 +417,9 @@ public partial class NotchWindow
                     UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
                 };
+                cancel.ThrowIfCancellationRequested();
                 using var p = Process.Start(psi)!;
+                using var stop = cancel.Register(() => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } });
                 p.StandardInput.WriteLine("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'");
                 p.StandardInput.WriteLine(script);
                 p.StandardInput.Close();
@@ -431,7 +435,8 @@ public partial class NotchWindow
                 if (output.Trim().Length > 0) sb.AppendLine(Cut(output.Trim(), 8000));
                 if (errors.Trim().Length > 0) sb.AppendLine("Errors:\n" + Cut(errors.Trim(), 3000));
                 if (output.Trim().Length == 0 && errors.Trim().Length == 0) sb.AppendLine("(no output)");
-                return (errors.Trim().Length > 0 && output.Trim().Length == 0 ? "Error: " : "") + sb.ToString().TrimEnd();
+                if (cancel.IsCancellationRequested) return "Cancelled by the user.";
+                return (!done || p.ExitCode != 0 || errors.Trim().Length > 0 ? "Error: " : "") + sb.ToString().TrimEnd();
             }
             catch (Exception ex) { return "Error: " + ex.Message; }
         });

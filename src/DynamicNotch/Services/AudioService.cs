@@ -542,7 +542,7 @@ public sealed class AudioService : IMMNotificationClient
                 outs ??= Scan(DataFlow.Render, Role.Multimedia);
                 ins ??= Scan(DataFlow.Capture, Role.Console);
             }
-            _ui.InvokeAsync(() =>
+            _ = _ui.InvokeAsync(() =>
             {
                 if (version != Volatile.Read(ref _scanVersion)) return; // a newer scan is on its way
                 if ((outs?.Count ?? _outputs.Count) != _outputs.Count || (ins?.Count ?? _inputs.Count) != _inputs.Count || _scanLogged++ == 0)

@@ -22,6 +22,7 @@ public partial class NotchWindow
     sealed record SearchPlan(int Gen, string Query, string Terms, FileFilter? Filter, IReadOnlyList<Intent> Intents, LauncherAnswers.Answer? Fact,
         List<(LauncherIndex.Entry E, double S)> Entries, List<(LauncherIndex.Entry E, double S, WindowsSearch.Item Item)> Files, double Ms);
 
+    readonly DownloadSearch _downloadSearch = new();
     readonly object _planGate = new();
     (int Gen, string Query)? _planWanted;
     readonly AutoResetEvent _planWake = new(false);
@@ -99,6 +100,21 @@ public partial class NotchWindow
 
         IReadOnlyList<Intent> intents = Array.Empty<Intent>();
         LauncherAnswers.Answer? fact = null;
+        if (DownloadSearch.Requested(trimmed))
+        {
+            var (words, downloads) = SearchFilter.Parse(trimmed,now);
+            if (downloads != null)
+            {
+                var roots = new[] { DownloadSearch.DefaultFolder(), _settings.DlFolder };
+                var results = _downloadSearch.Find(roots, words, downloads);
+                var local = results.Select((f,i) =>
+                {
+                    var entry = new LauncherIndex.Entry(f.Name,f.Path,LauncherIndex.Kind.File,"Downloads");
+                    return (entry,900.0-i,new WindowsSearch.Item(f.Path,f.Name,false,f.Arrived,f.Size,false));
+                }).ToList();
+                return new SearchPlan(gen,q,words,downloads,intents,null,noEntries,local,sw.Elapsed.TotalMilliseconds);
+            }
+        }
         if (!literal && _settings.SearchCommands)
         {
             intents = LauncherIntent.Parse(q, now);

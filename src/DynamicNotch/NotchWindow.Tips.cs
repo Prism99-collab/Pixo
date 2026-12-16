@@ -270,7 +270,6 @@ public partial class NotchWindow
 
     void HideTip()
     {
-        _tipPending = null;
         _tipLife.Stop();
         if (_tipOwner != null) { _tipOwner.MouseLeave -= OnTipOwnerLeave; _tipOwner.IsVisibleChanged -= OnTipOwnerGone; _tipOwner = null; _tipGoneAt = DateTime.UtcNow; }
         if (_tipHost == null || _tipHost.Visibility != Visibility.Visible) return;
@@ -285,5 +284,4 @@ public partial class NotchWindow
         }
     }
 
-    FrameworkElement? _tipPending;
 }

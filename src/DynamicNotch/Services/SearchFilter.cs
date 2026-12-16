@@ -3,6 +3,7 @@ namespace DynamicNotch.Services;
 /// <summary>What a file must be to show: of these types, a folder, changed within these dates, at least this big.</summary>
 public sealed record FileFilter(HashSet<string>? Exts, bool FoldersOnly, DateTime? After, DateTime? Before, long MinSize, string Label)
 {
+    public bool Downloads { get; init; }
     public bool Allows(string name, bool folder, DateTime modified)
     {
         if (FoldersOnly != folder && (FoldersOnly || Exts != null)) return false;
@@ -66,8 +67,9 @@ public static class SearchFilter
     /// <summary>The words that are still the name, and the filter (null when nothing typed is a filter).</summary>
     public static (string Terms, FileFilter? Filter) Parse(string query, DateTime now)
     {
-        var tokens = query.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
-        if (tokens.Count == 0) return (query, null);
+        bool downloads = DownloadSearch.Requested(query);
+        var tokens = (downloads ? DownloadSearch.Clean(query) : query).Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (!downloads && tokens.Count == 0) return (query, null);
         HashSet<string>? exts = null;
         string? typeName = null;
         bool folders = false, dated = false, sized = false, explicitType = false, aloneType = false;
@@ -144,13 +146,14 @@ public static class SearchFilter
         // only filter when the words clearly mean it
         var names = keep.Where(w => w is not ("files" or "file" or "my" or "from" or "of" or "the" or "in" or "on" or "all" or "show" or "find")).ToList();
         // a singular type word ("video editor") is a name, not a filter, unless something else says filter ("photo today")
-        bool active = dated || sized || explicitType || aloneType || folders && names.Count > 0;
+        bool active = downloads || dated || sized || explicitType || aloneType || folders && names.Count > 0;
         if (!active) return (query, null);
 
         names.AddRange(extraTerms);
         string label = string.Join(" · ", new[] { sized ? (minSize >= 1L << 30 ? "Huge" : "Big") + (typeName != null ? " " + typeName.ToLowerInvariant() : " files") : typeName ?? "Files", when }
             .Where(x => !string.IsNullOrEmpty(x)));
         if (label.Length == 0) label = "Files";
-        return (string.Join(' ', names), new FileFilter(exts, folders, after, before, minSize, label));
+        if (downloads) label = "Downloads · " + label;
+        return (string.Join(' ', names), new FileFilter(exts, folders, after, before, minSize, label) { Downloads = downloads });
     }
 }

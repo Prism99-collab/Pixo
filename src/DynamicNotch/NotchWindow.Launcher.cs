@@ -451,7 +451,7 @@ public partial class NotchWindow
         Hit? soft = null;
         if (_settings.SearchCommands) AddTaskHits(q, plan.Intents, out understood, out soft);
         // 2. an answer the notch works out itself: a sum, a conversion, the time somewhere, a date, the battery...
-        if (_settings.SearchCommands && (NotchFact(q) ?? plan.Fact) is { } a)
+        if (_settings.SearchCommands && plan.Filter?.Downloads != true && (NotchFact(q) ?? plan.Fact) is { } a)
         {
             understood = true;
             if (a.Url != null)
@@ -484,7 +484,7 @@ public partial class NotchWindow
 
         // what's inside documents, from Windows' index (asked in the background; names come from the notch's own list
         // once it's ready, so Windows is only asked for names before that)
-        if (!understood && terms.Trim().Length >= 2 && _ws.Available && _settings.SearchWholePc && (_settings.SearchInsideFiles || !_fileIndex.Ready))
+        if (!understood && filter?.Downloads != true && terms.Trim().Length >= 2 && _ws.Available && _settings.SearchWholePc && (_settings.SearchInsideFiles || !_fileIndex.Ready))
         {
             _ws.Inside = _settings.SearchInsideFiles;
             _ws.NamesToo = !_fileIndex.Ready;
@@ -547,7 +547,7 @@ public partial class NotchWindow
             : null;
         // the AI chat in the notch: first for a real question, else after what's on the PC
         // always offered, whatever was typed; first when a filter found nothing ("...news today" isn't about today's files)
-        Hit? ai = query.Length >= 2 && _settings.AiChat
+        Hit? ai = filter?.Downloads != true && query.Length >= 2 && _settings.AiChat
             ? new Hit(OpenRouter.HasKey ? $"Ask AI “{query}”" : "Ask AI · set it up", OpenRouter.HasKey ? "Answers here, and can do things on your PC  ·  Shift+Enter" : "A free OpenRouter key, pasted once",
                 "\uE8BD", null, () => EnterChat(query), Section: "AI", Key: "ai|ask")
             : null;
@@ -559,13 +559,13 @@ public partial class NotchWindow
 
         // a filter that found nothing says so plainly
         if (filter != null && pool.Count == 0)
-            _hits.Add(new Hit($"No {filter.Label.ToLowerInvariant()}{(terms.Length > 0 ? $" called “{terms}”" : "")}", _fileIndex.Ready ? "Try fewer words, or another date" : "Still reading your drives, a moment…", "", null, () => Nudge(), Key: "nothing"));
+            _hits.Add(new Hit($"No {filter.Label.ToLowerInvariant()}{(terms.Length > 0 ? $" called “{terms}”" : "")}", filter.Downloads ? "Check Downloads or try a different date" : _fileIndex.Ready ? "Try fewer words, or another date" : "Still reading your drives, a moment…", "", null, () => Nudge(), Key: "nothing"));
 
         if (ai != null) _hits.Add(ai);
         // 4. always a way out: the web
         if (soft != null) _hits.Add(soft with { Section = "Web" });
         var (engine, engineUrl) = Engine(_settings.SearchEngine);
-        if (!understood && (filter == null || pool.Count == 0))
+        if (!understood && filter?.Downloads != true && (filter == null || pool.Count == 0))
             _hits.Add(new Hit($"Search the web for “{query}”", "With " + engine, "", null,
                 () => OpenTarget(engineUrl + Uri.EscapeDataString(query)), Section: "Web", Key: "web|search"));
         if (ask != null) _hits.Add(ask);

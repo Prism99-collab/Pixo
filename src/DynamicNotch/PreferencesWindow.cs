@@ -53,10 +53,11 @@ public sealed partial class PreferencesWindow : Window
         _open.Activate();
     }
 
-    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone, Toolbox, Sounds, Updates }
+    enum Sec { General, Appearance, Behaviour, Alerts, Pages, Shortcuts, About, Search, Calls, Ai, Themes, Downloads, Phone, Toolbox, Sounds, Updates, Diagnostics }
 
     /// <summary>The AI chat's section (for the chat's header to open it directly).</summary>
     public const int AiSection = (int)Sec.Ai;
+    public const int DiagnosticsSection = (int)Sec.Diagnostics;
     public const int UpdatesSection = (int)Sec.Updates;
     static readonly (Sec Sec, string Glyph, string Name, string Sub)[] Sections =
     {
@@ -75,6 +76,7 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Alerts, "", "Alerts", "What the notch tells you, and the smart helpers"),
         (Sec.Pages, "", "Pages", "Choose the pages of the control center"),
         (Sec.Shortcuts, "", "Shortcuts", "Keys and gestures"),
+        (Sec.Diagnostics, "\uE9D9", "Diagnostics", "Assistant activity, spending alerts and device checks"),
         (Sec.About, "", "About", "Version, files and reset"),
     };
 
@@ -465,6 +467,7 @@ public sealed partial class PreferencesWindow : Window
             case Sec.Toolbox: ToolboxSection(); break;
             case Sec.Sounds: SoundsSection(); break;
             case Sec.Updates: UpdatesView(); break;
+            case Sec.Diagnostics: DiagnosticsView(); break;
             case Sec.About: About(); break;
         }
         if (keepAt >= 0)
@@ -724,6 +727,9 @@ public sealed partial class PreferencesWindow : Window
         (Sec.Downloads, "Where", "folder downloads location save"),
         (Sec.Downloads, "When one is done", "open show folder finished then"),
         (Sec.Updates, "Updates", "version new release check update download installer github rollback downgrade revert"),
+        (Sec.Diagnostics, "Assistant activity", "ai actions log commands stop cancel emergency shortcut history"),
+        (Sec.Diagnostics, "Spending alerts", "ai tokens cost budget daily monthly"),
+        (Sec.Diagnostics, "Device checks", "health notifications access permissions display monitor search index"),
         (Sec.About, "Crash recovery", "crash recovery diagnostics error history restart"),
         (Sec.Phone, "Phone", "phone iphone android photos files wifi qr code send receive airdrop transfer link browser"),
         (Sec.Sounds, "Sounds", "sound sounds volume loud quiet mute face voice typing click beep audio interface synth robot each"),
@@ -1424,6 +1430,7 @@ public sealed partial class PreferencesWindow : Window
     void AiSectionView()
     {
         Card(Rows().Where(r => r.Sec == Sec.Ai && r.Group == "ai"));
+        Note("Ctrl+Alt+Backspace stops active AI steps and clears the queue. Type /actions to review recent steps and set spending alerts.");
 
         // ── who answers
         Services.OpenRouter.Choose(_s.AiProvider);
