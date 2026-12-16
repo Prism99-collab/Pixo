@@ -73,28 +73,24 @@ public partial class NotchWindow
 
     string LogName => Loc.T("Overload log");
     Controls.NotchFace? _logFace;
-    StackPanel? _logLive;
+    UniformGrid? _logLive;
+    ScrollViewer? _logScroll;
+    double _logListOffset;
+    Action<double>? _logCpu, _logMemory;
     System.Windows.Threading.DispatcherTimer? _logLiveTimer;
 
     // ───────────── the button and the panel ─────────────
 
     void WireStrainLog()
     {
-        if (TimerFace.Parent is not Grid card || card.Children.OfType<StackPanel>().FirstOrDefault() is not StackPanel tabs) return;
-        // the focus rounds move under the time, the log's button takes the corner
-        if (RoundDots.Parent is Panel old) old.Children.Remove(RoundDots);
-        RoundDots.HorizontalAlignment = HorizontalAlignment.Center;
-        RoundDots.Margin = new Thickness(0, 4, 0, 0);
-        if (TimerFace.Children.OfType<StackPanel>().FirstOrDefault() is StackPanel face) face.Children.Add(RoundDots);
-
-        var glyph = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+        var glyph = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         _logDot = new Ellipse { Width = 6, Height = 6, Fill = Frozen(Color.FromRgb(0xFF, 0x45, 0x3A)), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -2, -3, 0), Visibility = Visibility.Collapsed };
         var content = new Grid();
         content.Children.Add(glyph);
         content.Children.Add(_logDot);
-        _logBtn = new Button { Style = (Style)FindResource("Capsule"), Height = 22, Width = 26, Padding = new Thickness(0), Content = content, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+        _logBtn = new Button { Style = (Style)FindResource("Capsule"), Height = 24, Width = 28, Padding = new Thickness(0), Content = content, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
         _logBtn.Click += (_, _) => OpenStrainLog();
-        card.Children.Add(_logBtn);
+        TimerControls.Children.Add(_logBtn);
         RefreshLogDot();
     }
 
@@ -114,11 +110,12 @@ public partial class NotchWindow
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
         root.RowDefinitions.Add(new RowDefinition());
 
-        var head = new Grid { Margin = new Thickness(6, 0, 4, 0) };
+        var head = new Grid { Margin = new Thickness(4, 0, 4, 0) };
+        head.Children.Add(new Border { Height = 1, Background = Frozen(A(Colors.White, 0x20)), VerticalAlignment = VerticalAlignment.Bottom });
         _logBack = new Button { Style = (Style)FindResource("CircleButton"), Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed,
             Content = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11 } };
         _logBack.Click += (_, _) => RenderLogList();
-        _logTitle = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+        _logTitle = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 222, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
         _logFace = new Controls.NotchFace(11) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0) };
         titleRow.Children.Add(_logBack);
@@ -154,19 +151,40 @@ public partial class NotchWindow
         root.Children.Add(head);
 
         _logBody = new StackPanel { Margin = new Thickness(4, 0, 4, 10) };
-        _logLive = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 6) };
+        _logLive = new UniformGrid { Rows = 1, Columns = 2, Margin = new Thickness(0, 5, 0, 5) };
+        _logCpu = AddLiveMeter("CPU", KindColor("cpu"));
+        _logMemory = AddLiveMeter(Loc.T("Memory"), KindColor("ram"));
         var bodyStack = new StackPanel();
         bodyStack.Children.Add(_logLive);
         bodyStack.Children.Add(_logBody);
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly, Content = bodyStack };
-        Grid.SetRow(scroll, 1);
-        root.Children.Add(scroll);
+        _logScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly, Content = bodyStack, Focusable = false };
+        Grid.SetRow(_logScroll, 1);
+        root.Children.Add(_logScroll);
+        // Hint at the rest of a report without reducing the space for its charts.
+        var position = new TranslateTransform();
+        var thumb = new Border
+        {
+            Width = 2, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right,
+            CornerRadius = new CornerRadius(1), Background = Frozen(A(Colors.White, 0x68)), Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false, RenderTransform = position, Margin = new Thickness(0, 4, 0, 0),
+        };
+        Grid.SetRow(thumb, 1);
+        root.Children.Add(thumb);
+        _logScroll.ScrollChanged += (_, e) =>
+        {
+            var room = e.ViewportHeight - 16;
+            var distance = e.ExtentHeight - e.ViewportHeight;
+            thumb.Visibility = distance > 1 && room > 20 ? Visibility.Visible : Visibility.Collapsed;
+            if (thumb.Visibility != Visibility.Visible) return;
+            thumb.Height = Math.Max(18, room * e.ViewportHeight / e.ExtentHeight);
+            position.Y = (room - thumb.Height) * Math.Clamp(e.VerticalOffset / distance, 0, 1);
+        };
 
         // a solid panel over the whole page: nothing of the tiles underneath shows through
         _logPanel = new Border
         {
-            Margin = new Thickness(18, 2, 18, 6), CornerRadius = new CornerRadius(16), Padding = new Thickness(6, 2, 6, 0),
-            Background = Frozen(Color.FromArgb(0xF7, 0x12, 0x13, 0x17)), BorderBrush = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
+            Margin = new Thickness(12, 2, 12, 6), CornerRadius = new CornerRadius(16), Padding = new Thickness(6, 2, 6, 0),
+            Background = Frozen(Color.FromRgb(0x0F, 0x10, 0x12)), BorderBrush = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
             Child = root, Visibility = Visibility.Collapsed, Opacity = 0,
         };
         Panel.SetZIndex(_logPanel, 20);
@@ -178,10 +196,12 @@ public partial class NotchWindow
         BuildLogPanel();
         if (_logPanel == null) return;
         // the theme's own plate: the Neon night with a red rim, the glass themes their dark glass
-        _logPanel.Background = Frozen(_cyber ? Color.FromArgb(0xF7, 0x03, 0x08, 0x0C) : Color.FromArgb(0xF7, 0x12, 0x13, 0x17));
+        _logPanel.Background = Frozen(_cyber ? Color.FromRgb(0x03, 0x08, 0x0C) : Color.FromRgb(0x0F, 0x10, 0x12));
         _logPanel.BorderBrush = Frozen(_cyber ? Color.FromArgb(0x90, 0xFF, 0x2A, 0x4F) : Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
         _logPanel.CornerRadius = new CornerRadius(_cyber ? 0 : 18);
+        _logListOffset = 0;
         RenderLogList();
+        _logScroll?.ScrollToTop();
         _logPanel.Visibility = Visibility.Visible;
         Fade(_logPanel, 1, 160);
         if (_logFace != null) { _logFace.Neon = _cyber; _logFace.Visor = false; _logFace.Accent = PalAccent(); _logFace.Eco = Eco; }
@@ -219,6 +239,7 @@ public partial class NotchWindow
     void RenderLogList()
     {
         if (_logBody == null || _logTitle == null || _logBack == null) return;
+        if (_logBack.Visibility == Visibility.Visible) _logScroll?.ScrollToVerticalOffset(_logListOffset);
         _logBack.Visibility = Visibility.Collapsed;
         _logTitle.Text = LogName;
         if (_logLive != null) _logLive.Visibility = Visibility.Visible;
@@ -227,12 +248,12 @@ public partial class NotchWindow
         _logFace?.SetMood(Controls.NotchFace.Mood.Idle);
         if (events.Count == 0)
         {
-            var calm = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) };
-            calm.Children.Add(new TextBlock { Text = Loc.T("All calm"), FontSize = 13, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
+            var calm = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 15, 0, 0) };
+            calm.Children.Add(new TextBlock { Text = Loc.T("All calm"), FontSize = 16, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
             calm.Children.Add(new TextBlock
             {
                 Text = Loc.T("No overloads so far. If your PC is pushed too hard, Pixo keeps what led to it here."),
-                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 11, Foreground = DimBrush, MaxWidth = 300, Margin = new Thickness(0, 4, 0, 0),
+                TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 11.5, Foreground = DimBrush, MaxWidth = 302, Margin = new Thickness(0, 4, 0, 0),
             });
             if (!_settings.StrainWarnings)
             {
@@ -248,16 +269,16 @@ public partial class NotchWindow
         foreach (var e in events)
         {
             var c = KindColor(e.Key);
-            var row = new Grid { Margin = new Thickness(0) };
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 1) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new Border
             {
-                Width = 24, Height = 24, CornerRadius = new CornerRadius(_cyber ? 0 : 7), Background = Frozen(Color.FromArgb(0x30, c.R, c.G, c.B)),
-                Child = new TextBlock { Text = KindGlyph(e.Key), FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = Frozen(c), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                Width = 26, Height = 26, CornerRadius = new CornerRadius(_cyber ? 0 : 7), Background = Frozen(A(c, 0x20)), HorizontalAlignment = HorizontalAlignment.Left,
+                Child = new TextBlock { Text = KindGlyph(e.Key), FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, Foreground = Frozen(Lighten(c, 0.22)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
             });
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 0, 0) };
             text.Children.Add(new TextBlock { Text = $"{Loc.T(e.Name)} {e.Value:0}{e.Unit} · {string.Format(Loc.T("{0} s"), e.Seconds)}", FontSize = 12, FontWeight = FontWeights.SemiBold });
             string lead = (e.Key is "gpu" or "gputemp" ? e.TopGpu : e.Key == "ram" ? e.TopMemory : e.TopCpu).FirstOrDefault()?.Name ?? e.Foreground ?? "";
             text.Children.Add(new TextBlock { Text = When(e.At) + (lead.Length > 0 ? " · " + lead : ""), FontSize = 11, Foreground = DimBrush, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -266,14 +287,42 @@ public partial class NotchWindow
             var chev = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
             Grid.SetColumn(chev, 2);
             row.Children.Add(chev);
-            var btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = 34, Margin = new Thickness(0, 1, 0, 1) };
+            var btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = 41, Margin = new Thickness(0, 1, 0, 1) };
             var ev = e;
             btn.Click += (_, _) => RenderLogDetail(ev);
             _logBody.Children.Add(btn);
         }
     }
 
-    /// <summary>While the log is open: the processor and memory right now, as two small live chips.</summary>
+    // Build the track once. Only its label and fill change as readings arrive.
+    Action<double> AddLiveMeter(string name, Color color)
+    {
+        var row = new DockPanel { Margin = new Thickness(10, 3, 10, 3) };
+        var label = new TextBlock { Text = name, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 92, TextTrimming = TextTrimming.CharacterEllipsis };
+        var number = new TextBlock { Text = "–", FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        System.Windows.Documents.Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
+        DockPanel.SetDock(number, Dock.Right);
+        row.Children.Add(number);
+        row.Children.Add(label);
+        var scale = new ScaleTransform(0, 1);
+        var fill = new Border { CornerRadius = new CornerRadius(2), RenderTransform = scale };
+        row.Children.Add(new Border
+        {
+            Height = 4, Margin = new Thickness(7, 0, 7, 0), CornerRadius = new CornerRadius(2),
+            Background = Frozen(A(Colors.White, 0x20)), Child = fill,
+        });
+        _logLive!.Children.Add(row);
+        return value =>
+        {
+            var tone = value >= 85 ? ((SolidColorBrush)Red).Color : color;
+            number.Text = $"{value:0}%";
+            var ink = Lighten(tone, 0.22);
+            if (fill.Background is not SolidColorBrush brush || brush.Color != ink)
+                number.Foreground = fill.Background = Frozen(ink);
+            scale.ScaleX = Math.Clamp(value / 100, 0, 1);
+        };
+    }
+
     void LogLive(bool on)
     {
         if (_logLive == null) return;
@@ -284,33 +333,23 @@ public partial class NotchWindow
             _logLiveTimer.Tick += async (_, _) =>
             {
                 if (_logPanel?.Visibility != Visibility.Visible || _mode != Mode.Expanded) { _logLiveTimer.Stop(); return; }
+                if (_logLive.Visibility != Visibility.Visible) return;
                 var snap = await _monitor.SampleAsync();
                 if (snap == null || _logLive == null) return;
                 double cpu = snap.Cpu > 1.5 ? snap.Cpu : snap.Cpu * 100, mem = snap.Memory > 1.5 ? snap.Memory : snap.Memory * 100;
-                _logLive.Children.Clear();
-                _logLive.Children.Add(Chip("CPU", cpu, KindColor("cpu")));
-                _logLive.Children.Add(Chip(Loc.T("Memory"), mem, KindColor("ram")));
+                _logCpu?.Invoke(cpu);
+                _logMemory?.Invoke(mem);
             };
         }
         _ = _monitor.SampleAsync(); // the processor is measured between two readings
         _logLiveTimer.Start();
-
-        Border Chip(string name, double value, Color c)
-        {
-            var hot = value >= 85;
-            var tone = hot ? ((SolidColorBrush)Red).Color : c;
-            return new Border
-            {
-                CornerRadius = new CornerRadius(_cyber ? 0 : 9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(0, 0, 6, 0),
-                Background = Frozen(Color.FromArgb(0x22, tone.R, tone.G, tone.B)), BorderBrush = Frozen(Color.FromArgb(0x50, tone.R, tone.G, tone.B)), BorderThickness = new Thickness(1),
-                Child = new TextBlock { Text = $"{name}  {value:0}%", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Lighten(tone, 0.3)) },
-            };
-        }
     }
 
     void RenderLogDetail(StrainEvent e)
     {
         if (_logBody == null || _logTitle == null || _logBack == null) return;
+        _logListOffset = _logScroll?.VerticalOffset ?? 0;
+        _logScroll?.ScrollToTop();
         _logBack.Visibility = Visibility.Visible;
         _logTitle.Text = When(e.At);
         if (_logLive != null) _logLive.Visibility = Visibility.Collapsed; // the live chips belong to the list, not to one event
@@ -321,7 +360,7 @@ public partial class NotchWindow
         _logBody.Children.Add(new TextBlock
         {
             Text = $"{Loc.T(e.Name)} {e.Value:0}{e.Unit} {Loc.T("for")} {e.Seconds} s",
-            FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Frozen(c), Margin = new Thickness(6, 2, 6, 0),
+            FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Lighten(c, 0.28)), Margin = new Thickness(6, 6, 6, 0), TextWrapping = TextWrapping.Wrap,
         });
         _logBody.Children.Add(new TextBlock { Text = string.Format(Loc.T("Your line: {0}"), $"{e.Line:0}{e.Unit}") + $" · {e.At.ToLocalTime():HH:mm:ss}", FontSize = 11, Foreground = DimBrush, Margin = new Thickness(6, 0, 6, 6) });
 
@@ -337,7 +376,7 @@ public partial class NotchWindow
             bool over = key == e.Key;
             stats.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(_cyber ? 0 : 9), Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 4, 4),
+                CornerRadius = new CornerRadius(_cyber ? 0 : 5), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 5, 3),
                 Background = over ? Frozen(Color.FromArgb(0x38, 0xFF, 0x45, 0x3A)) : Frozen(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
                 Child = new TextBlock { Text = $"{name} {value:0}{unit}", FontSize = 11, FontWeight = over ? FontWeights.SemiBold : FontWeights.Normal, Foreground = over ? hot : Frozen(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)) },
             });
@@ -355,20 +394,21 @@ public partial class NotchWindow
         if (values.Count >= 2)
         {
             Section(Loc.T("The minute before"));
-            double max = Math.Max(e.Line * 1.1, values.Max(v => v ?? 0));
-            var chart = new Grid { Height = 42, Margin = new Thickness(8, 2, 8, 2) };
+            double max = Math.Max(1, Math.Max(e.Line * 1.1, values.Max(v => v ?? 0)));
+            const double chartHeight = 50;
+            var chart = new Grid { Height = chartHeight, Margin = new Thickness(8, 4, 8, 2) };
             var bars = new UniformGrid { Rows = 1, Columns = values.Count };
             foreach (var v in values)
             {
                 double share = v is { } x ? x / max : 0;
                 bars.Children.Add(new Border
                 {
-                    Height = Math.Max(2, 42 * share), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(1.5, 0, 1.5, 0),
-                    CornerRadius = new CornerRadius(_cyber ? 0 : 2), Background = v >= e.Line ? hot : Frozen(Color.FromArgb(0xB0, c.R, c.G, c.B)),
+                    Height = Math.Max(2, chartHeight * share), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(3, 0, 3, 0),
+                    CornerRadius = new CornerRadius(_cyber ? 0 : 3, _cyber ? 0 : 3, 0, 0), Background = v >= e.Line ? hot : Frozen(A(c, 0xAC)),
                 });
             }
             chart.Children.Add(bars);
-            chart.Children.Add(new Rectangle { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 42 * e.Line / max), Fill = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)) }); // your line
+            chart.Children.Add(new Rectangle { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, chartHeight * e.Line / max), Fill = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)) }); // your line
             _logBody.Children.Add(chart);
             _logBody.Children.Add(new TextBlock { Text = string.Join("  →  ", new[] { values.First(), values.Last() }.Select(v => v is { } x ? $"{x:0}{e.Unit}" : "–")), FontSize = 11, Foreground = DimBrush, Margin = new Thickness(8, 0, 6, 0) });
         }
@@ -380,17 +420,20 @@ public partial class NotchWindow
             double top = Math.Max(1, list.Max(share));
             foreach (var a in list.Take(5))
             {
-                var g = new Grid { Margin = new Thickness(8, 1, 8, 1) };
+                var g = new Grid { Margin = new Thickness(8, 2, 8, 2) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
                 g.ColumnDefinitions.Add(new ColumnDefinition());
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
-                g.Children.Add(new TextBlock { Text = a.Name + (a.Count > 1 ? $" ×{a.Count}" : ""), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+                g.Children.Add(new TextBlock { Text = a.Name + (a.Count > 1 ? $" ×{a.Count}" : ""), FontSize = 11, ToolTip = a.Name, TextTrimming = TextTrimming.CharacterEllipsis });
                 // the bar: its share of the biggest, as two star columns (no measuring needed)
                 double k = Math.Clamp(share(a) / top, 0.02, 1);
-                var track = new Grid { Height = 5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) };
+                var track = new Grid { Height = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) };
                 track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(k, GridUnitType.Star) });
                 track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - k + 0.0001, GridUnitType.Star) });
-                track.Children.Add(new Border { CornerRadius = new CornerRadius(_cyber ? 0 : 2.5), Background = Frozen(c) });
+                var bed = new Border { CornerRadius = new CornerRadius(2), Background = Frozen(A(Colors.White, 0x1A)) };
+            Grid.SetColumnSpan(bed, 2);
+            track.Children.Add(bed);
+            track.Children.Add(new Border { CornerRadius = new CornerRadius(_cyber ? 0 : 2), Background = Frozen(Lighten(c, 0.16)) });
                 Grid.SetColumn(track, 1);
                 g.Children.Add(track);
                 var v = new TextBlock { Text = label(a), FontSize = 11, Foreground = DimBrush, TextAlignment = TextAlignment.Right };
@@ -421,7 +464,7 @@ public partial class NotchWindow
         void Section(string title) => _logBody!.Children.Add(new TextBlock
         {
             Text = _cyber ? "// " + title.ToUpperInvariant() : title, FontSize = 11, FontWeight = FontWeights.SemiBold,
-            Foreground = _cyber ? CyYellowBrush : DimBrush, Margin = new Thickness(6, 8, 6, 4),
+            Foreground = _cyber ? CyYellowBrush : Brushes.White, Margin = new Thickness(6, 9, 6, 4),
         });
     }
 }

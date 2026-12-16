@@ -294,7 +294,7 @@
         </Style>
 
         <!-- The Tools page's keys, in the page's glass (NotchWindow.StyleTimerCard sets the theme's plate and rim on them).
-             A large key: its icon in a well, the name, and whatever it holds (Snip: its keycaps; Keep awake: a switch and its state).
+             A large key: its line drawing, the name, and whatever it holds (Snip: its keycaps; Keep awake: a switch and its state).
              On: a white key in black ink. Pressed: it gives a little under the finger. -->
         <Style x:Key="ToolHero" TargetType="{x:Type c:QuickToggle}">
             <Setter Property="Focusable" Value="False" />
@@ -310,40 +310,47 @@
                             <Grid.RenderTransform>
                                 <ScaleTransform />
                             </Grid.RenderTransform>
-                            <Border CornerRadius="16" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
-                            <Border x:Name="On" CornerRadius="16" Background="{TemplateBinding OnBrush}" Opacity="0" />
-                            <Border x:Name="Hover" CornerRadius="16" Background="White" Opacity="0" IsHitTestVisible="False" />
-                            <Grid Margin="11,11,11,10">
+                            <Border CornerRadius="14" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                            <Border x:Name="On" CornerRadius="14" Background="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Border x:Name="Hover" CornerRadius="14" Background="White" Opacity="0" IsHitTestVisible="False" />
+                            <Grid Margin="11,8,9,9">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <Border x:Name="Well" Width="28" Height="28" CornerRadius="9" Background="#16FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                    <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{TemplateBinding Foreground}"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
+                                <Grid Width="25" Height="25" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                    <!-- The cut marks frame the scissors. The second key shows a steaming cup. -->
+                                    <Path x:Name="CutMarks" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M1,7 V3 Q1,1 3,1 H7 M17,1 H21 Q23,1 23,3 V7 M23,17 V21 Q23,23 21,23 H17 M7,23 H3 Q1,23 1,21 V17" />
+                                    <Path x:Name="Scissors" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          Data="M10,8 A2.4,2.4 0 1 1 5.2,8 A2.4,2.4 0 1 1 10,8 M9.5,9.5 L18.5,17.5 M10,16 A2.4,2.4 0 1 1 5.2,16 A2.4,2.4 0 1 1 10,16 M9.5,14.5 L18.5,6.5" />
+                                    <Path x:Name="Cup" Visibility="Collapsed" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M2,9 H18 V14 A6,6 0 0 1 12,20 H8 A6,6 0 0 1 2,14 Z M18,10 H20 A3,3 0 0 1 20,16 H18 M2,23 H19 M6,6 C4,4 8,3 6,1 M11,6 C9,4 13,3 11,1 M16,6 C14,4 18,3 16,1" />
+                                </Grid>
                                 <!-- the switch (Keep awake) -->
-                                <Border x:Name="Track" Visibility="Collapsed" Width="26" Height="16" CornerRadius="8" Background="#2EFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,0,0">
+                                <Border x:Name="Track" Visibility="Collapsed" Width="26" Height="16" CornerRadius="8" Background="#42FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,0,0">
                                     <Ellipse x:Name="Knob" Width="12" Height="12" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0">
                                         <Ellipse.RenderTransform>
                                             <TranslateTransform />
                                         </Ellipse.RenderTransform>
                                     </Ellipse>
                                 </Border>
-                                <TextBlock Grid.Row="2" Text="{TemplateBinding Label}" FontSize="12" FontWeight="Medium" Foreground="{TemplateBinding Foreground}" TextTrimming="CharacterEllipsis" />
-                                <ContentPresenter Grid.Row="3" Height="16" Margin="0,4,0,0" VerticalAlignment="Center" />
+                                <TextBlock Grid.Row="2" Text="{TemplateBinding Label}" FontSize="12" FontWeight="SemiBold" Foreground="{TemplateBinding Foreground}" TextTrimming="CharacterEllipsis" />
+                                <ContentPresenter Grid.Row="3" Height="16" Margin="0,2,0,0" VerticalAlignment="Center" />
                             </Grid>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="awake">
                                 <Setter TargetName="Track" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Cup" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="CutMarks" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Scissors" Property="Visibility" Value="Collapsed" />
                             </Trigger>
                             <Trigger Property="IsOn" Value="True">
                                 <Setter TargetName="On" Property="Opacity" Value="1" />
                                 <Setter Property="Foreground" Value="Black" />
-                                <Setter TargetName="Well" Property="Background" Value="#12000000" />
                                 <Setter TargetName="Track" Property="Background" Value="Black" />
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
@@ -410,19 +417,19 @@
                             <Grid.RenderTransform>
                                 <ScaleTransform />
                             </Grid.RenderTransform>
-                            <Border CornerRadius="11" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
-                            <Border x:Name="On" CornerRadius="11" Background="{TemplateBinding OnBrush}" Opacity="0" />
-                            <Border x:Name="Hover" CornerRadius="11" Background="White" Opacity="0" IsHitTestVisible="False" />
-                            <Grid Margin="10,0,5,0">
+                            <Border CornerRadius="9" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" />
+                            <Border x:Name="On" CornerRadius="9" Background="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Border x:Name="Hover" CornerRadius="9" Background="White" Opacity="0" IsHitTestVisible="False" />
+                            <Grid Margin="10,0,4,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="Icon" Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{TemplateBinding Foreground}"
-                                           Opacity="0.85" VerticalAlignment="Center" />
-                                <Grid x:Name="Words" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="10.5" Foreground="{TemplateBinding Foreground}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="KeysText" Text="{TemplateBinding Keys}" FontSize="10.5" Foreground="{TemplateBinding Foreground}" Opacity="0" TextTrimming="CharacterEllipsis" />
+                                           Opacity="0.94" VerticalAlignment="Center" />
+                                <Grid x:Name="Words" Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="11.5" Foreground="{TemplateBinding Foreground}" Opacity="0.94" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="KeysText" Text="{TemplateBinding Keys}" FontSize="11.5" Foreground="{TemplateBinding Foreground}" Opacity="0" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             </Grid>
                         </Grid>
@@ -431,7 +438,7 @@
                                 <Setter TargetName="Words" Property="Visibility" Value="Collapsed" />
                                 <Setter TargetName="Icon" Property="Grid.ColumnSpan" Value="2" />
                                 <Setter TargetName="Icon" Property="HorizontalAlignment" Value="Center" />
-                                <Setter TargetName="Icon" Property="Margin" Value="-5,0,0,0" />
+                                <Setter TargetName="Icon" Property="Margin" Value="-6,0,0,0" />
                             </Trigger>
                             <Trigger Property="IsOn" Value="True">
                                 <Setter TargetName="On" Property="Opacity" Value="1" />

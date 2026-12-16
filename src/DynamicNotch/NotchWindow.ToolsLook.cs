@@ -36,19 +36,20 @@ public partial class NotchWindow
     void PaintTimerTracks(bool animate = true)
     {
         WireToolsLook();
-        var accent = TimerBrush is SolidColorBrush sb ? sb.Color : Color.FromRgb(0xFF, 0x9F, 0x0A);
+        var accent = DialColor;
         bool started = !_stopwatch && (_timerRunning ? _timerEnd - DateTime.UtcNow : _timerLeft) < _timerTotal;
 
         // focus or break
-        // the highlight is a quiet step (the timer's colour lives on the ring alone; Neon keeps its colours), the picked word in full ink
+        // A restrained tint follows the active mode, leaving the strongest colour on the dial.
         bool onFocus = !_stopwatch && !_timerBreak, onBreak = !_stopwatch && _timerBreak;
-        if (!_cyber) accent = Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF);
+        if (!_cyber) accent = A(accent, 0x3A);
         var picked0 = _cyber ? Brushes.Black : Brushes.White;
         FocusTab.FontWeight = onFocus ? FontWeights.SemiBold : FontWeights.Normal;
         BreakTab.FontWeight = onBreak ? FontWeights.SemiBold : FontWeights.Normal;
         FocusTab.Foreground = onFocus ? picked0 : TabSoft;
         BreakTab.Foreground = onBreak ? picked0 : TabSoft;
         StopTab.Foreground = _stopwatch ? picked0 : TabSoft;
+        StopTab.FontWeight = _stopwatch ? FontWeights.SemiBold : FontWeights.Normal;
         // the highlight takes the width of the tab it's under (the stopwatch's is a narrow icon)
         double tabW = _stopwatch ? StopTab.Width : onBreak ? BreakTab.Width : FocusTab.Width;
         if (Math.Abs(_modeThumbW - tabW) > 0.5)
@@ -96,7 +97,7 @@ public partial class NotchWindow
         }
 
         // the glow behind the ring: the timer's colour, brighter while it runs
-        accent = TimerBrush is SolidColorBrush gb ? gb.Color : accent;
+        accent = DialColor;
         if (_glowColor != accent)
         {
             _glowColor = accent;
@@ -106,7 +107,7 @@ public partial class NotchWindow
             fill.Freeze();
             TimerGlow.Fill = fill;
         }
-        double glow = !_cyber ? 0 : _timerRunning ? 0.8 : 0.3; // (the quiet themes: no glow at all)
+        double glow = _cyber ? (_timerRunning ? 0.8 : 0.3) : 0;
         if (glow != _glowTo)
         {
             _glowTo = glow;

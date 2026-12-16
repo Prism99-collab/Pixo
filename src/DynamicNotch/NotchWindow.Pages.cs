@@ -230,6 +230,7 @@ public partial class NotchWindow
         int from = _page;
         int dir = PagePos(page) > PagePos(_page) ? 1 : -1;
         if (changed) HideTip();
+        if (changed && _page == 2) CloseStrainLog();
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
         if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
         if (changed && _page == CallsPage && _call != null) _leftCallsPage = true; // you moved on: the next opening stays where you are
@@ -1064,30 +1065,25 @@ public partial class NotchWindow
     // ───────────────────────────── page 2 · system ─────────────────────────────
 
     static readonly Brush Faint = Frozen(Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF));
-    static readonly Brush StartInk = Frozen(Color.FromRgb(0xF2, 0xF2, 0xF2));
-    // the timer's quiet look: its ring at rest, paused and running, its Start pill, a round still to do
-    static readonly Color RingRest = Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF);
     bool _ringLit;
     SolidColorBrush? _ringInk;
     Color? _ringInkTo;
 
-    /// <summary>
-    /// The ring: white and quiet until you touch the timer (a length, the wheel, Start); then it fades into its mode's
-    /// colour: Focus in your accent from the Colors page (orange if you haven't picked one), Break green, the stopwatch
-    /// blue; full while it runs, a little softer when paused. Reset, a new mode or the end bring the white back.
-    /// </summary>
+    // One ink for the dial, the selected mode and the primary control.
+    Color DialColor => !_cyber && !_timerBreak && !_stopwatch && CustomAccent is { } custom
+        ? MinimalMapIf(custom) : TimerBrush is SolidColorBrush brush ? brush.Color : Colors.White;
+
     void PaintTimerRing(bool lit)
     {
-        Color Of(Brush b) => SkinBrush(b) is SolidColorBrush s ? s.Color : Colors.White;
-        var mode = _stopwatch ? Of(StopwatchBlue) : _timerBreak ? Of(Green) : CustomAccent ?? Of(Orange);
-        var to = lit ? Color.FromArgb(_timerRunning ? (byte)0xFF : (byte)0xD0, mode.R, mode.G, mode.B) : RingRest;
+        var mode = DialColor;
+        var to = A(mode, _timerRunning ? (byte)255 : lit ? (byte)208 : (byte)178);
         _ringInk ??= new SolidColorBrush(to);
         if (!ReferenceEquals(TimerRing.RingBrush, _ringInk)) TimerRing.RingBrush = _ringInk;
         if (_ringInkTo == to) return;
         _ringInkTo = to;
         _ringInk.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(to, TimeSpan.FromMilliseconds(Eco ? 1 : 420)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
-    static readonly Brush StartGlass = Frozen(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)), DotTodo = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+    static readonly Brush DotTodo = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
 
     // ───────────────────────────── page 3 · tools ─────────────────────────────
 
@@ -1239,7 +1235,7 @@ public partial class NotchWindow
         if (RoundDots.Children.Count == n) return;
         while (RoundDots.Children.Count > n) RoundDots.Children.RemoveAt(RoundDots.Children.Count - 1);
         while (RoundDots.Children.Count < n)
-            RoundDots.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(2, 0, 2, 0) }); // even both sides: the row is centred
+            RoundDots.Children.Add(new Border { Width = 8, Height = 3, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(1.5, 0, 1.5, 0) }); // even both sides: the row is centred
         RoundDots.ToolTip = string.Format(Loc.T("Focus rounds · long break after {0}"), n);
     }
 
@@ -1331,14 +1327,18 @@ public partial class NotchWindow
         var look = CallsLook();
         TimerCard.Background = Frozen(look.Plate);
         TimerCard.BorderBrush = Frozen(look.Edge);
-        double r = look.Neon ? 2 : 20;
+        double r = look.Neon ? 2 : 16;
         TimerCard.CornerRadius = new CornerRadius(r);
         if (TimerCard.Child is Grid g && g.Children.OfType<Border>().FirstOrDefault() is { } shine) shine.CornerRadius = new CornerRadius(Math.Max(0, r - 1));
-        // the tools' keys in the same glass
-        foreach (var toolKey in ActionsGrid.Children.OfType<QuickToggle>())
+        UtilityPanel.CornerRadius = new CornerRadius(look.Neon ? 2 : 14);
+        UtilityPanel.Background = TimerCard.Background;
+        UtilityPanel.BorderBrush = TimerCard.BorderBrush;
+        foreach (var tool in ActionsGrid.Children.OfType<QuickToggle>())
         {
-            toolKey.Background = Frozen(look.Plate);
-            toolKey.BorderBrush = Frozen(look.Edge);
+            // Unify the smaller shortcuts on a single surface while retaining individual hit targets.
+            bool primary = tool.Tag is "snip" or "awake";
+            tool.Background = primary ? TimerCard.Background : Brushes.Transparent;
+            tool.BorderBrush = primary ? TimerCard.BorderBrush : Brushes.Transparent;
         }
     }
 
@@ -1351,10 +1351,10 @@ public partial class NotchWindow
         var el = SwElapsed;
         SetDigits(TimerText, FormatTimer(_stopwatch ? el : left));
         bool started0 = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
-        // calm: white ink only, brighter as it runs (the mode's name says focus or break); Neon keeps its colours
+        // Keep the figures legible while the dial changes mode.
         TimerText.Foreground = _cyber && _timerRunning ? accent : Brushes.White;
         TimerRing.Fine = !_cyber;
-        TimerBezel.Visibility = _cyber ? Visibility.Visible : Visibility.Collapsed;
+        TimerBezel.Visibility = Visibility.Visible;
         // the ring drains as time runs out (the stopwatch: a full ring once it's going)
         if (_cyber) TimerRing.RingBrush = accent;
         else PaintTimerRing(_ringLit || _timerRunning || started0);
@@ -1362,21 +1362,23 @@ public partial class NotchWindow
         bool started = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
         // the bezel: once started, the ticks still ahead in the timer's colour, the ones gone faint
         // (the stopwatch: the minute's seconds light up one by one, like a hand going round)
-        TimerBezel.TickBrush = accent;
+        TimerBezel.TickBrush = _cyber ? accent : TimerRing.RingBrush;
         TimerBezel.Lit = started;
         TimerBezel.Left = _stopwatch ? el.TotalSeconds % 60 / 60 : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds);
         TimerStartText.Text = Loc.T(_timerRunning ? "Pause" : started ? "Resume" : "Start");
         TimerStart.ToolTip = TimerStartText.Text;
         TimerStartGlyph.Text = _timerRunning ? "" : "";
-        // Start: the one white button on the page, black ink (Neon: in its colour)
-        TimerStart.Background = _cyber ? accent : StartInk;
-        TimerStart.Foreground = Brushes.Black;
+        // Match the main control to the dial, including a custom focus colour.
+        var dial = DialColor;
+        if (TimerStart.Background is not SolidColorBrush ink || ink.Color != dial)
+            TimerStart.Background = Frozen(dial);
+        TimerStart.Foreground = Luma(dial) > 0.48 ? Brushes.Black : Brushes.White;
         TimerHint.Text = _stopwatch ? (_timerRunning ? (_laps.Count > 0 ? string.Format(Loc.T("Lap {0}"), _laps.Count + 1) : Loc.T("Stopwatch")) : Loc.T(started ? "Paused" : "Stopwatch"))
             : _timerRunning ? string.Format(Loc.T("ends {0}"), (DateTime.Now + left).ToString("t")) : Loc.T(started ? "Paused" : _timerBreak ? (_focusRounds >= RoundsPerSet ? "Long break" : "Break") : "Focus");
 
         SyncRoundDots();
         for (int i = 0; i < RoundDots.Children.Count; i++)
-            ((Border)RoundDots.Children[i]).Background = i < _focusRounds ? (_cyber ? SkinBrush(Orange) : StartInk) : DotTodo;
+            ((Border)RoundDots.Children[i]).Background = i < _focusRounds ? TimerStart.Background : DotTodo;
         RoundDots.Visibility = _stopwatch ? Visibility.Hidden : Visibility.Visible; // (focus rounds: not the stopwatch's)
         // the stopwatch's second button: a flag for a lap while it runs, reset once paused
         bool lap = _stopwatch && _timerRunning;

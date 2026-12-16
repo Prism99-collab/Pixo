@@ -62,28 +62,44 @@ public partial class NotchWindow
         var lens = new Image { Source = zoomed, Width = Loupe, Height = Loupe, Stretch = Stretch.Fill };
         RenderOptions.SetBitmapScalingMode(lens, BitmapScalingMode.NearestNeighbor);
         var mid = (Cells / 2) * Zoom;
-        var loupeArt = new Grid { Width = Loupe, Height = Loupe, ClipToBounds = true };
+        var loupeArt = new Grid { Width = Loupe, Height = Loupe, Clip = new RectangleGeometry(new Rect(0, 0, Loupe, Loupe), 9, 9) };
         loupeArt.Children.Add(lens);
+        // One static overlay separates the magnified pixels without tinting the sample at their centers.
+        var grid = new StreamGeometry();
+        using (var lines = grid.Open())
+        {
+            for (int i = 1; i < Cells; i++)
+            {
+                double at = i * Zoom;
+                lines.BeginFigure(new Point(at, 0), false, false);
+                lines.LineTo(new Point(at, Loupe), true, false);
+                lines.BeginFigure(new Point(0, at), false, false);
+                lines.LineTo(new Point(Loupe, at), true, false);
+            }
+        }
+        grid.Freeze();
+        loupeArt.Children.Add(new Path { Data = grid, Stroke = Frozen(A(Colors.Black, 0x34)), StrokeThickness = 0.75 });
+
         // the pixel you're on: a hairline square, dark outside and light inside, readable on any colour
         loupeArt.Children.Add(new Rectangle { Width = Zoom + 2, Height = Zoom + 2, Stroke = Frozen(new SolidColorBrush(Color.FromArgb(0xB0, 0, 0, 0))), StrokeThickness = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(mid - 1, mid - 1, 0, 0) });
         loupeArt.Children.Add(new Rectangle { Width = Zoom, Height = Zoom, Stroke = Brushes.White, StrokeThickness = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(mid, mid, 0, 0) });
 
-        var swatch = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(3), BorderBrush = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF))), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center };
-        var hex = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, Foreground = Frozen(new SolidColorBrush(Color.FromRgb(0xEC, 0xEB, 0xE8))), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        var label = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 8, 10, 9), Children = { swatch, hex } };
+        var swatch = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(5), BorderBrush = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF))), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center };
+        var hex = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var label = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 9, 0, 9), Children = { swatch, hex } };
         var card = new Border
         {
-            CornerRadius = new CornerRadius(14), Padding = new Thickness(4, 4, 4, 0), IsHitTestVisible = false,
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(5, 5, 5, 0), IsHitTestVisible = false,
             Background = Frozen(new SolidColorBrush(Color.FromArgb(0xF4, 0x12, 0x12, 0x13))),
             BorderBrush = Frozen(new SolidColorBrush(Color.FromArgb(0x1E, 0xEC, 0xEB, 0xE8))), BorderThickness = new Thickness(1),
-            Child = new StackPanel { Children = { new Border { CornerRadius = new CornerRadius(10), ClipToBounds = true, Child = loupeArt }, label } },
+            Child = new StackPanel { Children = { loupeArt, label } },
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Direction = 270, Opacity = 0.45, Color = Colors.Black },
         };
         var hint = new Border
         {
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 5, 10, 6), IsHitTestVisible = false,
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 8, 14, 9), IsHitTestVisible = false,
             Background = Frozen(new SolidColorBrush(Color.FromArgb(0xE8, 0x12, 0x12, 0x13))),
-            Child = new TextBlock { Text = Loc.T("Click to copy · arrows move a pixel · Esc to leave"), FontFamily = UiText, FontSize = 11.5, Foreground = Frozen(new SolidColorBrush(Color.FromArgb(0xB0, 0xEC, 0xEB, 0xE8))) },
+            Child = new TextBlock { Text = Loc.T("Click to copy · arrows move a pixel · Esc to leave"), FontFamily = UiText, FontSize = 12, Foreground = Frozen(A(Colors.White, 0xE8)) },
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 40),
         };
         var canvas = new Canvas();
@@ -117,7 +133,7 @@ public partial class NotchWindow
             hex.Text = $"#{now.R:X2}{now.G:X2}{now.B:X2}";
             // beside the pointer, below and to the right; it moves to the other side near an edge of the screen
             var p = win.PointFromScreen(new Point(c.X, c.Y));
-            double cw = card.ActualWidth > 0 ? card.ActualWidth : Loupe + 10, ch = card.ActualHeight > 0 ? card.ActualHeight : Loupe + 40;
+            double cw = card.ActualWidth > 0 ? card.ActualWidth : Loupe + 12, ch = card.ActualHeight > 0 ? card.ActualHeight : Loupe + 45;
             double x = p.X + 20, y = p.Y + 20;
             if (x + cw > root.ActualWidth - 8) x = p.X - 20 - cw;
             if (y + ch > root.ActualHeight - 8) y = p.Y - 20 - ch;
