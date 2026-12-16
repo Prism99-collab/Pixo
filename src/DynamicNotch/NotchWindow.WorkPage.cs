@@ -73,9 +73,9 @@ public partial class NotchWindow
         _workTabs.Clear();
         _workGlyphs.Clear();
         var acc = WorkAcc;
-        // a slim rail on the left: three tabs, a pill that glides to the one you're on, and Pixo resting at the bottom
-        var root = new Grid { Margin = new Thickness(10, 2, 12, 4) };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        // a slim rail on the left: four tabs, a highlight that glides to the one you're on, and Pixo resting at the bottom
+        var root = new Grid { Margin = new Thickness(7, 2, 14, 4) };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(67) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
         var railGrid = new Grid();
@@ -83,20 +83,20 @@ public partial class NotchWindow
         _workPill = new Border
         {
             Height = RailTile, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, CornerRadius = new CornerRadius(_cyber ? 0 : 11),
-            Background = _cyber ? Frozen(A(CyYellow, 0x18)) : Frozen(new LinearGradientBrush(A(acc, 0x4A), A(acc, 0x26), 90)),
-            BorderBrush = Frozen(_cyber ? A(CyYellow, 0x70) : A(Lighten(acc, 0.3), 0x50)), BorderThickness = new Thickness(1),
+            Background = _cyber ? Frozen(A(CyYellow, 0x18)) : Frozen(A(acc, 0x2E)),
+            BorderBrush = Frozen(_cyber ? A(CyYellow, 0x70) : Colors.Transparent), BorderThickness = new Thickness(_cyber ? 1 : 0),
             RenderTransform = _workPillAt,
         };
         if (_cyber) NeonCorner(_workPill, 6, 0);
-        _workPillBar = new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-1, 12, 0, 12), CornerRadius = new CornerRadius(1.5), Background = Frozen(_cyber ? CyYellow : Lighten(acc, 0.25)) };
+        _workPillBar = new Border { Width = 2.5, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 9, 0, 9), CornerRadius = new CornerRadius(1.5), Background = Frozen(_cyber ? CyYellow : Lighten(acc, 0.25)) };
         _workPill.Child = _workPillBar;
         railGrid.Children.Add(_workPill);
         railGrid.Children.Add(rail);
         var railFrame = new Border
         {
-            Child = railGrid, Padding = new Thickness(4), Margin = new Thickness(0, 0, 9, 0),
-            Background = Frozen(_cyber ? Color.FromArgb(0xB0, 0x02, 0x08, 0x0C) : Color.FromArgb(0x22, 0x00, 0x00, 0x00)),
-            BorderBrush = Frozen(_cyber ? A(CyCyan, 0x45) : Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(_cyber ? 0 : 15),
+            Child = railGrid, Padding = _cyber ? new Thickness(4) : new Thickness(0, 4, 6, 4), Margin = new Thickness(0, 0, 11, 0),
+            Background = _cyber ? Frozen(Color.FromArgb(0xB0, 0x02, 0x08, 0x0C)) : Brushes.Transparent,
+            BorderBrush = Frozen(_cyber ? A(CyCyan, 0x45) : Skin.Line), BorderThickness = _cyber ? new Thickness(1) : new Thickness(0, 0, 1, 0),
         };
         if (_cyber) NeonCorner(railFrame, 7, 7);
         // the wheel over the rail moves between its tabs (one notch, one tab)
@@ -120,8 +120,8 @@ public partial class NotchWindow
         {
             int i = WorkOrder[pos];
             int idx = i;
-            var glyph = new TextBlock { Text = tabs[i].Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
-            var label = new TextBlock { Text = Cap(Loc.T(tabs[i].Name + " (rail tab)", tabs[i].Name)), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 9.5, FontWeight = _cyber ? FontWeights.SemiBold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) }; // (9.5: "Projects" fits its tile)
+            var glyph = new TextBlock { Text = tabs[i].Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 14.5, HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
+            var label = new TextBlock { Text = Cap(Loc.T(tabs[i].Name + " (rail tab)", tabs[i].Name)), FontFamily = WorkFont, FontSize = _cyber ? 7.5 : 10, FontWeight = _cyber ? FontWeights.SemiBold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) };
             var line = new Border { Width = 0, Opacity = 0 }; // (the pill's bar shows the tab you're on now)
             var cell = new Grid();
             cell.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { glyph, new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = label } } }); // (a long word shrinks to the rail)
@@ -185,7 +185,7 @@ public partial class NotchWindow
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _workTitle = new TextBlock { FontFamily = WorkFont, FontSize = _cyber ? 13 : 14, FontWeight = _cyber ? FontWeights.Bold : FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(_cyber ? CyYellow : Colors.White) };
         titleRow.Children.Add(_workTitle);
-        _workCount = new TextBlock { FontFamily = WorkFont, FontSize = 11, Typography = { NumeralAlignment = FontNumeralAlignment.Tabular }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0), Foreground = Frozen(A(TextTone, 0x88)) };
+        _workCount = new TextBlock { FontFamily = WorkFont, FontSize = 11, Typography = { NumeralAlignment = FontNumeralAlignment.Tabular }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0), Foreground = Frozen(A(TextTone, 0xB4)) };
         titleRow.Children.Add(_workCount);
         head.Children.Add(titleRow);
         _workNote = new TextBlock { FontSize = 11, FontFamily = WorkFont, Foreground = Frozen(_cyber ? CyCyan : Lighten(acc, 0.35)), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 170, Opacity = 0, Margin = new Thickness(8, 0, 8, 0) };
@@ -295,11 +295,11 @@ public partial class NotchWindow
             row.Children.Add(face);
         }
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(WorkText(Cap(title), 12, _cyber ? CyYellow : Colors.White, bold: true));
-        words.Children.Add(WorkText(line, 11, A(TextTone, 0xA8)).Also(t => t.Margin = new Thickness(0, 2, 0, 0)));
+        words.Children.Add(WorkText(Cap(title), 13, _cyber ? CyYellow : Colors.White, bold: true));
+        words.Children.Add(WorkText(line, 11.5, A(TextTone, 0xC4)).Also(t => t.Margin = new Thickness(0, 2, 0, 0)));
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
-        return WorkCard(row);
+        return WorkCard(row.Also(g => g.Margin = new Thickness(2, 8, 2, 8)));
     }
 
     void RenderWorkTab(bool animate)
@@ -309,7 +309,7 @@ public partial class NotchWindow
         {
             var (hit, label, _) = _workTabs[i];
             bool on = WorkOrder[i] == _workTab;
-            var tone = Frozen(on ? (_cyber ? CyYellow : Colors.White) : A(_cyber ? CyCyan : Colors.White, (byte)(_cyber ? 0x90 : 0x78)));
+            var tone = Frozen(on ? (_cyber ? CyYellow : Colors.White) : A(_cyber ? CyCyan : Colors.White, (byte)(_cyber ? 0x90 : 0xAD)));
             label.Foreground = tone;
             if (i < _workGlyphs.Count) _workGlyphs[i].Foreground = tone;
             hit.Background = Brushes.Transparent;
@@ -364,19 +364,17 @@ public partial class NotchWindow
 
     // ───────────────────────────── shared pieces ─────────────────────────────
 
-    /// <summary>A card in the page's look: neon cut corner and a lit edge, or soft glass.</summary>
+    /// <summary>A card in the page's look: neon cut corner and a lit edge, or a quiet surface.</summary>
     Border WorkCard(UIElement child, bool hot = false, Thickness? margin = null)
     {
         var acc = WorkAcc;
-        var idle = _cyber ? A(hot ? CyYellow : CyCyan, hot ? (byte)0x90 : (byte)0x55) : hot ? A(Lighten(acc, 0.2), 0x5C) : Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF);
+        var idle = _cyber ? A(hot ? CyYellow : CyCyan, hot ? (byte)0x90 : (byte)0x55) : A(TextTone, 0x18);
         var lit = _cyber ? (hot ? CyYellow : A(CyCyan, 0x90)) : hot ? A(Lighten(acc, 0.3), 0x90) : Color.FromArgb(0x34, 0xFF, 0xFF, 0xFF);
         var edge = new SolidColorBrush(idle);
         var card = new Border
         {
-            Child = child, Padding = new Thickness(12, 10, 12, 10), Margin = margin ?? new Thickness(0, 0, 0, 8),
-            // glass: a breath of the accent at the top, fading to plain; it reads as part of the notch, not a coloured block
-            Background = Frozen(_cyber ? new LinearGradientBrush(Color.FromArgb(0xC8, 0x04, 0x0C, 0x12), Color.FromArgb(0x90, 0x08, 0x10, 0x16), 0)
-                : new LinearGradientBrush(hot ? A(acc, 0x1E) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF), 90)),
+            Child = child, Padding = new Thickness(10, 8, 10, 8), Margin = margin ?? new Thickness(0, 0, 0, 6),
+            Background = _cyber ? Frozen(Color.FromArgb(0xC8, 0x04, 0x0C, 0x12)) : Frozen(A(TextTone, hot ? (byte)0x12 : (byte)0x0D)),
             BorderBrush = edge, BorderThickness = _cyber ? new Thickness(hot ? 2 : 1, 1, 1, 1) : new Thickness(1), CornerRadius = new CornerRadius(_cyber ? 0 : 13),
         };
         card.MouseEnter += (_, _) => edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(lit, TimeSpan.FromMilliseconds(Eco ? 1 : 160)));
@@ -386,7 +384,7 @@ public partial class NotchWindow
     }
 
     /// <summary>A small badge for what something is (DOC, XLS, PDF, WEB, CODE).</summary>
-    FrameworkElement KindBadge(string kind)
+    FrameworkElement KindBadge(string kind, bool large = false)
     {
         var (text, color) = kind switch
         {
@@ -399,7 +397,28 @@ public partial class NotchWindow
             _ => ("APP", Color.FromRgb(0xB0, 0xB0, 0xB8)),
         };
         if (_cyber) color = kind == "tab" ? CyCyan : kind == "pdf" ? CyRed : kind == "doc" ? CyYellow : color;
-        else { color = Color.FromRgb(0xA8, 0xA8, 0xAE); text = text == "WEB" ? "Web" : text == "APP" ? "App" : text == "CODE" ? "Code" : text; } // (a word, not a colour)
+        else
+        {
+            color = MinimalMapIf(color);
+            text = text == "WEB" ? "Web" : text == "APP" ? "App" : text == "CODE" ? "Code" : text;
+        }
+        if (large)
+        {
+            var sheet = new Grid { Width = 31, Height = 34, VerticalAlignment = VerticalAlignment.Center };
+            sheet.Children.Add(new Path
+            {
+                Data = Geometry.Parse("M7,1 H20 L29,10 V30 Q29,33 26,33 H7 Q4,33 4,30 V4 Q4,1 7,1 Z"),
+                Stroke = Frozen(A(color, 0xBE)), Fill = Frozen(A(color, 0x26)), StrokeLineJoin = PenLineJoin.Round,
+            });
+            sheet.Children.Add(new Path { Data = Geometry.Parse("M20,1 V8 Q20,10 22,10 H29 Z"), Fill = Frozen(A(color, 0xB0)) });
+            sheet.Children.Add(new Border
+            {
+                Background = Frozen(color), CornerRadius = new CornerRadius(_cyber ? 0 : 3), VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 3, 5), Height = 13, Padding = new Thickness(2, 0, 2, 1),
+                Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = WorkText(text, 9, Luma(color) > 0.45 ? Colors.Black : Colors.White, bold: true, wrap: false) },
+            });
+            return sheet;
+        }
         return new Border
         {
             Child = new TextBlock { Text = text, FontSize = _cyber ? 7.5 : 10, FontWeight = _cyber ? FontWeights.Bold : FontWeights.SemiBold, Foreground = Frozen(color), FontFamily = ThemeText },
@@ -408,16 +427,16 @@ public partial class NotchWindow
         };
     }
 
-    /// <summary>A small action ("Summarize"): a pill, or a neon tag.</summary>
+    /// <summary>A small action ("Summarize") or a neon tag.</summary>
     Border WorkChip(string label, Action act, string? tip = null, bool strong = false)
     {
         var acc = WorkAcc;
-        var text = new TextBlock { Text = Cap(label), FontSize = 11, FontFamily = WorkFont, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(strong ? (_cyber ? Colors.Black : Colors.White) : _cyber ? Lighten(acc, 0.3) : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)), FontWeight = FontWeights.SemiBold };
-        var restEdge = _cyber ? A(acc, 0x55) : Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF);
-        var restFill = _cyber ? A(acc, 0x16) : Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF);
+        var text = new TextBlock { Text = Cap(label), FontSize = 11, FontFamily = WorkFont, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(strong ? (_cyber || Luma(acc) > 0.5 ? Colors.Black : Colors.White) : _cyber ? Lighten(acc, 0.3) : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)), FontWeight = FontWeights.SemiBold };
+        var restEdge = _cyber ? A(acc, 0x55) : A(TextTone, 0x0C);
+        var restFill = _cyber ? A(acc, 0x16) : A(TextTone, 0x18);
         var chip = new Border
         {
-            Child = text, Padding = new Thickness(12, 3, 12, 4), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 11), ToolTip = tip, MinHeight = 23,
+            Child = text, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 6), ToolTip = tip, MinHeight = 23,
             Background = strong ? (_cyber ? Frozen(CyYellow) : Frozen(new LinearGradientBrush(Lighten(acc, 0.12), acc, 90))) : Frozen(restFill),
             BorderBrush = Frozen(strong ? A(Lighten(acc, 0.35), _cyber ? (byte)0 : (byte)0x70) : restEdge), BorderThickness = new Thickness(1),
         };
@@ -485,7 +504,7 @@ public partial class NotchWindow
         };
         // rounded like the cards around it (Neon keeps its underline)
         if (!_cyber) box.Resources.Add(typeof(Border), new Style(typeof(Border)) { Setters = { new Setter(Border.CornerRadiusProperty, new CornerRadius(8)) } });
-        var ghost = new TextBlock { Text = hint, FontSize = 11, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, 0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 0, 0) };
+        var ghost = new TextBlock { Text = hint, FontSize = 11, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, _page == WorkPage ? (byte)0xAA : (byte)0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 0, 0) };
         box.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(box); };
         box.TextChanged += (_, _) =>
         {
@@ -752,12 +771,14 @@ public partial class NotchWindow
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition());
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var badge = KindBadge(kind);
+        var badge = KindBadge(kind, large: true);
         top.Children.Add(badge);
-        var nameText = WorkText(name, 12.5, _cyber ? CyYellow : Colors.White, bold: true, wrap: false);
-        nameText.Margin = new Thickness(8, 0, 6, 0);
-        Grid.SetColumn(nameText, 1);
-        top.Children.Add(nameText);
+        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 6, 0) };
+        var nameText = WorkText(name, 14, _cyber ? CyYellow : Colors.White, bold: true, wrap: false);
+        nameText.ToolTip = name;
+        identity.Children.Add(nameText);
+        Grid.SetColumn(identity, 1);
+        top.Children.Add(identity);
         // live: a dot that lights up (once, then holds still) while you're on it
         var live = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var dot = new Ellipse { Width = 6, Height = 6, Fill = Frozen(_cyber ? CyCyan : Color.FromRgb(0x4C, 0xD9, 0x64)), VerticalAlignment = VerticalAlignment.Center };
@@ -771,20 +792,26 @@ public partial class NotchWindow
         var meta = new List<string> { kind == "app" && name == app ? Loc.T("The app in front") : app };
         if (item != null && item.Seconds > 0) meta.Add(string.Format(Loc.T("{0} on it"), Spent(item.Seconds)));
         if (!subject.InFront && item != null) meta.Add(WorkAgo(item.Last));
-        var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
-        sub.Children.Add(WorkText(string.Join(" · ", meta), 10, A(TextTone, 0x90), wrap: false));
+        var sub = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 0) };
+        var detail = WorkText(string.Join(" · ", meta), 10.5, A(TextTone, 0xB8), wrap: false);
+        sub.Children.Add(detail);
         if (project != null)
         {
+            detail.MaxWidth = 112;
+            detail.ToolTip = detail.Text;
             var link = WorkText("  ·  " + Cap("in " + project.Name), 10, WorkHot, wrap: false);
             link.Cursor = Cursors.Hand;
             link.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
             link.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowWorkTab(1); };
+            link.MaxWidth = 110;
+            link.ToolTip = project.Name;
             sub.Children.Add(link);
         }
-        body.Children.Add(sub);
+        identity.Children.Add(sub);
 
         // what's worth doing with it, answered here
-        var acts = new WrapPanel();
+        var actions = NowActions.GetValueOrDefault(kind) ?? NowActions["app"];
+        var acts = new WrapPanel { Margin = new Thickness(0, 8, 0, 1) };
         string ctxKey = subject.Key;
         _nowShownKey = ctxKey;
         Func<CancellationToken, Task<string>> context = ct => NowContext(subject, ct);
@@ -799,10 +826,27 @@ public partial class NotchWindow
             ShowRecent(true);
             AskOnCard(body, asked, prompt, context, a => { _nowAnswers[ctxKey] = (asked, a, DateTime.Now); Answered(); }, Cleared);
         }
-        foreach (var (label, prompt) in NowActions.GetValueOrDefault(kind) ?? NowActions["app"])
-            acts.Children.Add(WorkChip(Loc.T(label), () => Ask(Loc.T(label), prompt), prompt));
+        foreach (var (label, prompt) in actions)
+        {
+            var chip = WorkChip(Loc.T(label), () => Ask(Loc.T(label), prompt), prompt);
+            if (actions.Length == 3 && !_cyber)
+            {
+                // A balanced row at the default width. Longer translations can still wrap to a second row.
+                chip.MinWidth = 103;
+                if (chip.Child is TextBlock caption) caption.TextAlignment = TextAlignment.Center;
+            }
+            acts.Children.Add(chip);
+        }
         body.Children.Add(acts);
-        body.Children.Add(BoxHost(WorkBox(_cyber ? "ASK ABOUT IT…" : Loc.T("Ask anything about it…"), q => Ask(q, q))).Also(g => g.Margin = new Thickness(0, 2, 0, 0)));
+        var ask = WorkBox(_cyber ? "ASK ABOUT IT…" : Loc.T("Ask anything about it…"), q => Ask(q, q));
+        if (!_cyber)
+        {
+            ask.Background = Frozen(A(Colors.Black, 0x62));
+            ask.BorderBrush = Frozen(A(TextTone, 0x34));
+            ask.GotKeyboardFocus += (_, _) => ask.BorderBrush = Frozen(WorkHot);
+            ask.LostKeyboardFocus += (_, _) => ask.BorderBrush = Frozen(A(TextTone, 0x34));
+        }
+        body.Children.Add(BoxHost(ask));
         // the last answer about it, still here (until you clear it)
         bool hasAnswer = _nowAnswers.TryGetValue(ctxKey, out var kept) && DateTime.Now - kept.At < TimeSpan.FromHours(6);
         if (hasAnswer) body.Children.Add(AnswerBlock(kept.Q, kept.Md, Cleared));
@@ -860,7 +904,7 @@ public partial class NotchWindow
         // the line over it: what it is, and what you can do with it (clear, hide, pause noting)
         var head = new Grid { Margin = new Thickness(2, 0, 0, 4) };
         string what = _settings.WorkPaused ? Loc.T("Recent · paused") : _settings.WorkRecentHidden ? string.Format(Loc.T("Recent · {0} hidden"), recent.Count) : Loc.T("Recent");
-        head.Children.Add(WorkText(Cap(what), 10, _settings.WorkPaused ? WorkHot : A(TextTone, 0x80), bold: true, wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
+        head.Children.Add(WorkText(Cap(what), 11.5, _settings.WorkPaused ? WorkHot : A(TextTone, 0xE0), bold: true, wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
         var tools = new List<(string, Action)>();
         if (!_settings.WorkRecentHidden && recent.Count > 0)
             tools.Add((_confirmDelete == "recent" ? "Sure? Clear" : "Clear", () =>
@@ -958,7 +1002,7 @@ public partial class NotchWindow
         var chip = new Border
         {
             Child = row, Padding = new Thickness(5, 2, 8, 3), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 7),
-            Background = Frozen(_cyber ? Color.FromArgb(0x60, 0x00, 0x00, 0x00) : Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)), BorderBrush = Frozen(A(WorkAcc, 0x30)), BorderThickness = new Thickness(1),
+            Background = Frozen(_cyber ? Color.FromArgb(0x60, 0x00, 0x00, 0x00) : A(TextTone, 0x0D)), BorderBrush = Frozen(A(WorkAcc, 0x30)), BorderThickness = new Thickness(1),
             ToolTip = $"{it.Name} · {WorkAgo(it.Last)}", // short: the × and a click say the rest
         };
         chip.MouseEnter += (_, _) => { chip.BorderBrush = Frozen(_cyber ? CyYellow : WorkAcc); x.Visibility = Visibility.Visible; };

@@ -97,22 +97,36 @@ public partial class NotchWindow
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
         // now, on its own sky (the hour's light and the weather, rain or snow falling in it)
-        var left = new Grid { Margin = new Thickness(12, 9, 10, 9) };
+        var left = new Grid { Margin = new Thickness(11, 8, 11, 9) };
         left.RowDefinitions.Add(new RowDefinition());
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var now = new StackPanel();
-        var place = WxText(_wx.Place.Name, 11, WxSoft);
+        var now = new StackPanel { Width = 130 };
+        var placeRow = new DockPanel();
+        var place = WxText(_wx.Place.Name, 13, Colors.White);
+        place.FontWeight = FontWeights.SemiBold;
+        place.VerticalAlignment = VerticalAlignment.Center;
         place.TextTrimming = TextTrimming.CharacterEllipsis;
-        place.Cursor = Cursors.Hand;
-        place.ToolTip = Loc.T("Change the place");
-        place.MouseLeftButtonUp += (_, e) => { e.Handled = true; _wxFound = new(); _wxFindNote = ""; WxRender(); };
-        now.Children.Add(place);
-        var temp = WxText(Deg(f.Current.Temp), 40, WxInk);
-        temp.FontWeight = FontWeights.Light;
-        temp.Margin = new Thickness(-2, -2, 0, -4);
+        var location = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = Loc.T("Change the place") };
+        location.Children.Add(new Path
+        {
+            Data = Geometry.Parse("M6,14 C5,13 1,9 1,6 A5,5 0 1 1 11,6 C11,9 7,13 6,14 Z M4,6 A2,2 0 1 0 8,6 A2,2 0 1 0 4,6"),
+            Stroke = Brushes.White, StrokeThickness = 1.25, StrokeLineJoin = PenLineJoin.Round,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0),
+        });
+        location.Children.Add(place);
+        location.MouseLeftButtonUp += (_, e) => { e.Handled = true; _wxFound = new(); _wxFindNote = ""; WxRender(); };
+        now.Children.Add(placeRow);
+        var temp = WxText(Deg(f.Current.Temp), 46, Colors.White);
+        temp.FontWeight = FontWeights.Normal;
+        temp.Margin = new Thickness(-2, 0, 0, -5);
         System.Windows.Documents.Typography.SetNumeralAlignment(temp, FontNumeralAlignment.Tabular);
-        now.Children.Add(temp);
-        now.Children.Add(WxText(WxSays(f.Current.Code), 12.5, WxInk).Also(t => t.FontWeight = FontWeights.Medium));
+        now.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 86, Child = temp });
+        now.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Child = WxText(WxSays(f.Current.Code), 12, Colors.White).Also(t => t.FontWeight = FontWeights.SemiBold) });
+
+        var readings = new StackPanel();
+        var pale = A(Colors.White, 0xDC);
+        if (f.Days.Count > 0)
+            readings.Children.Add(WxText(string.Format(Loc.T("High {0} · low {1}"), Deg(f.Days[0].Max), Deg(f.Days[0].Min)), 11.5, Colors.White).Also(t => t.FontWeight = FontWeights.SemiBold));
         // the wind in the unit chosen in Settings → Pages ("auto": km/h, or mph with °F)
         string wind = (_settings.WindUnit is "kmh" or "mph" or "ms" or "kn" ? _settings.WindUnit : fh ? "mph" : "kmh") switch
         {
@@ -121,26 +135,25 @@ public partial class NotchWindow
             "kn" => $"{Math.Round(f.Current.Wind * 0.539957):0} kn",
             _ => $"{Math.Round(f.Current.Wind):0} km/h",
         };
-        var detail = WxText(string.Format(Loc.T("Feels {0} · wind {1} · humidity {2}%"), Deg(f.Current.Feels), wind, f.Current.Humidity), 10.5, WxSoft);
+        var detail = WxText(string.Format(Loc.T("Feels {0} · wind {1} · humidity {2}%"), Deg(f.Current.Feels), wind, f.Current.Humidity), 11, pale);
         detail.TextWrapping = TextWrapping.Wrap;
         detail.Margin = new Thickness(0, 3, 0, 0);
-        now.Children.Add(detail);
-        if (f.Days.Count > 0)
-            now.Children.Add(WxText(string.Format(Loc.T("High {0} · low {1}"), Deg(f.Days[0].Max), Deg(f.Days[0].Min)), 10.5, WxInk).Also(t => t.Margin = new Thickness(0, 3, 0, 0)));
-        left.Children.Add(now);
-
-        // when it was asked for (a click asks again), and °C / °F
-        var foot = new StackPanel { Orientation = Orientation.Horizontal };
-        var when = WxText(_wxBusy ? Loc.T("Updating…") : string.Format(Loc.T("Updated {0}"), f.FetchedUtc.ToLocalTime().ToString("t", WxCulture)), 10, A(WxSoft, 0xB0));
-        when.Cursor = Cursors.Hand;
-        when.ToolTip = Loc.T("Refresh");
+        readings.Children.Add(detail);
+        var foot = new DockPanel { Margin = new Thickness(0, 7, 0, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = Loc.T("Refresh") };
+        var when = WxText(_wxBusy ? Loc.T("Updating…") : string.Format(Loc.T("Updated {0}"), f.FetchedUtc.ToLocalTime().ToString("t", WxCulture)), 10, pale);
+        when.TextTrimming = TextTrimming.CharacterEllipsis;
         when.VerticalAlignment = VerticalAlignment.Center;
-        when.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxFetch(); WxRender(); };
+        foot.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxFetch(); WxRender(); };
+        foot.Children.Add(new TextBlock
+        {
+            Text = "\uE72C", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(pale),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0),
+        });
         foot.Children.Add(when);
         var unit = new Border
         {
-            Child = WxText(fh ? "°F" : "°C", 10, WxInk), Padding = new Thickness(6, 1, 6, 2), Margin = new Thickness(8, 0, 0, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 6),
-            BorderBrush = Frozen(WxLine), BorderThickness = new Thickness(1), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = Loc.T("Celsius or Fahrenheit"),
+            Child = WxText(fh ? "°F" : "°C", 11, Colors.White), Padding = new Thickness(6, 2, 6, 3), Margin = new Thickness(4, 0, 0, 0),
+            CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Frozen(A(Colors.White, 0x26)), Cursor = Cursors.Hand, ToolTip = Loc.T("Celsius or Fahrenheit"),
         };
         unit.MouseLeftButtonUp += (_, e) =>
         {
@@ -151,9 +164,13 @@ public partial class NotchWindow
             _ = Task.Run(() => Wx.Save(keep));
             WxRender();
         };
-        foot.Children.Add(unit);
-        Grid.SetRow(foot, 1);
-        left.Children.Add(foot);
+        DockPanel.SetDock(unit, Dock.Right);
+        placeRow.Children.Add(unit);
+        placeRow.Children.Add(location);
+        readings.Children.Add(new Border { Child = foot, BorderBrush = Frozen(A(Colors.White, 0x32)), BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 7, 0, 0) });
+        left.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Child = now });
+        Grid.SetRow(readings, 1);
+        left.Children.Add(readings);
         root.Children.Add(WxSky(f, left));
 
         // the next 24 hours, every 3 hours: the hour and its sky above, the temperature as one smooth line through them
@@ -162,7 +179,7 @@ public partial class NotchWindow
         right.RowDefinitions.Add(new RowDefinition());
         var hourList = new List<Wx.Hour>();
         for (int i = 0; i < f.Hours.Count && hourList.Count < 8; i += 3) hourList.Add(f.Hours[i]);
-        var hours = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var hours = new StackPanel { Margin = new Thickness(0, 1, 0, 0) };
         var heads = new UniformGrid { Rows = 1, Columns = Math.Max(1, hourList.Count) };
         for (int i = 0; i < hourList.Count; i++)
         {
@@ -178,7 +195,7 @@ public partial class NotchWindow
         right.Children.Add(hours);
 
         // the week: each day's low to high on one shared scale
-        var week = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
+        var week = new StackPanel { Margin = new Thickness(0, 3, 0, 0) };
         if (f.Days.Count > 0)
         {
             double lo = f.Days.Min(d => d.Min), hi = Math.Max(f.Days.Max(d => d.Max), lo + 1);
@@ -193,13 +210,14 @@ public partial class NotchWindow
 
     FrameworkElement WxDayRow(Wx.Day d, int index, double lo, double hi, double? now, Func<double, string> deg)
     {
-        var row = new Grid { Height = 17 };
+        var row = new Grid { Height = 17.5 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
         var name = WxText(index == 0 ? Loc.T("Today (daily forecast)", "Today") : Cap(d.Date.ToString("ddd", WxCulture)), 10.5, WxInk);
+        if (index == 0) name.FontWeight = FontWeights.SemiBold;
         row.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = name });
         var icon = WxIcon(Wx.Describe(d.Code).Kind, true, 13);
         icon.HorizontalAlignment = HorizontalAlignment.Left;
@@ -213,7 +231,7 @@ public partial class NotchWindow
         row.Children.Add(max);
 
         // the bar: the week's span is the track, the day's low to high is lit, warm or cold by its own temperatures
-        var bar = new Grid { Height = 4, Margin = new Thickness(8, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        var bar = new Grid { Height = 4, Margin = new Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
         bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = Frozen(A(WxInk, 0x16)) });
         var span = new Grid();
         span.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, d.Min - lo), GridUnitType.Star) });
@@ -311,7 +329,7 @@ public partial class NotchWindow
                 }
             }
         }
-        // clouds: big soft shapes drifting slowly across
+        // Clouds drift behind the ridgeline.
         int clouds = kind switch { Wx.Kind.PartlyCloudy => 2, Wx.Kind.Cloudy or Wx.Kind.Rain or Wx.Kind.Storm or Wx.Kind.Snow => 3, Wx.Kind.Fog => 4, _ => 0 };
         for (int i = 0; i < clouds; i++)
         {
@@ -321,6 +339,27 @@ public partial class NotchWindow
             cl.RenderTransform = tt;
             moving.Add((tt, TranslateTransform.XProperty, new DoubleAnimation(-14 - i * 4, 14 + i * 4, TimeSpan.FromSeconds(14 + i * 5)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() }));
         }
+        // A small landscape, in the same light as the sky. Keep the lower slope dark
+        // so the readings stay legible even in daylight and during snowfall.
+        if (kind is Wx.Kind.Clear or Wx.Kind.PartlyCloudy)
+        {
+            var light = WxTint(day ? Color.FromRgb(255, 231, 163) : Color.FromRgb(219, 234, 255));
+            Glow(116, day ? 63 : 52, 96, light, 0x80);
+            var disc = new Path
+            {
+                Data = day ? new EllipseGeometry(new Point(13, 13), 13, 13) : Geometry.Parse("M17,1 A13,13 0 1 0 25,19 A12,12 0 0 1 17,1 Z"),
+                Fill = Frozen(new LinearGradientBrush(Colors.White, light, 90)),
+            };
+            Canvas.SetLeft(disc, 103);
+            Canvas.SetTop(disc, day ? 50 : 39);
+            fx.Children.Add(disc);
+        }
+        void Ridge(string path, Color fill) => fx.Children.Add(new Path { Data = Geometry.Parse(path), Fill = Frozen(fill) });
+        var shadow = WxTint(day ? Color.FromRgb(11, 30, 52) : Color.FromRgb(6, 11, 24));
+        Ridge("M0,72 L12,77 21,76 44,85 65,79 76,83 93,74 98,75 116,69 128,73 152,60 V204 H0 Z", A(shadow, 0x4C));
+        Ridge("M0,90 C24,84 30,87 52,93 S81,90 96,85 L108,83 124,76 138,79 152,72 V204 H0 Z", A(shadow, 0x80));
+        Ridge("M0,75 Q24,79 40,88 T94,104 Q119,100 152,86 V204 H0 Z", A(shadow, 0xBC));
+        Ridge("M0,111 Q42,119 87,107 T152,93 V204 H0 Z", A(shadow, 0xCF));
         // falling: rain in slanted streaks, snow in slow swaying flakes
         if (kind is Wx.Kind.Rain or Wx.Kind.Storm)
         {
@@ -361,6 +400,10 @@ public partial class NotchWindow
             foreach (var (t, v) in new[] { (0.0, 0.0), (5.0, 0.0), (5.08, 0.16), (5.2, 0.0), (5.32, 0.09), (5.6, 0.0) }) k.KeyFrames.Add(new LinearDoubleKeyFrame(v, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(t))));
             moving.Add((flash, OpacityProperty, k));
         }
+        var shade = new LinearGradientBrush(A(shadow, 0), A(shadow, 0xD0), 90);
+        var foreground = new Border { Width = W, Height = 116, Background = Frozen(shade) };
+        Canvas.SetTop(foreground, H - foreground.Height);
+        fx.Children.Add(foreground);
         // falling streaks start at their top before the first frame (none caught mid-screen while still)
         if (moving.Count > 0 && !Eco)
         {
@@ -379,7 +422,7 @@ public partial class NotchWindow
     /// </summary>
     FrameworkElement WxCurve(List<Wx.Hour> hs, Func<double, string> deg)
     {
-        const double Hh = 46;
+        const double Hh = 43;
         var c = new Canvas { Height = Hh, Margin = new Thickness(0, 2, 0, 0) };
         if (hs.Count < 2) return c;
         double lo = hs.Min(h => h.Temp), hi = Math.Max(hs.Max(h => h.Temp), lo + 1);
@@ -417,9 +460,10 @@ public partial class NotchWindow
             area.Figures[0].Segments.Add(new LineSegment(new Point(pts[^1].X, Hh), false));
             area.Figures[0].Segments.Add(new LineSegment(new Point(pts[0].X, Hh), false));
             area.Figures[0].IsClosed = true;
+            area.Figures[0].IsFilled = true;
             var mid = WxTint(TempColor((lo + hi) / 2));
-            c.Children.Add(new Path { Data = area, Fill = Frozen(new LinearGradientBrush(A(mid, 0x30), A(mid, 0x00), 90)) });
-            c.Children.Add(new Path { Data = line, Stroke = ink, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            c.Children.Add(new Path { Data = area, Fill = Frozen(new LinearGradientBrush(A(mid, 0x46), A(mid, 0x00), 90)) });
+            c.Children.Add(new Path { Data = line, Stroke = ink, StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
             for (int i = 0; i < hs.Count; i++)
             {
                 double s = i == 0 ? 7 : 5;
@@ -439,15 +483,18 @@ public partial class NotchWindow
 
     FrameworkElement WxFindView()
     {
-        var st = new StackPanel { Margin = new Thickness(16, 10, 16, 0) };
-        st.Children.Add(WxText(Loc.T("Weather for a place"), 13, WxInk).Also(t => t.FontWeight = FontWeights.Medium));
+        var st = new StackPanel { Margin = new Thickness(18, 8, 18, 10) };
+        var heading = new StackPanel { Orientation = Orientation.Horizontal };
+        heading.Children.Add(WxIcon(Wx.Kind.PartlyCloudy, true, 24).Also(i => i.Margin = new Thickness(0, 0, 8, 0)));
+        st.Children.Add(heading);
+        heading.Children.Add(WxText(Loc.T("Weather for a place"), 16, WxInk).Also(t => t.FontWeight = FontWeights.SemiBold));
         st.Children.Add(WxText(Loc.T("Type a city: Pixo keeps it, and asks for its forecast only while this page is open"), 11, WxSoft).Also(t => { t.TextWrapping = TextWrapping.Wrap; t.Margin = new Thickness(0, 3, 0, 10); }));
         _wxBox = new TextBox
         {
             FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(WxInk), CaretBrush = Frozen(Skin.Accent), SelectionBrush = Frozen(Skin.Accent),
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(10, 0, 10, 0), VerticalContentAlignment = VerticalAlignment.Center, FocusVisualStyle = null,
         };
-        var ghost = WxText(Loc.T("Type a city"), 12, A(WxSoft, 0x70));
+        var ghost = WxText(Loc.T("Type a city"), 12, WxSoft);
         ghost.IsHitTestVisible = false;
         ghost.VerticalAlignment = VerticalAlignment.Center;
         ghost.Margin = new Thickness(12, 0, 0, 1);
@@ -490,7 +537,7 @@ public partial class NotchWindow
             list.Children.Add(row);
         }
         st.Children.Add(list);
-        return st;
+        return new ScrollViewer { Content = st, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
     }
 
     async void WxSearch(string text)

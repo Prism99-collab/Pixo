@@ -69,7 +69,7 @@ public partial class NotchWindow
         var stack = new StackPanel();
         if (threads.Count == 0)
         {
-            stack.Children.Add(WorkText("No messages from people lately. DMs from Discord, WhatsApp, Teams and the others land here, ready to answer.", 11, A(TextTone, 0xA0)).Also(t => t.Margin = new Thickness(2, 6, 8, 0)));
+            stack.Children.Add(WorkEmpty(null, "No messages from people lately.", "DMs from Discord, WhatsApp, Teams and the others land here, ready to answer."));
             return stack;
         }
         if (_chatOpenKey == null || _chatOpenKey.Length > 0 && threads.All(t => t.Key != _chatOpenKey)) _chatOpenKey = threads[0].Key;

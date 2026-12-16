@@ -33,8 +33,12 @@ public partial class NotchWindow
         foreach (var (key, name) in AiuViews)
         {
             bool on = AiLimits.View == key;
-            var t = AiuText(Cap(Loc.T(name)), _cyber ? 9 : 11, on ? AiuInk : AiuSoft, weight: on ? FontWeights.Medium : FontWeights.Normal);
-            var b = new Border { Child = t, Padding = new Thickness(10, 2, 10, 3), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Background = on ? Frozen(A(AiuInk, 0x16)) : Brushes.Transparent };
+            var t = AiuText(Cap(Loc.T(name)), _cyber ? 10 : 12, on ? AiuInk : AiuSoft, weight: on ? FontWeights.SemiBold : FontWeights.Normal);
+            var b = new Border
+            {
+                Child = t, Padding = new Thickness(3, 0, 3, 2), Margin = new Thickness(0, 0, 14, 0), Cursor = Cursors.Hand,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0, 0, 0, 2), BorderBrush = on ? Frozen(AiuAcc) : Brushes.Transparent,
+            };
             if (!on)
             {
                 b.MouseEnter += (_, _) => t.Foreground = Frozen(AiuInk);
@@ -51,12 +55,8 @@ public partial class NotchWindow
             };
             _aiuSwitch.Children.Add(b);
         }
-        var track = new Border
-        {
-            Child = _aiuSwitch, Padding = new Thickness(2), CornerRadius = new CornerRadius(_cyber ? 0 : 9), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-            Background = Frozen(A(AiuInk, 0x0A)), BorderBrush = Frozen(AiuLine), BorderThickness = new Thickness(1),
-        };
-        return track;
+        _aiuSwitch.HorizontalAlignment = HorizontalAlignment.Left;
+        return _aiuSwitch;
     }
 
     /// <summary>The view the switch picked, in place of the cards (Limits are the cards themselves).</summary>
@@ -110,7 +110,7 @@ public partial class NotchWindow
         var pick = limits.FirstOrDefault(l => l.Key == _aiuPaceKey);
         if (pick.Key == null) pick = limits[0];
         var now = DateTime.UtcNow;
-        var root = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        var root = new Grid { Margin = new Thickness(0, 7, 0, 0) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
@@ -121,7 +121,7 @@ public partial class NotchWindow
         {
             bool on = l.Key == pick.Key;
             var t = AiuText(l.Name, 10.5, on ? AiuInk : AiuSoft, weight: on ? FontWeights.Medium : FontWeights.Normal);
-            var c = new Border { Child = t, Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Background = on ? Frozen(A(AiuInk, 0x14)) : Brushes.Transparent };
+            var c = new Border { Child = t, Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Background = on ? Frozen(A(AiuAcc, 0x36)) : Brushes.Transparent };
             string key = l.Key;
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (_aiuPaceKey == key) return; _aiuPaceKey = key; FeelSound(Services.Sfx.Cue.Tap); AiuRenderAlt(); };
             chips.Children.Add(c);
@@ -134,24 +134,25 @@ public partial class NotchWindow
         double? proj = AiuProject(w, now);
         var start = reset - TimeSpan.FromHours(w.Hours);
         DateTime? limitAt = proj > 100 ? start + TimeSpan.FromHours((now - start).TotalHours * 100 / Math.Max(0.01, w.Used)) : null;
-        var answer = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+        var answer = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
         var big = new StackPanel { Orientation = Orientation.Horizontal };
         if (limitAt is { } la && la < reset)
         {
-            big.Children.Add(AiuText(AiuWhen(la), 20, AiuHot, mono: true, weight: FontWeights.Light));
+            big.Children.Add(AiuText(AiuWhen(la), 20, AiuHot, mono: true, weight: FontWeights.SemiBold));
             big.Children.Add(AiuText(Loc.T("the limit, at this pace"), 10.5, AiuSoft).Also(t => { t.VerticalAlignment = VerticalAlignment.Bottom; t.Margin = new Thickness(8, 0, 0, 4); }));
         }
         else
         {
-            big.Children.Add(AiuText(proj is { } p ? $"{p:0}%" : $"{w.Used:0}%", 20, AiuInk, mono: true, weight: FontWeights.Light));
+            big.Children.Add(AiuText(proj is { } p ? $"{p:0}%" : $"{w.Used:0}%", 20, AiuInk, mono: true, weight: FontWeights.SemiBold));
             big.Children.Add(AiuText(proj != null ? Loc.T("at reset, if you keep this pace") : Loc.T("used so far"), 10.5, AiuSoft).Also(t => { t.VerticalAlignment = VerticalAlignment.Bottom; t.Margin = new Thickness(8, 0, 0, 4); }));
         }
-        answer.Children.Add(big);
         var side = AiuText(string.Format(Loc.T("{0:0}% now · resets in {1}"), w.Used, AiuIn(reset - now)), 10.5, AiuSoft, mono: true);
         side.HorizontalAlignment = HorizontalAlignment.Right;
         side.VerticalAlignment = VerticalAlignment.Bottom;
         side.Margin = new Thickness(0, 0, 0, 4);
+        DockPanel.SetDock(side, Dock.Right);
         answer.Children.Add(side);
+        answer.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 6, 0), Child = big });
         Grid.SetRow(answer, 1);
         root.Children.Add(answer);
 
@@ -174,7 +175,7 @@ public partial class NotchWindow
 
     TextBlock AiuEmpty(string text) => new()
     {
-        Text = text, FontFamily = ThemeText, FontSize = 11.5, Foreground = Frozen(AiuSoft), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 24, 40, 0),
+        Text = text, FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(AiuSoft), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 36, 0),
     };
 
     /// <summary>
@@ -272,20 +273,20 @@ public partial class NotchWindow
     {
         if (!AiLimits.Shown("claude") || AiLimits.CostNow is not { } c) return AiuEmpty(Loc.T("No Claude Code use on this PC in the last 7 days"));
         static string Usd(double v) => v.ToString("$#,0.00", CultureInfo.InvariantCulture);
-        var root = new Grid { Margin = new Thickness(2, 6, 0, 0) };
+        var root = new Grid { Margin = new Thickness(0, 10, 0, 2) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
         // left: today large, the week under it
         var left = new StackPanel();
         left.Children.Add(AiuText(Loc.T("Today"), 10.5, AiuSoft));
-        left.Children.Add(AiuText(Usd(c.TodayUsd), 26, AiuInk, mono: true, weight: FontWeights.Light).Also(t => t.Margin = new Thickness(-1, -2, 0, 0)));
+        left.Children.Add(AiuText(Usd(c.TodayUsd), 26, AiuInk, mono: true, weight: FontWeights.SemiBold).Also(t => t.Margin = new Thickness(-1, -2, 0, 0)));
         left.Children.Add(AiuText(string.Format(Loc.T("{0} tokens"), AiuTokens(c.TodayTokens)), 10.5, AiuSoft, mono: true));
         left.Children.Add(AiuText(Loc.T("7 days"), 10.5, AiuSoft).Also(t => t.Margin = new Thickness(0, 14, 0, 0)));
         left.Children.Add(AiuText(Usd(c.WeekUsd), 15, AiuInk, mono: true, weight: FontWeights.Medium));
         left.Children.Add(AiuText(string.Format(Loc.T("{0} tokens"), AiuTokens(c.WeekTokens)), 10.5, AiuSoft, mono: true));
         left.ToolTip = Loc.T("What Claude Code used on this PC, from its own logs, at Anthropic's list prices");
-        root.Children.Add(left);
+        root.Children.Add(new Border { Child = left, BorderBrush = Frozen(AiuLine), BorderThickness = new Thickness(0, 0, 1, 0), Margin = new Thickness(0, 0, 12, 0) });
 
         // right: the 7 days as bars, the week by model under them
         var right = new Grid();
