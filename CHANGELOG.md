@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.1.0] — 2026-12-16
+
+You remember downloading a PDF yesterday. The filename? No idea. Open **Search** and type **“the PDF I downloaded yesterday”**. Pixo checks your Downloads folders on this PC, using the date each file was created there.
+
+### A little more control in Ask AI
+
+- **Check the plan before it runs.** When Pixo groups several actions together, you can review the steps first. If you change your mind, press **Ctrl + Alt + Backspace** while Pixo is working, or **Esc** in chat. This stops the current request and clears the queue. It won’t undo steps that already finished.
+- **Pick the right person on Discord.** If several accounts match and Pixo can verify their handles, you’ll get a choice. Pressing Enter alone won’t pick the first one. Pixo also checks for an existing draft and guards against sending the same message twice when you retry.
+- **See what happened.** Type `/actions` or open **Settings → Diagnostics** to review the last 50 assistant steps. The list stays in memory until you clear it or quit Pixo. It leaves out message text, file paths and command arguments.
+
+### Keep an eye on AI spending
+
+**AI usage** now breaks down costs by provider and model. In **Settings → Diagnostics**, you can turn on a daily or monthly spending alert in USD. Both start off. Alerts use the local records and prices Pixo can find, so the totals can differ from your bill. Reaching an alert won’t stop your requests.
+
+### Smaller fixes
+
+- Old search results no longer replace newer ones while you type. Searching also stays responsive while Pixo refreshes its file index.
+- We fixed cases where asking for a particular song could start your liked songs instead.
+- The notch adjusts its position when you move between displays with different scaling.
+
+To update, open **Settings → Updates** in Pixo or download the installer below. Choose **x64** for Intel or AMD PCs and **ARM64** for Windows on Arm.
+
 ## [2.0.0] — 2026-12-16
 
 If you’ve ever opened the notch to do one quick thing and spent more time finding the right button than doing it, this update is for you.
