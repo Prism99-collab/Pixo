@@ -532,6 +532,7 @@ public partial class NotchWindow : Window
     /// <summary>Battery mode: on battery (or Windows battery saver) do the same job with fewer wake-ups.</summary>
     // the motion is the same on every PC: unplugged is not enough to strip it. It goes light only on a PC that really
     // can't draw it (no graphics chip, two cores, under 3 GB), or when Windows' battery saver is on (your choice to save)
+    internal bool ReduceMotion => Eco || !SystemParameters.ClientAreaAnimation;
     bool Eco => LowGraphics || (_settings.EcoOnBattery && _power.HasBattery && _power.Saver);
     /// <summary>On battery: background checks run less often (what you see stays the same).</summary>
     bool SaveCpu => Eco || _power.HasBattery && !_power.PluggedIn;

@@ -11,7 +11,7 @@ namespace DynamicNotch;
 
 /// <summary>
 /// The Clipboard &amp; Files page's look, shared by its three lists (clipboard, shelf, recent files):
-///  • one line per item: its picture or icon, a readable name, a small type tag, and how long ago on the right;
+///  • two lines per item: its picture or icon, a readable name, a small type tag, and how long ago on the right;
 ///  • readable names: a screenshot is "Screenshot · 13:05", not "Capture d'écran 2026-11-20 130512.png"; a link
 ///    shows its site; the file type is a small coloured tag (PDF, ZIP, PNG...);
 ///  • actions (pin, copy, remove) appear under the pointer, so the list stays calm;
@@ -20,7 +20,7 @@ namespace DynamicNotch;
 /// </summary>
 public partial class NotchWindow
 {
-    const double ClipRowHeight = 30;
+    const double ClipRowHeight = 43;
 
     /// <summary>"now", "4 min", "2 h", "Yesterday", "20 Nov".</summary>
     static string ShortAgo(DateTime t)
@@ -59,43 +59,50 @@ public partial class NotchWindow
     Grid ClipLine(FrameworkElement lead, string title, string? tag, string right, params FrameworkElement[] actions)
     {
         var row = new Grid { Height = ClipRowHeight };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(lead.Width > 24 ? lead.Width + 8 : 28) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(lead.Width > 24 ? lead.Width + 8 : 30) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (lead is Border { Child: TextBlock glyph }) glyph.HorizontalAlignment = HorizontalAlignment.Center;
         lead.VerticalAlignment = VerticalAlignment.Center;
         lead.HorizontalAlignment = HorizontalAlignment.Left;
         row.Children.Add(lead);
 
-        var words = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
+        var words = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        words.RowDefinitions.Add(new RowDefinition { Height = new GridLength(17) });
+        words.RowDefinitions.Add(new RowDefinition { Height = new GridLength(15) });
+        words.Children.Add(new TextBlock
+        {
+            Text = title, FontSize = 12, FontWeight = FontWeights.Medium, FontFamily = ThemeText,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        var detail = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         if (tag != null)
         {
-            var c = TagColor(tag);
-            var chip = new Border
+            var kind = new TextBlock
             {
-                CornerRadius = new CornerRadius(_cyber ? 0 : 4), Padding = new Thickness(4, 0, 4, 1), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = Frozen(Color.FromArgb(0x2A, c.R, c.G, c.B)),
-                Child = new TextBlock { Text = tag, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Lighten(c, 0.25)) },
+                Text = tag, FontSize = 10, FontWeight = FontWeights.SemiBold, MaxWidth = 54,
+                Foreground = Frozen(Lighten(TagColor(tag), 0.32)), Margin = new Thickness(0, 0, 7, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis,
             };
-            DockPanel.SetDock(chip, Dock.Right);
-            words.Children.Add(chip);
+            detail.Children.Add(kind);
         }
-        words.Children.Add(new TextBlock { Text = title, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+        var time = new TextBlock { Text = right, FontSize = 10.5, Foreground = DimBrush, TextTrimming = TextTrimming.CharacterEllipsis };
+        System.Windows.Documents.Typography.SetNumeralAlignment(time, FontNumeralAlignment.Tabular);
+        detail.Children.Add(time);
+        Grid.SetRow(detail, 1);
+        words.Children.Add(detail);
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
 
-        // the right end: the time; under the pointer, the actions take its place
-        var side = new Grid { Margin = new Thickness(6, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
-        var time = new TextBlock { Text = right, FontSize = 11, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        System.Windows.Documents.Typography.SetNumeralAlignment(time, FontNumeralAlignment.Tabular);
-        side.Children.Add(time);
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Opacity = 0, IsHitTestVisible = false };
+        // Give long names both columns until the actions are needed. Keep the
+        // button under the pointer stationary while its text shortens.
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         foreach (var a in actions) bar.Children.Add(a);
-        side.Children.Add(bar);
-        Grid.SetColumn(side, 2);
-        row.Children.Add(side);
+        Grid.SetColumn(bar, 2);
+        row.Children.Add(bar);
         row.Background = Brushes.Transparent;
-        row.MouseEnter += (_, _) => { if (actions.Length == 0) return; bar.Opacity = 1; bar.IsHitTestVisible = true; time.Opacity = 0; };
-        row.MouseLeave += (_, _) => { bar.Opacity = 0; bar.IsHitTestVisible = false; time.Opacity = 1; };
+        row.MouseEnter += (_, _) => bar.Visibility = Visibility.Visible;
+        row.MouseLeave += (_, _) => bar.Visibility = Visibility.Collapsed;
         return row;
     }
 
@@ -104,17 +111,17 @@ public partial class NotchWindow
     {
         var face = new NotchFace(13) { Neon = _cyber, Accent = PalAccent(), Eco = Eco, HorizontalAlignment = HorizontalAlignment.Center };
         face.SetOutfit(FaceOutfitNow(), animate: false);
-        var box = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4, 16, 4, 0) };
+        var box = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4, 40, 4, 0) };
         box.Children.Add(face);
-        box.Children.Add(new TextBlock { Text = title, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) });
-        box.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 124, Margin = new Thickness(0, 2, 0, 0) });
+        box.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) });
+        box.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 162, Margin = new Thickness(0, 2, 0, 0) });
         return box;
     }
 
     /// <summary>A small round action under the pointer (pin, copy, remove).</summary>
     Button ClipAction(string glyph, string tip, Action act, Brush? tone = null)
     {
-        var b = new Button { Style = (Style)FindResource("CircleButton"), Width = 22, Height = 22, Margin = new Thickness(1, 0, 0, 0), ToolTip = tip, Content = Glyph(glyph, 10, tone ?? Brushes.White) };
+        var b = new Button { Style = (Style)FindResource("CircleButton"), Width = 24, Height = 26, Margin = new Thickness(1, 0, 0, 0), ToolTip = tip, Content = Glyph(glyph, 10, tone ?? Brushes.White) };
         b.Click += (_, e) => { e.Handled = true; act(); };
         return b;
     }
@@ -122,18 +129,17 @@ public partial class NotchWindow
     /// <summary>The rows arrive one after another, quickly (only the first few: a long list shouldn't wait).</summary>
     void ClipCascade(Panel list)
     {
-        if (Eco) return;
+        if (Eco || _lateShow) return;
         int i = 0;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         foreach (UIElement el in list.Children)
         {
             if (i >= 8) break;
-            var begin = TimeSpan.FromMilliseconds(22 * i++);
+            var begin = TimeSpan.FromMilliseconds(12 * i++);
             var shift = new TranslateTransform(0, 5);
             el.RenderTransform = shift;
             shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(240)) { BeginTime = begin, EasingFunction = ease });
-            el.Opacity = 0;
-            el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { BeginTime = begin });
+            el.BeginAnimation(OpacityProperty, new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(150)) { FillBehavior = FillBehavior.Stop });
         }
     }
 

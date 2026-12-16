@@ -69,19 +69,25 @@ public partial class NotchWindow
         {
             _lapsText.Visibility = _stopwatch ? Visibility.Visible : Visibility.Collapsed;
             if (_stopwatch)
+            {
                 _lapsText.Text = _laps.Count == 0
                     ? (_timerRunning ? "Flag: a lap" : "No laps")
                     : $"Lap {_laps.Count}  {FormatLap(_laps[^1])}";
+                _lapsText.ToolTip = _lapsText.Text;
+                _lapsText.FontSize = _lapsText.Text.Length > 13 ? 9.5 : 10.5;
+            }
         }
 
         // the minutes
-        var chips = TimerChips.Children.OfType<Button>().ToList();
-        int picked = started ? -1 : chips.FindIndex(c => Math.Abs(Convert.ToDouble(c.Tag) - _timerTotal.TotalMinutes) < 0.01);
+        var chips = TimerChips.Children;
+        int picked = -1;
         for (int i = 0; i < chips.Count; i++)
         {
-            bool on = i == picked;
-            chips[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
-            chips[i].Foreground = on ? picked0 : TabSoft;
+            if (chips[i] is not Button chip) continue;
+            bool on = !started && !_stopwatch && chip.Tag is int minutes && Math.Abs(minutes - _timerTotal.TotalMinutes) < 0.01;
+            if (on) picked = i;
+            chip.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+            chip.Foreground = on ? picked0 : TabSoft;
         }
         double w = TimerChips.ActualWidth / Math.Max(1, chips.Count);
         if (w > 0) ChipThumb.Width = Math.Max(0, w);

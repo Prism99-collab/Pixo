@@ -94,6 +94,12 @@ public static class Converter
         return double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && double.IsFinite(v);
     }
 
+    // A grouped display like "1,250" means 1.25 to a comma-decimal user. Never feed groups back to the editor.
+    public static string Money(double value, bool group = true) =>
+        Math.Abs(value) is >= 1 and < 1e15
+            ? Math.Round(value, 2).ToString(group ? "#,0.##" : "0.##", CultureInfo.InvariantCulture)
+            : Format(value);
+
     /// <summary>Up to six significant digits, no trailing zeros, a dot for decimals (very large or tiny: with an exponent).</summary>
     public static string Format(double v)
     {

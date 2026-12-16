@@ -25,7 +25,15 @@ public partial class NotchWindow
     Grid? _wxPage;
     Wx.State? _wx;
     string? _wxBuiltFor;
-    bool _wxBusy, _wxSearching, _wxFailed;
+    bool _wxBusy, _wxSearching, _wxFailed, _wxLoading;
+    Task _wxSaved = Task.CompletedTask;
+
+    void SaveWeather()
+    {
+        if (_wx == null) return;
+        var snapshot = new Wx.State { Place = _wx.Place, Last = _wx.Last, Fahrenheit = _wx.Fahrenheit };
+        _wxSaved = _wxSaved.ContinueWith(_ => Wx.Save(snapshot), TaskScheduler.Default);
+    }
     List<Wx.Place>? _wxFound;
     string _wxFindNote = "";
     TextBox? _wxBox;
@@ -46,10 +54,14 @@ public partial class NotchWindow
     {
         if (_wx == null)
         {
-            _wx = await Task.Run(Wx.Load);
+            if (_wxLoading) return;
+            _wxLoading = true;
+            var loaded = await Task.Run(Wx.Load);
+            _wxLoading = false;
+            _wx ??= loaded;
             WxRender();
         }
-        else if (_wxBuiltFor != Skin.Key + "|" + _accent) WxRender();
+        else if (_wxBuiltFor != Skin.Key + "|" + _accent + "|" + _settings.WindUnit + "|" + ReduceMotion) WxRender();
         if (_wx.Place != null && (_wx.Last == null || (DateTime.UtcNow - _wx.Last.FetchedUtc).TotalMinutes > 15)) WxFetch();
     }
 
@@ -58,25 +70,31 @@ public partial class NotchWindow
         if (_wx?.Place is not { } place || _wxBusy) return;
         _wxBusy = true;
         _wxFailed = false;
+        if (_wxFound == null && !_wxSearching && _page == WeatherPage) WxRender();
         try
         {
             var f = await Task.Run(() => Wx.FetchAsync(place, CancellationToken.None));
-            if (_wx.Place != place) { _wxBusy = false; WxFetch(); return; } // (the place changed meanwhile: fetch the new one)
-            _wx.Last = f;
-            var keep = _wx;
-            _ = Task.Run(() => Wx.Save(keep));
+            if (_wx.Place == place)
+            {
+                _wx.Last = f;
+                SaveWeather();
+            }
         }
         catch (Exception ex) { _wxFailed = true; AppLog.Write("weather: " + ex.GetBaseException().Message); }
         finally { _wxBusy = false; }
-        WxRender();
+        if (_wx.Place != place) { WxFetch(); return; }
+        // Background widget refreshes must never replace the city search field or steal focus.
+        if (_wxFound == null && !_wxSearching)
+        {
+            if (_page == WeatherPage) WxRender();
+            else _wxBuiltFor = null;
+        }
     }
-
-    // ───────────── drawing ─────────────
 
     void WxRender()
     {
         if (_wxPage == null || _wx == null) return;
-        _wxBuiltFor = Skin.Key + "|" + _accent;
+        _wxBuiltFor = Skin.Key + "|" + _accent + "|" + _settings.WindUnit + "|" + ReduceMotion;
         _wxPage.Children.Clear();
         if (_wx.Place == null || _wxFound != null || _wxSearching) { _wxPage.Children.Add(WxFindView()); return; }
         if (_wx.Last is not { } f)
@@ -85,7 +103,20 @@ public partial class NotchWindow
             msg.HorizontalAlignment = HorizontalAlignment.Center;
             msg.VerticalAlignment = VerticalAlignment.Center;
             if (_wxFailed) { msg.Cursor = Cursors.Hand; msg.MouseLeftButtonUp += (_, _) => WxFetch(); }
-            _wxPage.Children.Add(msg);
+            var status = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            status.Children.Add(WxIcon(Wx.Kind.PartlyCloudy, true, 36).Also(i => i.Margin = new Thickness(0, 0, 0, 10)));
+            var city = WxText(_wx.Place.Name, 15, WxInk);
+            city.FontWeight = FontWeights.SemiBold;
+            city.HorizontalAlignment = HorizontalAlignment.Center;
+            city.TextTrimming = TextTrimming.CharacterEllipsis;
+            city.MaxWidth = 340;
+            city.Margin = new Thickness(0, 0, 0, 4);
+            city.ToolTip = Loc.T("Change the place");
+            city.Cursor = Cursors.Hand;
+            city.MouseLeftButtonUp += (_, e) => { e.Handled = true; _wxFound = new(); _wxFindNote = ""; WxRender(); };
+            status.Children.Add(city);
+            status.Children.Add(msg);
+            _wxPage.Children.Add(status);
             return;
         }
         bool fh = Wx.UsesFahrenheit(_wx);
@@ -121,12 +152,12 @@ public partial class NotchWindow
         temp.Margin = new Thickness(-2, 0, 0, -5);
         System.Windows.Documents.Typography.SetNumeralAlignment(temp, FontNumeralAlignment.Tabular);
         now.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 86, Child = temp });
-        now.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Child = WxText(WxSays(f.Current.Code), 12, Colors.White).Also(t => t.FontWeight = FontWeights.SemiBold) });
+        now.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Child = WxText(WxSays(f.Current.Code), 12, Colors.White).Also(t => { t.FontWeight = FontWeights.SemiBold; t.VerticalAlignment = VerticalAlignment.Center; t.TextTrimming = TextTrimming.CharacterEllipsis; }) });
 
         var readings = new StackPanel();
         var pale = A(Colors.White, 0xDC);
         if (f.Days.Count > 0)
-            readings.Children.Add(WxText(string.Format(Loc.T("High {0} · low {1}"), Deg(f.Days[0].Max), Deg(f.Days[0].Min)), 11.5, Colors.White).Also(t => t.FontWeight = FontWeights.SemiBold));
+            readings.Children.Add(WxText(string.Format(Loc.T("High {0} · low {1}"), Deg(f.Days[0].Max), Deg(f.Days[0].Min)), 11.5, Colors.White).Also(t => { t.FontWeight = FontWeights.SemiBold; t.VerticalAlignment = VerticalAlignment.Center; t.TextTrimming = TextTrimming.CharacterEllipsis; }));
         // the wind in the unit chosen in Settings → Pages ("auto": km/h, or mph with °F)
         string wind = (_settings.WindUnit is "kmh" or "mph" or "ms" or "kn" ? _settings.WindUnit : fh ? "mph" : "kmh") switch
         {
@@ -140,10 +171,11 @@ public partial class NotchWindow
         detail.Margin = new Thickness(0, 3, 0, 0);
         readings.Children.Add(detail);
         var foot = new DockPanel { Margin = new Thickness(0, 7, 0, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = Loc.T("Refresh") };
-        var when = WxText(_wxBusy ? Loc.T("Updating…") : string.Format(Loc.T("Updated {0}"), f.FetchedUtc.ToLocalTime().ToString("t", WxCulture)), 10, pale);
+        var when = WxText(_wxFailed ? Loc.T("No connection · try again") : _wxBusy ? Loc.T("Updating…") : string.Format(Loc.T("Updated {0}"), f.FetchedUtc.ToLocalTime().ToString("t", WxCulture)), 10, pale);
         when.TextTrimming = TextTrimming.CharacterEllipsis;
+        if (_wxFailed) when.ToolTip = when.Text;
         when.VerticalAlignment = VerticalAlignment.Center;
-        foot.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxFetch(); WxRender(); };
+        foot.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxFetch(); };
         foot.Children.Add(new TextBlock
         {
             Text = "\uE72C", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(pale),
@@ -160,8 +192,7 @@ public partial class NotchWindow
             e.Handled = true;
             FeelSound(Services.Sfx.Cue.Tap);
             _wx.Fahrenheit = !fh;
-            var keep = _wx;
-            _ = Task.Run(() => Wx.Save(keep));
+            SaveWeather();
             WxRender();
         };
         DockPanel.SetDock(unit, Dock.Right);
@@ -405,10 +436,10 @@ public partial class NotchWindow
         Canvas.SetTop(foreground, H - foreground.Height);
         fx.Children.Add(foreground);
         // falling streaks start at their top before the first frame (none caught mid-screen while still)
-        if (moving.Count > 0 && !Eco)
+        if (moving.Count > 0 && !ReduceMotion)
         {
             void Run(bool on) { foreach (var (o, p, a) in moving) o.BeginAnimation(p, on ? a : null); }
-            fx.IsVisibleChanged += (_, e) => Run((bool)e.NewValue && !Eco);
+            fx.IsVisibleChanged += (_, e) => Run((bool)e.NewValue && !ReduceMotion);
             if (fx.IsVisible) Run(true);
         }
         else if (kind is Wx.Kind.Rain or Wx.Kind.Storm or Wx.Kind.Snow)
@@ -483,37 +514,62 @@ public partial class NotchWindow
 
     FrameworkElement WxFindView()
     {
-        var st = new StackPanel { Margin = new Thickness(18, 8, 18, 10) };
-        var heading = new StackPanel { Orientation = Orientation.Horizontal };
+        var root = new DockPanel { Margin = new Thickness(22, 6, 22, 4) };
+        var st = new StackPanel();
+        DockPanel.SetDock(st, Dock.Top);
+        root.Children.Add(st);
+        var heading = new DockPanel();
+        void Cancel()
+        {
+            _wxAsk?.Cancel();
+            _wxAsk = null;
+            _wxSearching = false;
+            _wxFound = null;
+            _wxFindNote = "";
+            EndWorkTyping(giveBack: true);
+            WxRender();
+        }
+        if (_wx?.Place != null)
+        {
+            var close = new Border { Child = Glyph("\uE711", 11, Frozen(WxSoft)), Width = 26, Height = 26,
+                Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = Loc.T("Close") };
+            DockPanel.SetDock(close, Dock.Right);
+            close.MouseLeftButtonUp += (_, e) => { e.Handled = true; Cancel(); };
+            heading.Children.Add(close);
+        }
         heading.Children.Add(WxIcon(Wx.Kind.PartlyCloudy, true, 24).Also(i => i.Margin = new Thickness(0, 0, 8, 0)));
         st.Children.Add(heading);
-        heading.Children.Add(WxText(Loc.T("Weather for a place"), 16, WxInk).Also(t => t.FontWeight = FontWeights.SemiBold));
+        heading.Children.Add(WxText(Loc.T("Weather for a place"), 16, WxInk).Also(t => { t.FontWeight = FontWeights.SemiBold; t.VerticalAlignment = VerticalAlignment.Center; t.TextTrimming = TextTrimming.CharacterEllipsis; }));
         st.Children.Add(WxText(Loc.T("Type a city: Pixo keeps it, and asks for its forecast only while this page is open"), 11, WxSoft).Also(t => { t.TextWrapping = TextWrapping.Wrap; t.Margin = new Thickness(0, 3, 0, 10); }));
         _wxBox = new TextBox
         {
             FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(WxInk), CaretBrush = Frozen(Skin.Accent), SelectionBrush = Frozen(Skin.Accent),
-            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(10, 0, 10, 0), VerticalContentAlignment = VerticalAlignment.Center, FocusVisualStyle = null,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(10, 0, 38, 0), VerticalContentAlignment = VerticalAlignment.Center, FocusVisualStyle = null,
         };
         var ghost = WxText(Loc.T("Type a city"), 12, WxSoft);
         ghost.IsHitTestVisible = false;
         ghost.VerticalAlignment = VerticalAlignment.Center;
         ghost.Margin = new Thickness(12, 0, 0, 1);
-        _wxBox.TextChanged += (_, _) => ghost.Visibility = _wxBox.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+
         _wxBox.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(_wxBox); };
         var box = _wxBox;
+        box.TextChanged += (_, _) => ghost.Visibility = box.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         _wxBox.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter) { e.Handled = true; WxSearch(box.Text); }
             else if (e.Key == Key.Escape)
             {
                 e.Handled = true;
-                EndWorkTyping(giveBack: true);
-                if (_wx?.Place != null) { _wxFound = null; WxRender(); }
+                Cancel();
             }
         };
+        var search = new Border { Child = Glyph("\uE721", 13, Frozen(WxInk)), Background = Brushes.Transparent, Width = 34,
+            Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Right, ToolTip = Loc.T("Search") };
+        search.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        search.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxSearch(box.Text); };
         var frame = new Border
         {
-            Height = 32, Child = new Grid { Children = { _wxBox, ghost } }, CornerRadius = new CornerRadius(_cyber ? 0 : 9), BorderThickness = new Thickness(1),
+            Height = 32, Child = new Grid { Children = { _wxBox, ghost, search } }, CornerRadius = new CornerRadius(_cyber ? 0 : 9), BorderThickness = new Thickness(1),
             Background = Frozen(_cyber ? Color.FromArgb(0x90, 0x00, 0x00, 0x00) : A(WxInk, 0x0C)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x60) : WxLine), Cursor = Cursors.IBeam,
         };
         frame.MouseLeftButtonDown += (_, e) => { _maybeSwipe = false; BeginWorkTyping(box); e.Handled = true; };
@@ -529,22 +585,23 @@ public partial class NotchWindow
             var line = new TextBlock { FontFamily = ThemeText, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
             line.Inlines.Add(new System.Windows.Documents.Run(p.Name) { Foreground = Frozen(WxInk) });
             if (where.Length > 0) line.Inlines.Add(new System.Windows.Documents.Run("  " + where) { Foreground = Frozen(WxSoft) });
-            var row = new Border { Child = line, Padding = new Thickness(10, 4, 10, 5), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var row = new Border { Child = line, ToolTip = p.Name + "  " + where, Padding = new Thickness(10, 6, 10, 6), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Background = Brushes.Transparent, Cursor = Cursors.Hand };
             row.MouseEnter += (_, _) => row.Background = Frozen(A(WxInk, 0x12));
             row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
             var pick = p;
             row.MouseLeftButtonUp += (_, e) => { e.Handled = true; WxChoose(pick); };
             list.Children.Add(row);
         }
-        st.Children.Add(list);
-        return new ScrollViewer { Content = st, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        root.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
+        return root;
     }
 
     async void WxSearch(string text)
     {
         if (text.Trim().Length < 2) return;
         _wxAsk?.Cancel();
-        var cts = _wxAsk = new CancellationTokenSource();
+        using var cts = _wxAsk = new CancellationTokenSource();
+        _wxFound = new();
         _wxSearching = true;
         _wxFindNote = "";
         string keep = text;
@@ -552,12 +609,15 @@ public partial class NotchWindow
         WxRefocus(keep);
         try
         {
-            _wxFound = await Task.Run(() => Wx.SearchAsync(text, cts.Token));
+            var results = await Task.Run(() => Wx.SearchAsync(text, cts.Token));
+            if (_wxAsk != cts) return;
+            _wxFound = results;
             if (_wxFound.Count == 0) _wxFindNote = Loc.T("No place found by that name");
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
-        catch (Exception ex) { _wxFound = new(); _wxFindNote = Loc.T("No connection · try again"); AppLog.Write("weather: search: " + ex.GetBaseException().Message); }
-        finally { if (_wxAsk == cts) _wxSearching = false; }
+        catch (Exception ex) { if (_wxAsk != cts) return; _wxFound = new(); _wxFindNote = Loc.T("No connection · try again"); AppLog.Write("weather: search: " + ex.GetBaseException().Message); }
+        finally { if (_wxAsk == cts) { _wxAsk = null; _wxSearching = false; } }
+        keep = _wxBox?.Text ?? keep;
         WxRender();
         WxRefocus(keep);
     }
@@ -568,7 +628,7 @@ public partial class NotchWindow
         if (_wxBox == null) return;
         _wxBox.Text = text;
         _wxBox.CaretIndex = text.Length;
-        if (_workTyping) BeginWorkTyping(_wxBox);
+        if (_page == WeatherPage && _workTyping && !_launcherOpen) BeginWorkTyping(_wxBox);
     }
 
     void WxChoose(Wx.Place p)
@@ -579,10 +639,8 @@ public partial class NotchWindow
         _wx.Place = p;
         _wx.Last = null;
         _wxFound = null;
-        var keep = _wx;
-        _ = Task.Run(() => Wx.Save(keep));
-        WxRender();
-        WxFetch();
+        SaveWeather();
+        if (_wxBusy) WxRender(); else WxFetch();
     }
 
     // ───────────── small pieces ─────────────

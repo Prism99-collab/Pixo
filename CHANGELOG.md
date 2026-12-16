@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## [2.0.0] — 2026-12-16
+
+- Updated all 17 notch pages and Settings. Smaller controls are easier to hit, long labels fit
+  better, and lists have visible scroll handles. The notch follows Windows’ reduced motion preference
+  for page changes and list scrolling.
+- Browse large Phone, Downloads and Flow histories in batches. Interrupted sends no longer keep
+  Phone busy, and switching download formats keeps the link you typed.
+- Search now shows the configured shortcut. Chat history shows timestamps and matching text,
+  and refreshing the app list leaves the Notes editor alone.
+- Keep a Terminal draft while a command runs, swap currency amounts without changing their value,
+  and switch cities in Weather without older results replacing the new search.
+- Music prepares cover backgrounds off the UI thread. Toolbox reuses file previews and choices,
+  and AI usage updates its charts when the readings change.
 
 - Set the notch display in Settings → Appearance. Pin it to a screen or follow the active window.
 - Reduce idle polling, release unused previews and prepare common pages while the notch is closed.

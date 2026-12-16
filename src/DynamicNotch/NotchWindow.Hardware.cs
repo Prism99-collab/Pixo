@@ -21,13 +21,13 @@ namespace DynamicNotch;
 /// </summary>
 public partial class NotchWindow
 {
-    /// <summary>One part's tile: its name, a big number, a line of detail and a live graph of the last half minute.</summary>
+    /// <summary>One part's tile: its name, a big number, a line of detail and a live graph of the last twelve samples.</summary>
     sealed class HwRow
     {
         public required Border Root;
         public required TextBlock Detail, Value, Side;
         public required System.Windows.Documents.Run Num, Unit;
-        public required Path Line, Area;
+        public required Path Line;
         public required TranslateTransform Slide;
         public required Canvas Graph;
         public readonly List<double> Hist = new();
@@ -82,6 +82,7 @@ public partial class NotchWindow
     void OnHardwareShown()
     {
         if (_hwBuiltFor != Skin.Key + "|" + _accent) RebuildHardwarePage();
+        else HwRenderApps(); // clear any previous confirmation before accepting a click
         _hwTimer.Interval = TimeSpan.FromSeconds(Eco ? 2 : 1);
         _hwTimer.Start();
         _ = SampleHardwareAsync();
@@ -116,8 +117,8 @@ public partial class NotchWindow
         if (_hwPage == null) return;
         _hwBuiltFor = Skin.Key + "|" + _accent;
         _hwPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(12, 2, 12, 8) };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(268) });
+        var root = new Grid { Margin = new Thickness(12, 3, 12, 7) };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(262) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
@@ -156,20 +157,24 @@ public partial class NotchWindow
         right.RowDefinitions.Add(new RowDefinition());
         right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var apps = new StackPanel();
-        var head = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        var head = new Grid { Margin = new Thickness(0, 0, 0, 3) };
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.Children.Add(HwText(Cap(Loc.T("Apps")), _cyber ? 8.5 : 11, HwInk, weight: FontWeights.Medium));
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         _hwCpuTab = HwTab("CPU", false);
         _hwMemTab = HwTab(Loc.T("Memory"), true);
         tabs.Children.Add(_hwCpuTab);
         tabs.Children.Add(_hwMemTab);
+        Grid.SetColumn(tabs, 1);
         head.Children.Add(tabs);
         apps.Children.Add(head);
         _hwApps = new StackPanel();
         apps.Children.Add(_hwApps);
-        right.Children.Add(HwCard(apps, new Thickness(10, 8, 10, 6)));
+        right.Children.Add(HwCard(apps, new Thickness(7, 5, 7, 3)));
         _hwDrives = new StackPanel();
-        var drives = HwCard(_hwDrives, new Thickness(10, 6, 10, 6));
+        var drives = HwCard(_hwDrives, new Thickness(7, 5, 7, 5));
+        drives.Visibility = Visibility.Collapsed;
         drives.Margin = new Thickness(0, 6, 0, 0);
         Grid.SetRow(drives, 1);
         right.Children.Add(drives);
@@ -178,53 +183,70 @@ public partial class NotchWindow
         _hwPage.Children.Add(root);
         HwTabs();
         RenderHardware();
+        HwRenderApps();
+        HwRenderPing();
     }
 
     HwRow HwRowMake(string glyph, string label)
     {
         // top: the part's icon and name, and on the right one small reading (the heat); then the number, big; a line of
-        // detail; and at the bottom the last half minute as a soft graph that slides in with each reading
+        // detail; and at the bottom the last twelve samples as a soft graph that slides in with each reading
         var g = new Grid();
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition());
         var top = new Grid();
-        var name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        name.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(HwSoft), Margin = new Thickness(0, 1, 5, 0), VerticalAlignment = VerticalAlignment.Center });
-        name.Children.Add(HwText(label, _cyber ? 8.5 : 10.5, HwSoft, weight: FontWeights.Medium));
-        top.Children.Add(name);
-        var side = HwText("", 10, HwSoft, mono: true);
-        side.HorizontalAlignment = HorizontalAlignment.Right;
+        top.ColumnDefinitions.Add(new ColumnDefinition());
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var name = new Grid();
+        name.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        name.ColumnDefinitions.Add(new ColumnDefinition());
+        var mark = Glyph(glyph, 10, HwB(HwAcc));
+        mark.Margin = new Thickness(0, 0, 4, 0);
+        name.Children.Add(mark);
+        var title = HwText(label, _cyber ? 9 : 11, HwInk, weight: FontWeights.SemiBold);
+        title.ToolTip = label;
+        Grid.SetColumn(title, 1);
+        name.Children.Add(title);
+        var fit = new Viewbox { Child = name, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, MaxHeight = 16 };
+        top.Children.Add(fit);
+        var side = HwText("", 9.5, HwSoft, mono: true);
+        side.MaxWidth = 40;
+        side.Margin = new Thickness(2, 0, 0, 0);
+        Grid.SetColumn(side, 1);
         top.Children.Add(side);
+        // Reserve the reading first. Drop the decorative glyph before shrinking a label.
+        top.SizeChanged += (_, _) => FitHeader();
+        side.SizeChanged += (_, _) => FitHeader();
+        void FitHeader() => mark.Visibility = top.ActualWidth - side.ActualWidth >= 46 ? Visibility.Visible : Visibility.Collapsed;
         g.Children.Add(top);
-        var num = new System.Windows.Documents.Run("–") { FontSize = _cyber ? 17 : 19 };
+        var num = new System.Windows.Documents.Run("–") { FontSize = _cyber ? 18 : 21 };
         var unit = new System.Windows.Documents.Run("") { FontSize = 10.5, Foreground = Frozen(HwSoft) };
-        var value = HwText("", 19, HwInk, mono: true, weight: FontWeights.Medium);
+        var value = HwText("", 19, HwInk, mono: true, weight: FontWeights.SemiBold);
         value.Inlines.Add(num);
         value.Inlines.Add(unit);
         value.Margin = new Thickness(0, 2, 0, 0);
         Grid.SetRow(value, 1);
         g.Children.Add(value);
-        var detail = HwText("", 10, HwSoft);
+        var detail = HwText("", label == Cap(Loc.T("Network")) ? 10 : 10.5, HwSoft);
         detail.Margin = new Thickness(0, 0, 0, 0);
         Grid.SetRow(detail, 2);
         g.Children.Add(detail);
         var slide = new TranslateTransform();
-        var area = new Path { Fill = Brushes.Transparent };
         var line = new Path { StrokeThickness = 1.5, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
         // the shape moves as one picture: drawn once a second, then only slid by the graphics card every frame
         // (the cost of a moving image, not of redrawing a curve 60 times a second)
-        var shape = new Canvas { RenderTransform = slide, CacheMode = new BitmapCache(), Children = { area, line } };
+        var shape = new Canvas { RenderTransform = slide, CacheMode = new BitmapCache(), Children = { line } };
         // the graph fills the tile's lower half, behind the words: a shape, not a line along the bottom
-        var graph = new Canvas { ClipToBounds = true, Height = 40, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(-10, 0, -10, 0), IsHitTestVisible = false, Children = { shape } };
+        var graph = new Canvas { ClipToBounds = true, Height = 32, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(-7, 0, -7, 0), IsHitTestVisible = false, Children = { shape } };
         Grid.SetRowSpan(graph, 4);
         g.Children.Insert(0, graph);
-        var root = HwCard(g, new Thickness(10, 7, 10, 0));
+        var root = HwCard(g, new Thickness(7, 7, 7, 0));
         root.ClipToBounds = true;
         // the graph runs to the tile's edges: the tile's own rounded shape cuts it
         root.SizeChanged += (_, e) => root.Clip = _cyber ? null : new RectangleGeometry(new Rect(e.NewSize), 12, 12);
-        var row = new HwRow { Root = root, Detail = detail, Value = value, Side = side, Num = num, Unit = unit, Line = line, Area = area, Slide = slide, Graph = graph, Ink = HwAcc };
+        var row = new HwRow { Root = root, Detail = detail, Value = value, Side = side, Num = num, Unit = unit, Line = line, Slide = slide, Graph = graph, Ink = HwAcc };
         graph.SizeChanged += (_, _) => HwDrawGraph(row, slide: false);
         return row;
     }
@@ -232,11 +254,19 @@ public partial class NotchWindow
     /// <summary>A reading for a tile: its number and unit, its colour, and one more point on its graph (0–Floor or more).</summary>
     void HwSet(HwRow r, string num, string unit, Color ink, double? point)
     {
-        r.Num.Text = num;
-        r.Unit.Text = unit;
+        if (r.Num.Text != num) r.Num.Text = num;
+        if (r.Unit.Text != unit) r.Unit.Text = unit;
+        r.Num.FontSize = num.Length >= 4 && unit.Length > 1 ? 15 : _cyber ? 18 : 21;
+        if (r != _hwNet) r.Detail.ToolTip = r.Detail.Text;
         r.Value.Foreground = HwB(ink == HwSoft ? HwSoft : HwInk);
         r.Ink = ink == HwInk || ink == HwSoft ? HwAcc : ink; // (the graph keeps the accent until a part runs hot)
-        if (point is not { } p) return;
+        if (point is not { } p)
+        {
+            r.Hist.Clear();
+            r.Top = 0;
+            r.Line.Data = null;
+            return;
+        }
         r.Hist.Add(Math.Max(0, p));
         if (r.Hist.Count > HwSpan + 2) r.Hist.RemoveAt(0);
         HwDrawGraph(r, slide: true);
@@ -252,7 +282,7 @@ public partial class NotchWindow
     void HwDrawGraph(HwRow r, bool slide)
     {
         double w = r.Graph.ActualWidth, h = r.Graph.ActualHeight;
-        if (w <= 0 || h <= 0 || r.Hist.Count < 2) { r.Line.Data = r.Area.Data = null; return; }
+        if (w <= 0 || h <= 0 || r.Hist.Count < 2) { r.Line.Data = null; return; }
         const int n = HwSpan;
         // the scale follows the readings: quickly up for a peak, slowly back down after it
         double want = Math.Max(r.Floor, r.Hist.Max() * 1.15);
@@ -268,26 +298,22 @@ public partial class NotchWindow
         var line = new StreamGeometry();
         using (var c = line.Open())
         {
-            c.BeginFigure(pts[0], false, false);
+            c.BeginFigure(pts[0], true, false);
             for (int i = 0; i < pts.Count - 1; i++)
             {
                 // Catmull-Rom as Béziers: a curve through every reading, no corners
                 Point p0 = pts[Math.Max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.Min(pts.Count - 1, i + 2)];
                 c.BezierTo(new Point(p1.X + (p2.X - p0.X) / 6, p1.Y + (p2.Y - p0.Y) / 6), new Point(p2.X - (p3.X - p1.X) / 6, p2.Y - (p3.Y - p1.Y) / 6), p2, true, true);
             }
+            // One frozen path. Close only the fill to the baseline, without
+            // stroking its edges or expanding a second mutable PathGeometry.
+            c.LineTo(new Point(pts[^1].X, h + 1), false, false);
+            c.LineTo(new Point(pts[0].X, h + 1), false, false);
         }
         line.Freeze();
-        var area = new PathGeometry();
-        area.AddGeometry(line);
-        var fig = area.Figures[0];
-        fig.Segments.Add(new LineSegment(new Point(pts[^1].X, h + 1), false));
-        fig.Segments.Add(new LineSegment(new Point(pts[0].X, h + 1), false));
-        fig.IsClosed = true;
-        area.Freeze();
         r.Line.Data = line;
-        r.Area.Data = area;
         r.Line.Stroke = HwB(A(r.Ink, 0xC8));
-        r.Area.Fill = HwFill(r.Ink);
+        r.Line.Fill = HwFill(r.Ink);
         // the graph rolls on without a stop or a jump: the new line is one step further left, so it starts where the
         // old one had got to (plus that step) and glides on to its place; a reading that comes a bit early or late
         // only changes the pace a little (it used to start over from 0 each time, a hitch every second)
@@ -305,15 +331,15 @@ public partial class NotchWindow
     {
         if (_hwFills.TryGetValue(c, out var b)) return b;
         if (_hwFills.Count > 16) _hwFills.Clear();
-        var g = new LinearGradientBrush(A(c, 0xA0), A(c, 0x18), 90);
+        var g = new LinearGradientBrush(A(c, 0x70), A(c, 0x08), 90);
         g.Freeze();
         return _hwFills[c] = g;
     }
 
     Border HwTab(string text, bool memory)
     {
-        var t = HwText(text, 10, HwSoft, weight: FontWeights.Medium);
-        var b = new Border { Child = t, Padding = new Thickness(7, 1, 7, 2), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, Margin = new Thickness(2, 0, 0, 0) };
+        var t = HwText(text, 10.5, HwSoft, weight: FontWeights.SemiBold);
+        var b = new Border { Child = t, Height = 21, MaxWidth = 62, ToolTip = text, Padding = new Thickness(5, 0, 5, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, Margin = new Thickness(2, 0, 0, 0) };
         b.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -332,7 +358,7 @@ public partial class NotchWindow
         foreach (var (tab, on) in new[] { (_hwCpuTab, !_hwByMemory), (_hwMemTab, _hwByMemory) })
         {
             if (tab == null) continue;
-            tab.Background = on ? Frozen(A(HwInk, 0x16)) : Brushes.Transparent;
+            tab.Background = on ? HwB(A(HwAcc, 0x30)) : Brushes.Transparent;
             ((TextBlock)tab.Child).Foreground = Frozen(on ? HwInk : HwSoft);
         }
     }
@@ -377,7 +403,7 @@ public partial class NotchWindow
             if (_page != 1 || _mode != Mode.Expanded) return;
             RenderHardware();
             if (appsTask != null) HwRenderApps();
-            if (connTask != null) { _hwConn = await connTask; if (_page == 1) HwRenderPing(); }
+            if (connTask != null) { _hwConn = await connTask; if (_page == 1 && _mode == Mode.Expanded) HwRenderPing(); }
         }
         catch (Exception ex) { AppLog.Write("hardware page: " + ex.Message); }
         finally
@@ -409,7 +435,9 @@ public partial class NotchWindow
         var s = _hwSnap;
         var r = _hwRead;
         var l = _hwLive;
-        var chip = _hw.Names;
+        // First device discovery runs in SampleHardwareAsync, never during layout.
+        var chip = _hw.CachedNames;
+        if (chip == null) return;
         string ghz = l?.Ghz is { } g ? $"{g:0.0} GHz" : "";
         _hwCpu.Side.Text = r?.CpuTemp is { } ct ? HwDeg(ct) : "";
         _hwCpu.Side.Foreground = HwB(HwHeat(r?.CpuTemp, 80, 92));
@@ -431,11 +459,15 @@ public partial class NotchWindow
         _hwGpu.Side.Foreground = HwB(HwHeat(r?.GpuTemp, 78, 88));
         _hwGpu.Detail.Text = gpuKnown ? chip.GpuShort ?? "" : Loc.T("Not readable");
         _hwGpu.Root.ToolTip = chip.Gpu;
-        if (r != null && gpuKnown) HwSet(_hwGpu, $"{r.Gpu:0}", "%", HwLevel(r.Gpu / 100), r.Gpu / 100);
+        if (!gpuKnown) HwSet(_hwGpu, "–", "", HwSoft, null);
+        else if (r != null) HwSet(_hwGpu, $"{r.Gpu:0}", "%", HwLevel(r.Gpu / 100), r.Gpu / 100);
 
         if (s != null)
         {
-            _hwNet.Detail.Text = $"↓{SystemMonitor.Bytes(s.DownBps).Replace(" ", "")} ↑{SystemMonitor.Bytes(s.UpBps).Replace(" ", "")}";
+            string down = SystemMonitor.Bytes(s.DownBps), up = SystemMonitor.Bytes(s.UpBps);
+            _hwNet.Detail.ToolTip = $"↓ {down}/s   ↑ {up}/s";
+            static string Compact(string speed) => speed.Replace(" ", "").Replace("KB", "K").Replace("MB", "M").Replace("GB", "G");
+            _hwNet.Detail.Text = $"↓{Compact(down)} ↑{Compact(up)}";
             var (n, u) = HwSplit(SystemMonitor.Bytes(s.DownBps + s.UpBps));
             HwSet(_hwNet, n, " " + u + "/s", HwInk, s.DownBps + s.UpBps);
         }
@@ -458,6 +490,9 @@ public partial class NotchWindow
         var b = _hwBattery;
         if (!_power.HasBattery || b is { Present: false })
         {
+            _hwBat.Side.Text = "";
+            _hwBat.Root.ToolTip = null;
+            _hwBat.Detail.Foreground = HwB(HwSoft);
             _hwBat.Detail.Text = Loc.T("Plugged in");
             HwSet(_hwBat, "AC", "", HwSoft, null);
             return;
@@ -479,7 +514,7 @@ public partial class NotchWindow
         if (_hwPing == null) return;
         var c = _hwConn;
         if (c == null) return;
-        if (!c.Online) { _hwPing.Detail.Text = Loc.T("Offline"); HwSet(_hwPing, "–", "", HwHot, null); return; }
+        if (!c.Online) { _hwPing.Side.Text = ""; _hwPing.Root.ToolTip = null; _hwPing.Detail.Text = Loc.T("Offline"); HwSet(_hwPing, "–", "", HwHot, null); return; }
         _hwPing.Detail.Text = c.Captive ? Loc.T("sign-in needed") : c.Name;
         _hwPing.Side.Text = c.JitterMs is { } j ? $"±{j}" : "";
         _hwPing.Root.ToolTip = c.JitterMs is { } jt ? $"{c.Name} · " + string.Format(Loc.T("jitter {0} ms"), jt) : c.Name;
@@ -487,16 +522,37 @@ public partial class NotchWindow
         HwSet(_hwPing, ms is { } m ? $"{m}" : "–", ms != null ? " ms" : "", ms is > 150 ? HwHot : ms is > 80 ? HwWarm : HwInk, ms);
     }
 
+    sealed record HwAppRow(AppLoad.App App, TextBlock Value, bool Armed);
     void HwRenderApps()
     {
         if (_hwApps == null) return;
         int rows = _hwLive?.Drives.Count > 2 ? 4 : 5;
         var list = (_hwByMemory ? _hwAppList.Where(a => a.MemoryMb > 0).OrderByDescending(a => a.MemoryMb) : _hwAppList.Where(a => a.Cpu >= 0.1).OrderByDescending(a => a.Cpu)).Take(rows).ToList();
         if (_hwArmed != null && (DateTime.UtcNow - _hwArmedAt).TotalSeconds > 4) _hwArmed = null;
-        _hwApps.Children.Clear();
-        foreach (var a in list)
+        if (_hwArmed != null && !list.Any(a => a.Name == _hwArmed && a.CanEnd)) _hwArmed = null;
+        if (list.Count == 0 && _hwApps.Children.Count == 1 && _hwApps.Children[0] is TextBlock placeholder)
         {
-            var g = new Grid { Height = 22, Background = Brushes.Transparent, Cursor = a.CanEnd ? Cursors.Hand : null, ToolTip = a.Count > 1 ? string.Format(Loc.T("{0} · {1} processes"), a.Display, a.Count) : a.Display };
+            placeholder.Text = _hwAppList.Count == 0 ? Loc.T("Reading…") : Loc.T("Nothing busy");
+            return;
+        }
+        while (_hwApps.Children.Count > list.Count) _hwApps.Children.RemoveAt(_hwApps.Children.Count - 1);
+        for (int index = 0; index < list.Count; index++)
+        {
+            var a = list[index];
+            bool armed = _hwArmed == a.Name;
+            string val = _hwByMemory ? (a.MemoryMb >= 1024 ? $"{a.MemoryMb / 1024.0:0.0} GB" : $"{a.MemoryMb} MB") : $"{a.Cpu:0.0}%";
+            if (index < _hwApps.Children.Count)
+            {
+                if (_hwApps.Children[index] is Grid { Tag: HwAppRow old } &&
+                    old.Armed == armed && old.App.Name == a.Name && old.App.Path == a.Path &&
+                    old.App.Display == a.Display && old.App.CanEnd == a.CanEnd && old.App.Count == a.Count)
+                {
+                    if (!armed && old.Value.Text != val) old.Value.Text = val;
+                    continue;
+                }
+                _hwApps.Children.RemoveAt(index);
+            }
+            var g = new Grid { Height = 21, Background = armed ? HwB(A(HwHot, 0x18)) : Brushes.Transparent, Cursor = a.CanEnd ? Cursors.Hand : null, ToolTip = a.Count > 1 ? string.Format(Loc.T("{0} · {1} processes"), a.Display, a.Count) : a.Display };
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
@@ -507,11 +563,9 @@ public partial class NotchWindow
                 Background = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
                 Child = new TextBlock { Text = a.Display.Length > 0 ? a.Display[..1].ToUpperInvariant() : "·", FontSize = 8, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontFamily = ThemeText },
             });
-            bool armed = _hwArmed == a.Name;
             var name = HwText(armed ? string.Format(Loc.T("End {0}?"), a.Display) : a.Display, 11, armed ? HwHot : HwInk);
             Grid.SetColumn(name, 1);
             g.Children.Add(name);
-            string val = _hwByMemory ? (a.MemoryMb >= 1024 ? $"{a.MemoryMb / 1024.0:0.0} GB" : $"{a.MemoryMb} MB") : $"{a.Cpu:0.0}%";
             var v = HwText(armed ? Loc.T("End") : val, 10.5, armed ? HwHot : HwSoft, mono: true);
             v.HorizontalAlignment = HorizontalAlignment.Right;
             Grid.SetColumn(v, 2);
@@ -520,16 +574,17 @@ public partial class NotchWindow
             {
                 string key = a.Name;
                 g.MouseEnter += (_, _) => g.Background = HwB(A(HwInk, 0x0C));
-                g.MouseLeave += (_, _) => g.Background = Brushes.Transparent;
+                g.MouseLeave += (_, _) => g.Background = armed ? HwB(A(HwHot, 0x18)) : Brushes.Transparent;
                 g.MouseLeftButtonUp += (_, e) =>
                 {
                     e.Handled = true;
-                    if (_hwArmed == key) { _hwArmed = null; bool ok = AppLoad.End(key); AppLog.Write($"hardware page: ended an app ({(ok ? "ok" : "refused")})"); _hwAppList.RemoveAll(x => x.Name == key); }
+                    if (armed && _hwArmed == key && (DateTime.UtcNow - _hwArmedAt).TotalSeconds <= 4) { _hwArmed = null; bool ok = AppLoad.End(key); AppLog.Write($"hardware page: ended an app ({(ok ? "ok" : "refused")})"); if (ok) _hwAppList.RemoveAll(x => x.Name == key); }
                     else { _hwArmed = key; _hwArmedAt = DateTime.UtcNow; FeelSound(Services.Sfx.Cue.Tap); }
                     HwRenderApps();
                 };
             }
-            _hwApps.Children.Add(g);
+            _hwApps.Children.Insert(index, g);
+            g.Tag = new HwAppRow(a, v, armed);
         }
         if (list.Count == 0) _hwApps.Children.Add(HwText(_hwAppList.Count == 0 ? Loc.T("Reading…") : Loc.T("Nothing busy"), 10.5, HwSoft));
     }
@@ -537,8 +592,9 @@ public partial class NotchWindow
     void HwRenderDrives(IReadOnlyList<HardwareInfo.Drive> drives)
     {
         if (_hwDrives == null) return;
+        if (_hwDrives.Parent is Border panel) panel.Visibility = drives.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         var shown = drives.Take(3).ToList();
-        string key = string.Join("|", shown.Select(d => $"{d.Name}{d.UsedGb:0}"));
+        string key = string.Join("|", shown.Select(d => $"{d.Name}|{d.Label}|{d.UsedGb:0}|{d.TotalGb:0}"));
         if ((string?)_hwDrives.Tag == key) return;
         _hwDrives.Tag = key;
         _hwDrives.Children.Clear();

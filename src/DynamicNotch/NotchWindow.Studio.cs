@@ -11,8 +11,8 @@ namespace DynamicNotch;
 
 /// <summary>
 /// The Colors page: paint the notch yourself.
-///  • four things to paint: Accent (sliders, page dots, highlights), Glow (the light behind the open panel),
-///    Edge (the rim around the notch, or the cyber frame), Clock (the time in the header);
+///  • six things to paint: Accent (sliders, page dots, highlights), Glow (the light behind the open panel),
+///    Edge (the rim around the notch, or the cyber frame), Clock (the time in the header), Panel and Pills;
 ///  • a hue / saturation wheel and a brightness mixer for the one you picked, previewed live on the notch itself
 ///    while you drag; "Auto" gives that one back to the notch (the app's colour, the theme's own);
 ///  • presets that set all four at once, and Shuffle: a random palette built from colour harmony.
@@ -60,6 +60,9 @@ public partial class NotchWindow
     static Color? Hex(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
+        if (s.Length == 7 && s[0] == '#' && uint.TryParse(s.AsSpan(1), System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out uint rgb))
+            return Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
         try { return (Color)ColorConverter.ConvertFromString(s); } catch { return null; }
     }
 
@@ -160,9 +163,16 @@ public partial class NotchWindow
 
     // ───────────── the page ─────────────
 
+    bool _studioNeon;
     void OnColorsShown()
     {
-        if (!_studioBuilt) { _studioBuilt = true; BuildStudio(); }
+        if (!_studioBuilt || _studioNeon != _cyber)
+        {
+            _studioBuilt = true;
+            _studioNeon = _cyber;
+            ColorsPage.Children.Clear();
+            BuildStudio();
+        }
         SelectPaint(_paint);
     }
 
@@ -183,26 +193,26 @@ public partial class NotchWindow
     void BuildStudio()
     {
         _presetTiles.Clear();
-        var grid = new Grid { Margin = new Thickness(22, 4, 22, 2) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+        var grid = new Grid { Margin = new Thickness(16, 4, 14, 4) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(152) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         // the page goes away while a preset is being tried on: yours come back
         grid.IsVisibleChanged += (_, e) => { if (!(bool)e.NewValue) EndTryOn(); };
 
         // ── the mixer: wheel + brightness ──
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var wheelHost = new Grid { Width = 150, Height = 150 };
-        _wheel = new ColorWheel { Width = 150, Height = 150 };
+        var wheelHost = new Grid { Width = 152, Height = 152 };
+        _wheel = new ColorWheel { Width = 152, Height = 152 };
         // a click or a drag on a dark colour brings it to light (else nothing would show); a scroll keeps it as it is
-        _wheel.Picked += (h, s) => { _h = h; _s = s; if (_v < 0.2 && !_wheel.Scrolling) { _v = 1; _bright.Value = 1; } PaintLive(); };
+        _wheel.Picked += (h, s) => { _h = h; _s = s; if (_v < MaxPaintValue * 0.2 && !_wheel.Scrolling) { _v = MaxPaintValue; _bright.Value = 1; } PaintLive(); };
         _wheel.Committed += () => _settings.Save();
         wheelHost.Children.Add(_wheel);
         // a hairline round the disc: a crisp edge on any wallpaper or theme
         wheelHost.Children.Add(new System.Windows.Shapes.Ellipse { Stroke = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)), StrokeThickness = 1, IsHitTestVisible = false });
         left.Children.Add(wheelHost);
-        _bright = new PillSlider { Height = 20, Margin = new Thickness(4, 12, 4, 0), TrackHeight = 8 };
-        _bright.ValueChanged += v => { _v = Math.Max(0.04, v); PaintLive(); };
+        _bright = new PillSlider { Height = 26, Margin = new Thickness(4, 10, 4, 0), TrackHeight = 8 };
+        _bright.ValueChanged += v => { _v = Math.Max(0.04, v * MaxPaintValue); PaintLive(); };
         _bright.ValueCommitted += _ => _settings.Save();
         left.Children.Add(_bright);
         grid.Children.Add(left);
@@ -211,7 +221,7 @@ public partial class NotchWindow
         Grid.SetColumn(right, 2);
 
         // ── what to paint: six swatches, one ring that slides to the one you're painting ──
-        var targets = new UniformGrid { Columns = PaintCount, Height = 44 };
+        var targets = new UniformGrid { Columns = PaintCount, Height = 46 };
         for (int i = 0; i < PaintCount; i++)
         {
             var p = (Paint)i;
@@ -219,10 +229,10 @@ public partial class NotchWindow
             var cell = new StackPanel { Background = Brushes.Transparent, Cursor = Cursors.Hand };
             _paintSwatch[i] = new Border
             {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1), BorderBrush = Frozen(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)),
+                Width = 24, Height = 24, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), BorderBrush = Frozen(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)),
                 HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = pop,
             };
-            _paintLabel[i] = new TextBlock { Text = Loc.T("swatch:" + PaintNames[i], PaintNames[i]), FontSize = 10 }; // (a swatch's own short word where the usual one is long)
+            _paintLabel[i] = new TextBlock { Text = Loc.T("swatch:" + PaintNames[i], PaintNames[i]), FontSize = 11, FontFamily = ThemeText }; // (a swatch's own short word where the usual one is long)
             cell.Children.Add(_paintSwatch[i]);
             // a long name ("Panneau") shrinks a little to its column rather than being cut
             cell.Children.Add(new Viewbox { StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(2, 6, 2, 0), Child = _paintLabel[i] });
@@ -233,7 +243,7 @@ public partial class NotchWindow
         }
         _targetRing = new System.Windows.Shapes.Ellipse
         {
-            Width = 30, Height = 30, StrokeThickness = 1.5, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 32, Height = 32, StrokeThickness = 1.5, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -4, 0, 0), RenderTransform = _targetRingAt,
         };
         _targetHost = new Grid();
@@ -245,7 +255,7 @@ public partial class NotchWindow
         // ── the colour itself, on a quiet card: its swatch, its code (click to copy), Auto ──
         var card = new Border
         {
-            Margin = new Thickness(0, 8, 0, 0), Height = 50, Padding = new Thickness(6, 0, 8, 0), CornerRadius = new CornerRadius(_cyber ? 2 : 12),
+            Margin = new Thickness(0, 8, 0, 0), Height = 52, Padding = new Thickness(8, 0, 8, 0), CornerRadius = new CornerRadius(_cyber ? 2 : 12),
             Background = StudioSurface, BorderBrush = StudioLine, BorderThickness = new Thickness(1),
         };
         var readout = new Grid();
@@ -257,7 +267,7 @@ public partial class NotchWindow
         _orbFill = new SolidColorBrush(Colors.White);
         _orb = new Border
         {
-            Width = 32, Height = 32, CornerRadius = new CornerRadius(_cyber ? 2 : 6), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(_cyber ? 2 : 9), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
             BorderBrush = Frozen(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)), Background = _orbFill,
         };
         Grid.SetRowSpan(_orb, 2);
@@ -296,7 +306,7 @@ public partial class NotchWindow
         }
         Grid.SetColumn(text, 1);
         readout.Children.Add(text);
-        _autoChip = new Button { Content = Loc.T("Auto"), Height = 21, FontSize = 11, Padding = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
+        _autoChip = new Button { Content = Loc.T("Auto"), Height = 23, FontSize = 11, Padding = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
         _autoChip.Style = (Style)FindResource("Capsule");
         _autoChip.Click += (_, _) => ToggleAuto();
         _autoChip.MouseEnter += (_, _) => ShowTip(_autoChip, Loc.T("Let the notch choose this one (the app's colour, the theme's own)"));
@@ -306,15 +316,15 @@ public partial class NotchWindow
         right.Children.Add(card);
 
         // ── presets, shuffle, reset ──
-        var head = new Grid { Margin = new Thickness(0, 8, 0, 6) };
-        head.Children.Add(new TextBlock { Text = Loc.T("Presets"), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
+        var head = new Grid { Margin = new Thickness(0, 7, 0, 5) };
+        head.Children.Add(new TextBlock { Text = Loc.T("Presets"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(SmallAction(Loc.T("Shuffle"), Loc.T("A random palette from colour harmony"), Shuffle, ""));
         actions.Children.Add(SmallAction(Loc.T("Reset"), Loc.T("Back to the notch's own colours"), () => ApplyPreset(Presets[0])));
         head.Children.Add(actions);
         right.Children.Add(head);
 
-        var presets = new UniformGrid { Columns = 4, Rows = 2 };
+        var presets = new UniformGrid { Columns = 4, Rows = 2, Margin = new Thickness(-2, 0, -2, 0) };
         foreach (var pr in Presets) presets.Children.Add(PresetTile(pr));
         right.Children.Add(presets);
         grid.Children.Add(right);
@@ -381,7 +391,7 @@ public partial class NotchWindow
             row.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
             content = row;
         }
-        var b = new Button { Content = content, Height = 20, FontSize = 11, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(4, 0, 0, 0) };
+        var b = new Button { Content = content, Height = 23, FontSize = 11, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(4, 0, 0, 0) };
         b.Style = (Style)FindResource("Capsule");
         b.Click += (_, _) =>
         {
@@ -394,7 +404,7 @@ public partial class NotchWindow
     }
 
     /// <summary>
-    /// A preset: its accent, glow and edge as three overlapping dots on a quiet chip. Hovering it tries it on: the
+    /// A preset: a strip of its accent, glow, edge and clock colours. Hovering it tries it on: the
     /// whole notch wears it while the pointer stays (nothing saved); a click keeps it; the one you wear is ringed.
     /// </summary>
     FrameworkElement PresetTile(Preset pr)
@@ -407,19 +417,17 @@ public partial class NotchWindow
         }
         else
         {
-            var cols = new[] { pr.A, pr.G, pr.E };
-            for (int i = 0; i < 3; i++)
-                dots.Children.Add(new System.Windows.Shapes.Ellipse
-                {
-                    Width = 13, Height = 13, Fill = Frozen(Hex(cols[i])!.Value), Stroke = Frozen(Color.FromRgb(0x16, 0x16, 0x1A)), StrokeThickness = 1.5,
-                    Margin = new Thickness(i == 0 ? 0 : -4, 0, 0, 0),
-                });
+            var strip = new UniformGrid { Rows = 1, Width = 43, Height = 13 };
+            foreach (var colour in new[] { pr.A, pr.G, pr.E, pr.C })
+                strip.Children.Add(new Border { Background = Frozen(Hex(colour)!.Value) });
+            if (!_cyber) strip.Clip = new RectangleGeometry(new Rect(0, 0, 43, 13), 4, 4);
+            dots.Children.Add(strip);
         }
         var scale = new ScaleTransform(1, 1);
         var tile = new Border
         {
-            Height = 22, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(_cyber ? 2 : 8), Background = StudioSurface, Cursor = Cursors.Hand,
-            BorderBrush = StudioLine, BorderThickness = new Thickness(1), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = scale, Child = dots,
+            Height = 27, Margin = new Thickness(2, 0, 2, 4), CornerRadius = new CornerRadius(_cyber ? 2 : 8), Background = StudioSurface, Cursor = Cursors.Hand,
+            BorderBrush = StudioLine, BorderThickness = new Thickness(1), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = scale, Child = new Viewbox { Child = dots, StretchDirection = StretchDirection.DownOnly },
         };
         _presetTiles.Add((pr, tile));
         tile.MouseEnter += (_, _) =>
@@ -524,6 +532,7 @@ public partial class NotchWindow
         finally { _shuffling = false; }
     }
 
+    double MaxPaintValue => _paint == Paint.Panel ? 0.38 : 1;
     Color CurrentStudioColor() => Hex(GetPaint(_paint)) ?? DefaultFor(_paint);
 
     void SelectPaint(Paint p)
@@ -534,7 +543,7 @@ public partial class NotchWindow
         if (s > 0.01) _h = h; // a grey keeps the last hue (its own is meaningless)
         _s = s;
         _v = v;
-        _bright.Value = v;
+        _bright.Value = Math.Min(1, v / MaxPaintValue);
         _glide = true; // a new target or palette: the marker, the ring and the colour glide to it
         try { RefreshStudio(); } finally { _glide = false; }
     }
@@ -542,15 +551,15 @@ public partial class NotchWindow
     /// <summary>Dragging on the wheel or the mixer: the notch takes the colour as you go.</summary>
     void PaintLive()
     {
-        var c = ColorWheel.Hsv(_h, _s, _paint == Paint.Panel ? Math.Min(_v, 0.38) : _v);
-        if (GetPaint(_paint) == ToHex(c)) return;
-        SetPaint(_paint, ToHex(c));
+        var c = ColorWheel.Hsv(_h, _s, Math.Min(_v, MaxPaintValue));
+        var code = ToHex(c);
+        if (GetPaint(_paint) == code) return;
+        SetPaint(_paint, code);
         ApplyCustomColorsSoon();
-        RefreshStudio();
-        FeelFace()?.Tint(c, 1.2); // the face wears the colour as you pick it
+        _studioDirty = true;
     }
 
-    bool _colorsQueued;
+    bool _colorsQueued, _studioDirty;
 
     /// <summary>
     /// While dragging, the mouse reports far more often than the screen redraws: the notch is repainted once,
@@ -563,7 +572,12 @@ public partial class NotchWindow
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
         {
             _colorsQueued = false;
-            ApplyCustomColors();
+            if (_tryStash == null) ApplyCustomColors();
+            if (!_studioDirty) return;
+            _studioDirty = false;
+            if (_page != 4 || !_studioBuilt) return;
+            RefreshStudio();
+            FeelFace()?.Tint(CurrentStudioColor(), 1.2);
         });
     }
 
@@ -583,13 +597,23 @@ public partial class NotchWindow
         bool glide = _glide && !Eco;
         _wheel.SetMarker(_h, _s, c, glide);
         _wheel.ScrollEnabled = !auto; // a colour left on Auto isn't turned into a fixed one by a stray scroll
-        var full = ColorWheel.Hsv(_h, _s, 1);
-        var mix = new LinearGradientBrush(Colors.Black, full, 0);
-        mix.Freeze();
-        _bright.FillBrush = mix;
+        var full = ColorWheel.Hsv(_h, _s, MaxPaintValue);
+        if (_bright.FillBrush is not LinearGradientBrush existing || existing.GradientStops.Count != 2 || existing.GradientStops[1].Color != full)
+        {
+            var mix = new LinearGradientBrush(Colors.Black, full, 0);
+            mix.Freeze();
+            _bright.FillBrush = mix;
+        }
         // the swatch: glides to a new colour, follows a drag exactly
-        if (glide) _orbFill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(c, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        else { _orbFill.BeginAnimation(SolidColorBrush.ColorProperty, null); _orbFill.Color = c; }
+        // Skin transitions can replace a border's brush. Always leave the
+        // actual picked colour as the base value when a glide is interrupted.
+        var previous = _orbFill.Color;
+        _orbFill.BeginAnimation(SolidColorBrush.ColorProperty, null);
+        _orbFill.Color = c;
+        if (!ReferenceEquals(_orb.Background, _orbFill)) _orb.Background = _orbFill;
+        if (glide && previous != c)
+            _orbFill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(previous, c, TimeSpan.FromMilliseconds(180))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
         _hex.Text = auto ? $"{Loc.T("Auto")} · {ToHex(c)}" : ToHex(c);
         _paintHint.Text = Loc.T(PaintHints[(int)_paint]);
         _autoChip.Background = auto ? Brushes.White : (Brush)FindResource("Tile");
@@ -600,8 +624,9 @@ public partial class NotchWindow
         for (int i = 0; i < PaintCount; i++)
         {
             var p = (Paint)i;
-            var k = Hex(GetPaint(p));
-            _paintSwatch[i].Background = k is { } kk ? Frozen(kk) : AutoSwatch;
+            var swatch = Hex(GetPaint(p)) ?? DefaultFor(p);
+            if (_paintSwatch[i].Background is not SolidColorBrush old || old.Color != swatch)
+                _paintSwatch[i].Background = Frozen(swatch);
             bool on = p == _paint;
             _paintLabel[i].Foreground = on ? Brushes.White : DimBrush;
             _paintLabel[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
@@ -633,7 +658,11 @@ public partial class NotchWindow
             int tab = i;
             var b = new Button { Content = Loc.T(SettingsTabNames[i]), Height = 22, FontSize = 11, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(2, 0, 2, 0) };
             b.Style = (Style)FindResource("Capsule");
-            b.Click += (_, _) => SelectSettingsTab(tab);
+            b.Click += (_, _) =>
+            {
+                if (_setAsk is { Text.Length: > 0 }) _setAsk.Clear();
+                if (_settingsTab != tab) SelectSettingsTab(tab);
+            };
             SettingsTabs.Children.Add(b);
         }
         void Shortcut(string icon, string hint, int section)
@@ -659,13 +688,13 @@ public partial class NotchWindow
         {
             bool on = i == tab;
             panels[i].Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            if (on && animate)
+            if (on && animate && !Eco)
             {
                 var shift = panels[i].RenderTransform as TranslateTransform ?? new TranslateTransform();
                 panels[i].RenderTransform = shift;
                 var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-                panels[i].BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+                shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+                panels[i].BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(140)));
             }
         }
         foreach (var (b, i) in SettingsTabs.Children.OfType<Button>().Take(SettingsTabNames.Length).Select((b, i) => (b, i)))

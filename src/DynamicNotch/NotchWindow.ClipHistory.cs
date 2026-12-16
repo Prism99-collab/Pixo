@@ -217,7 +217,6 @@ public partial class NotchWindow
         _clipsForgetting = true; // (the next save keeps no old copy, and the one there goes)
         SafeFile.DeleteBackup(ClipFile);
         ClipsChanged();
-        RenderClipboard();
         if (gone > 0) FeelIt(Feel.EatAll); // it gulps the lot
     }
 
@@ -234,6 +233,7 @@ public partial class NotchWindow
         int generation = ++_clipRender;
         ClipList.Children.Clear();
         ClipEmpty.Visibility = Visibility.Collapsed;
+        ClipClear.IsEnabled = _clips.Any(c => !c.Pinned);
         if (_clips.Count == 0)
         {
             _clipPainted = style;
@@ -257,13 +257,15 @@ public partial class NotchWindow
         }
         // Keep only a few rows of work in one dispatcher turn even when
         // history has hundreds of entries. A new list cancels older batches.
-        var texts = ordered.Where(c => c.Image == null).ToArray();
+        // The grid previews nine pictures. Keep older or pinned ones accessible
+        // as compact rows, alongside text, even with a large saved history.
+        var texts = ordered.Except(pics).ToArray();
         int index = 0;
         void Append()
         {
             if (generation != _clipRender) return;
             if (index > 0 && (_mode != Mode.Expanded || _page != 3)) return;
-            int end = Math.Min(index + 10, texts.Length);
+            int end = Math.Min(index + 6, texts.Length);
             for (; index < end; index++)
             {
                 var c = texts[index];
@@ -306,6 +308,11 @@ public partial class NotchWindow
                 Child = Glyph(c.Text != null && LooksLikeLink(c.Text.Trim()) ? "\uE71B" : "\uE8C8", 10, DimBrush),
             };
         bool link = c.Text != null && LooksLikeLink(c.Text.Trim());
+        if (c.Pinned && lead is Border tile)
+        {
+            tile.BorderBrush = Frozen(A(PalAccent(), 0x99));
+            tile.BorderThickness = new Thickness(1);
+        }
         string title = c.Text != null ? NiceClipText(c.Text) : Loc.T("Picture");
 
         var pin = ClipAction(c.Pinned ? "\uE77A" : "\uE718", c.Pinned ? Loc.T("Unpin") : Loc.T("Pin to keep it at the top"), () =>

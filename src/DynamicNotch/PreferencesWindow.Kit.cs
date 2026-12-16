@@ -375,20 +375,23 @@ public sealed partial class PreferencesWindow
 
     static void AutomationName(DependencyObject d, string name) => System.Windows.Automation.AutomationProperties.SetName(d, name);
 
-    /// <summary>The top of a section: nothing to read (the sidebar names it), only for the search a line of what it found.</summary>
+    /// <summary>Name the active section even when the selected navigation row is scrolled out of view.</summary>
     void Header(string title, string sub)
     {
-        if (_query.Length > 0) _content.Children.Add(new TextBlock { Text = sub, Foreground = Dim, FontSize = 12.5, Margin = new Thickness(4, 0, 0, 14), TextWrapping = TextWrapping.Wrap });
+        var header = new StackPanel { Tag = title, Margin = new Thickness(2, 0, 4, 18) };
+        header.Children.Add(new TextBlock { Text = title, FontFamily = DisplayFont, FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Text, TextWrapping = TextWrapping.Wrap });
+        header.Children.Add(new TextBlock { Text = sub, Foreground = Dim, FontSize = 13, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap });
+        _content.Children.Add(header);
     }
 
-    /// <summary>A group's title (and where the search jumps to): small, quiet, over its group.</summary>
     void Label(string text)
     {
-        bool first = _content.Children.Count == 0 || _content.Children.Count == 1 && _query.Length > 0;
+        if (_content.Children.Count == 1 && _content.Children[0] is StackPanel { Tag: string title } && text == title) return;
+        bool first = _content.Children.Count <= 1;
         _content.Children.Add(new TextBlock
         {
-            Text = text, Tag = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Muted, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(4, first ? 2 : 22, 0, 8),
+            Text = text, Tag = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Text, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(4, first ? 0 : 16, 0, 9),
         });
     }
 
@@ -405,14 +408,14 @@ public sealed partial class PreferencesWindow
         var stack = new StackPanel();
         for (int i = 0; i < list.Count; i++)
         {
-            if (i > 0) stack.Children.Add(Divider());
+            if (i > 0) stack.Children.Add(Divider(44));
             stack.Children.Add(RowView(list[i]));
         }
         _content.Children.Add(CardOf(stack));
     }
 
     /// <summary>A hairline between rows, across the whole group (the inset some callers ask for is kept for their layout, not drawn).</summary>
-    static Border Divider(double inset = 0) => new() { Height = 1, Background = Edge };
+    static Border Divider(double inset = 0) => new() { Height = 1, Background = Edge, Margin = new Thickness(inset, 0, inset > 0 ? 14 : 0, 0) };
 
     Border CardOf(UIElement child, Thickness? padding = null) => new()
     {
@@ -427,12 +430,14 @@ public sealed partial class PreferencesWindow
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var icon = Glyph(r.Glyph, 14, Dim);
+        var icon = Glyph(r.Glyph, 15, Dim);
+        g.MouseEnter += (_, _) => { g.Background = Faint; icon.Foreground = Text; };
+        g.MouseLeave += (_, _) => { g.Background = Brushes.Transparent; icon.Foreground = Dim; };
         icon.Margin = new Thickness(2, 0, 0, 0);
         g.Children.Add(icon);
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 10, 16, 10) };
-        text.Children.Add(new TextBlock { Text = Loc.T(r.Title), FontSize = 13, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.Wrap });
-        if (r.Desc.Length > 0) text.Children.Add(new TextBlock { Text = Loc.T(r.Desc), FontSize = 11.5, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), LineHeight = 16 });
+        text.Children.Add(new TextBlock { Text = Loc.T(r.Title), FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        if (r.Desc.Length > 0) text.Children.Add(new TextBlock { Text = Loc.T(r.Desc), FontSize = 12.5, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), LineHeight = 16 });
         Grid.SetColumn(text, 1);
         g.Children.Add(text);
         var sw = new ToggleButton { Style = _switch, IsChecked = r.Get(), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };

@@ -302,6 +302,23 @@ public partial class NotchWindow
         return WorkCard(row.Also(g => g.Margin = new Thickness(2, 8, 2, 8)));
     }
 
+    // A notification archive can hold hundreds of rows. Build the first two
+    // screens synchronously and append a small block as the user approaches it.
+    double _workRestoreY;
+    Action? _workMore;
+    void WorkRows<T>(Panel host, IReadOnlyList<T> source, Func<T, UIElement> make)
+    {
+        int next = 0;
+        void Append(int count)
+        {
+            int end = Math.Min(next + count, source.Count);
+            for (; next < end; next++) host.Children.Add(make(source[next]));
+            if (next == source.Count) _workMore = null;
+        }
+        _workMore = () => Append(8);
+        Append(10 + (int)(_workRestoreY / 38));
+    }
+
     void RenderWorkTab(bool animate)
     {
         if (_workBody == null) return;
@@ -341,12 +358,22 @@ public partial class NotchWindow
         // the same tab drawn again after a click (pin, open, done…): it stays where you had scrolled it, and its cards
         // don't fade in again; a new tab starts at the top, with its slide-in
         double keepY = !animate && _workBody.Children.Count > 0 && _workBody.Children[0] is ScrollViewer was ? was.VerticalOffset : 0;
+        _workMore = null;
+        _workRestoreY = keepY;
         _workCalm = !animate;
         _workDraft = null; // the boxes are drawn anew, empty
         _workBody.Children.Clear();
         var content = _workTab switch { 0 => BuildNowTab(), 1 => BuildProjectsTab(), ChatsTab => BuildChatsTab(), _ => BuildNotifsTab() };
         if (content is FrameworkElement cfe) cfe.Margin = new Thickness(cfe.Margin.Left, cfe.Margin.Top, cfe.Margin.Right, cfe.Margin.Bottom + 18); // the last row clears the Home button under it
         var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        if (_workMore != null)
+        {
+            scroll.ScrollChanged += (_, e) =>
+            {
+                if (ReferenceEquals(scroll.Parent, _workBody) && ReferenceEquals(e.OriginalSource, scroll) &&
+                    scroll.ScrollableHeight - scroll.VerticalOffset < 160) _workMore?.Invoke();
+            };
+        }
         _workBody.Children.Add(scroll);
         if (keepY > 0) scroll.ScrollToVerticalOffset(keepY); // (the scroll viewer applies it once it's laid out)
         if (animate && !Eco)
@@ -356,8 +383,8 @@ public partial class NotchWindow
             {
                 var rise = new TranslateTransform(0, 6);
                 scroll.RenderTransform = rise;
-                rise.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-                scroll.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+                rise.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(170)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                scroll.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(135)) { FillBehavior = FillBehavior.Stop });
             }
         }
     }
@@ -431,7 +458,7 @@ public partial class NotchWindow
     Border WorkChip(string label, Action act, string? tip = null, bool strong = false)
     {
         var acc = WorkAcc;
-        var text = new TextBlock { Text = Cap(label), FontSize = 11, FontFamily = WorkFont, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(strong ? (_cyber || Luma(acc) > 0.5 ? Colors.Black : Colors.White) : _cyber ? Lighten(acc, 0.3) : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)), FontWeight = FontWeights.SemiBold };
+        var text = new TextBlock { Text = Cap(label), MaxWidth = 234, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11, FontFamily = WorkFont, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(strong ? (_cyber || Luma(acc) > 0.5 ? Colors.Black : Colors.White) : _cyber ? Lighten(acc, 0.3) : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)), FontWeight = FontWeights.SemiBold };
         var restEdge = _cyber ? A(acc, 0x55) : A(TextTone, 0x0C);
         var restFill = _cyber ? A(acc, 0x16) : A(TextTone, 0x18);
         var chip = new Border
@@ -504,7 +531,7 @@ public partial class NotchWindow
         };
         // rounded like the cards around it (Neon keeps its underline)
         if (!_cyber) box.Resources.Add(typeof(Border), new Style(typeof(Border)) { Setters = { new Setter(Border.CornerRadiusProperty, new CornerRadius(8)) } });
-        var ghost = new TextBlock { Text = hint, FontSize = 11, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, _page == WorkPage ? (byte)0xAA : (byte)0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 0, 0) };
+        var ghost = new TextBlock { Text = hint, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11.5, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, _page == WorkPage ? (byte)0xAA : (byte)0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 9, 0) };
         box.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(box); };
         box.TextChanged += (_, _) =>
         {
@@ -1201,7 +1228,7 @@ public partial class NotchWindow
         }
         else
         {
-            var name = WorkText(p.Name, 12.5, done ? A(TextTone, 0x90) : (_cyber ? CyYellow : Colors.White), bold: !done, wrap: false);
+            var name = WorkText(p.Name, 13, done ? A(TextTone, 0x90) : (_cyber ? CyYellow : Colors.White), bold: !done, wrap: false);
             name.TextTrimming = TextTrimming.CharacterEllipsis;
             if (done) name.TextDecorations = TextDecorations.Strikethrough;
             words.Children.Add(name);
@@ -1210,7 +1237,7 @@ public partial class NotchWindow
             if (p.Seconds > 0) meta.Add(Spent(p.Seconds));
             if (found) meta.Add("suggested");
             if (p.Pinned) meta.Add("pinned");
-            words.Children.Add(WorkText(string.Join(" · ", meta), 10, A(TextTone, 0x88), wrap: false).Also(t => t.Margin = new Thickness(0, 1, 0, 0)));
+            words.Children.Add(WorkText(string.Join(" · ", meta), 11, A(TextTone, 0xB0), wrap: false).Also(t => t.Margin = new Thickness(0, 1, 0, 0)));
         }
         Grid.SetColumn(words, 1);
         head.Children.Add(words);
@@ -1283,8 +1310,16 @@ public partial class NotchWindow
         if (p.Kept?.Note is { Length: > 0 } note)
             inside.Children.Add(WorkText("✎ " + note, 11, A(TextTone, 0xB8)).Also(t => t.Margin = new Thickness(0, 0, 0, 4)));
         var items = new WrapPanel();
-        foreach (var it in p.Items.Take(8)) items.Children.Add(ItemChip(it, p));
-        if (p.Items.Count > 8) items.Children.Add(WorkText($"+{p.Items.Count - 8} more", 11, A(TextTone, 0x90), wrap: false).Also(t => t.Margin = new Thickness(2, 3, 0, 0)));
+        int shown = 0;
+        void MoreItems()
+        {
+            if (items.Children.Count > shown) items.Children.RemoveAt(shown);
+            int end = Math.Min(shown + 8, p.Items.Count);
+            for (; shown < end; shown++) items.Children.Add(ItemChip(p.Items[shown], p));
+            if (shown < p.Items.Count)
+                items.Children.Add(WorkChip($"+{p.Items.Count - shown} more", MoreItems));
+        }
+        MoreItems();
         if (p.Items.Count == 0) items.Children.Add(WorkText("Drop files here from Explorer, or drag a chip in from another project", 11, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(0, 0, 0, 4)));
         inside.Children.Add(items);
 
@@ -1302,7 +1337,7 @@ public partial class NotchWindow
         {
             var into = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
             into.Children.Add(WorkText(Cap("Into"), 11, A(TextTone, 0x90), wrap: false).Also(t => t.Margin = new Thickness(0, 3, 6, 0)));
-            foreach (var o in others.Take(6))
+            foreach (var o in others)
                 into.Children.Add(WorkChip(o.Name, () => { WorkLog.Merge(WorkLog.Keep(o), WorkLog.Keep(p)); _merging = null; _openProject = WorkLog.Keep(o).Id; SaveWorkSoon(); FeelIt(Feel.Eat); WorkSay("Merged into " + o.Name); RenderWorkTab(animate: false); }));
             inside.Children.Add(into);
         }

@@ -47,7 +47,7 @@ public partial class NotchWindow
     Grid BuildIdleCalls()
     {
         var look = CallsLook();
-        var g = new Grid { Margin = new Thickness(20, 0, 20, 0) };
+        var g = new Grid { Margin = new Thickness(15, 0, 15, 0) };
         foreach (var h in new[] { 34.0, 4, 92, 6, 46, double.NaN })
             g.RowDefinitions.Add(new RowDefinition { Height = double.IsNaN(h) ? new GridLength(1, GridUnitType.Star) : new GridLength(h) });
 
@@ -56,8 +56,8 @@ public partial class NotchWindow
         head.ColumnDefinitions.Add(new ColumnDefinition());
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        _iTitle = Own(new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, FontFamily = look.Font });
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 7, 0) };
+        _iTitle = Own(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, FontFamily = look.Font });
         _iSub = Own(new TextBlock { FontSize = 10.5, Foreground = Frozen(look.Label), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0), FontFamily = look.Font });
         titles.Children.Add(_iTitle);
         titles.Children.Add(_iSub);
@@ -149,9 +149,10 @@ public partial class NotchWindow
 
         // ── start a call
         var start = new StackPanel();
-        start.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Start a call").ToUpperInvariant() : Loc.T("Start a call"), FontSize = 10, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 0, 4), FontFamily = look.Font }));
+        start.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Start a call").ToUpperInvariant() : Loc.T("Start a call"), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 0, 4), FontFamily = look.Font }));
         _iStart = new WrapPanel();
-        start.Children.Add(_iStart);
+        // Always leave room for New Meet and for the history beneath it.
+        start.Children.Add(new Viewbox { Child = _iStart, HorizontalAlignment = HorizontalAlignment.Left, StretchDirection = StretchDirection.DownOnly, MaxHeight = 28 });
         Grid.SetRow(start, 4);
         g.Children.Add(start);
 
@@ -223,10 +224,11 @@ public partial class NotchWindow
         var look = CallsLook();
         bool muted = _audio.MicMuted;
         _iTitle.Text = muted ? Loc.T("Your mic is muted") : Loc.T("Ready for calls");
-        var last = _history.FirstOrDefault();
+        var last = _settings.CallHistory ? _history.FirstOrDefault() : null;
         _iSub!.Text = last != null
             ? string.Format(Loc.T("Last call: {0} · {1} · {2}"), last.Name, Duration(last.Seconds), Ago(last.Start.ToLocalTime()))
             : Loc.T("Calls from Discord, Teams, Zoom, WhatsApp, Meet… show up here");
+        _iSub.ToolTip = _iSub.Text;
         var c = muted ? MutedColor : LiveColor;
         _iMicDot!.Fill = Frozen(c);
         _iMicState!.Text = muted ? Loc.T("Mic muted") : Loc.T("Mic on");
@@ -363,32 +365,35 @@ public partial class NotchWindow
     void RenderStartCall()
     {
         if (_iStart == null) return;
+        var entries = _index.Entries;
+        if (_iStart.Tag is WeakReference previous && ReferenceEquals(previous.Target, entries)) return;
+        _iStart.Tag = new WeakReference(entries);
         var look = CallsLook();
         _iStart.Children.Clear();
         var apps = new[] { "Discord", "Microsoft Teams", "Teams", "Zoom", "Zoom Workplace", "WhatsApp", "Telegram", "Slack", "Signal", "Skype" };
         var seen = new HashSet<string>();
         foreach (var name in apps)
         {
-            var e = _index.Entries.FirstOrDefault(x => x.Kind == LauncherIndex.Kind.App && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
-            if (e == null || !seen.Add(name.Split(' ')[0])) continue;
+            var e = entries.FirstOrDefault(x => x.Kind == LauncherIndex.Kind.App && string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (e == null || !seen.Add(name.Replace("Microsoft ", "").Replace(" Workplace", ""))) continue;
             var icon = Own(new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(look.Neon ? 0 : 4), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
             IconInto(icon, e.Target);
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(icon);
             row.Children.Add(Own(new TextBlock { Text = e.Name.Replace("Microsoft ", "").Replace(" Workplace", ""), FontSize = 11, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
             var b = CallPlate(row, look, null, out _, 28);
-            b.Margin = new Thickness(0, 0, 6, 0);
+            b.Margin = new Thickness(0, 0, 4, 0);
             var entry = e;
             b.Click += (_, _) => { _index.Used(entry); OpenTarget(entry.Target); Collapse(); };
             _iStart.Children.Add(b);
             if (_iStart.Children.Count >= 4) break;
         }
-        var meetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center };
+        var meetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
         meetRow.Children.Add(Own(new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(look.Accent), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center }));
         meetRow.Children.Add(Own(new TextBlock { Text = Loc.T("New Meet"), FontSize = 11, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
         var meet = CallPlate(meetRow, look, look.Accent, out var meetPlate, 28);
         meetPlate.BorderBrush = new SolidColorBrush(A(look.Accent, 0x60));
-        meet.Margin = new Thickness(0, 0, 6, 0);
+        meet.Margin = new Thickness(0);
         meet.ToolTip = "A new Google Meet, in your browser";
         meet.Click += (_, _) => { Launch("https://meet.new"); Collapse(); };
         _iStart.Children.Add(meet);
@@ -396,18 +401,28 @@ public partial class NotchWindow
 
     /// <summary>The people you called last, as faces (their initials, the app on a small badge): a tap opens that app
     /// again, to call them back.</summary>
-    void RenderRecentCalls()
+    async void RenderRecentCalls()
     {
         if (_iRecent == null) return;
+        var host = _iRecent;
+        var identity = (_settings.CallHistory, _history.Count, _history.FirstOrDefault());
+        if (Equals(host.Tag, identity)) return;
+        host.Tag = identity;
         var look = CallsLook();
         _iRecent.Children.Clear();
         if (!_settings.CallHistory || _history.Count == 0) return;
-        _iRecent.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Recent").ToUpperInvariant() : Loc.T("Recent"), FontSize = 10, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
-        foreach (var c in _history.GroupBy(h => (h.With ?? h.Name).Trim().TrimStart('@').ToLowerInvariant()).Select(g => g.First()).Take(8))
+        // Resolve executable paths away from the dispatcher. A network drive
+        // may be sleeping. Ignore the result if history was cleared meanwhile.
+        var history = _history.Where(h => h.Key != null && (h.With ?? h.Name) != null).ToArray();
+        var available = await Task.Run(() => history.Where(h => h.Path != null && System.IO.File.Exists(h.Path))
+            .GroupBy(h => h.Key).ToDictionary(g => g.Key, g => g.First().Path));
+        if (host != _iRecent || !Equals(host.Tag, identity) || !_settings.CallHistory) return;
+        _iRecent.Children.Add(Own(new TextBlock { Text = _cyber ? Loc.T("Recent").ToUpperInvariant() : Loc.T("Recent"), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Frozen(look.Label), Margin = new Thickness(2, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font }));
+        foreach (var c in history.GroupBy(h => (h.With ?? h.Name).Trim().TrimStart('@').ToLowerInvariant()).Select(g => g.First()).Take(8))
         {
             string who = (c.With ?? c.Name).Trim().TrimStart('@');
             // (an app updated since moved to a new folder: a later call in it knows where it is now)
-            string? app = _history.Where(h => h.Key == c.Key).Select(h => h.Path).FirstOrDefault(p => p != null && System.IO.File.Exists(p));
+            available.TryGetValue(c.Key, out string? app);
             bool there = app != null;
             bool person = c.With != null;
             var face = new Grid { Width = 28, Height = 28, Margin = new Thickness(0, 0, 8, 0), Background = Brushes.Transparent, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform() };

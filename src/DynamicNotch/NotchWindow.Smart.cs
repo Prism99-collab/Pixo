@@ -260,8 +260,8 @@ public partial class NotchWindow
 
         void Add(string title, string hint, Func<bool> get, Action<bool> set)
         {
-            var cell = new Grid { Margin = new Thickness(4, 0, 10, 0) };
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 44, 0) };
+            var cell = new Grid { Margin = new Thickness(9, 0, 9, 0), ToolTip = Loc.T(hint) };
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 34, 0) };
             text.Children.Add(Localized(new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, title));
             text.Children.Add(Localized(new TextBlock { FontSize = 10, Foreground = DimBrush, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) }, hint));
             cell.Children.Add(text);

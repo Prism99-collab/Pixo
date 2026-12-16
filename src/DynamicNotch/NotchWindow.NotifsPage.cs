@@ -121,29 +121,30 @@ public partial class NotchWindow
                 ? WorkEmpty(Controls.NotchFace.Emote.Confused, "Nothing matches", $"Nothing with “{_inboxFind}” in the last two weeks.")
                 : WorkEmpty(null, "Nothing here yet", "Notifications and alerts are kept for two weeks, on this PC only."));
         }
-        else
-            foreach (var day in Grouped(list).GroupBy(g => g.Latest.At.Date))
+        var rows = new List<Func<UIElement>>();
+        foreach (var day in Grouped(list).GroupBy(g => g.Latest.At.Date))
+        {
+            string label = day.Key == DateTime.Today ? "Today" : day.Key == DateTime.Today.AddDays(-1) ? "Yesterday" : day.Key.ToString("dddd d MMMM", WxCulture);
+            var dayHead = new Grid { Margin = new Thickness(2, 4, 0, 4) };
+            dayHead.Children.Add(WorkText(Cap(label) + $"  ·  {day.Sum(g => g.Items.Count)}", 10, _cyber ? CyYellow : A(TextTone, 0x90), bold: true, wrap: false));
+            var dayList = day.SelectMany(g => g.Items).ToList();
+            string dayId = "day:" + day.Key.ToString("yyyyMMdd");
+            dayHead.Children.Add(SmallButtons((_confirmDelete == dayId ? "Sure? Clear " + label.ToLowerInvariant() : "Clear day", () =>
             {
-                string label = day.Key == DateTime.Today ? "Today" : day.Key == DateTime.Today.AddDays(-1) ? "Yesterday" : day.Key.ToString("dddd d MMMM", WxCulture);
-                var dayHead = new Grid { Margin = new Thickness(2, 4, 0, 4) };
-                dayHead.Children.Add(WorkText(Cap(label) + $"  ·  {day.Sum(g => g.Items.Count)}", 10, _cyber ? CyYellow : A(TextTone, 0x90), bold: true, wrap: false));
-                var dayList = day.SelectMany(g => g.Items).ToList();
-                string dayId = "day:" + day.Key.ToString("yyyyMMdd");
-                dayHead.Children.Add(SmallButtons((_confirmDelete == dayId ? "Sure? Clear " + label.ToLowerInvariant() : "Clear day", () =>
-                {
-                    if (_confirmDelete != dayId) { AskToConfirm(dayId); return; }
-                    if (ConfirmTooSoon) return;
-                    _confirmDelete = null;
-                    var ids = dayList.Select(e => e.Id).ToHashSet();
-                    NotifHistory.RemoveWhere(e => ids.Contains(e.Id));
-                    WorkSay($"Cleared {label.ToLowerInvariant()}");
-                    RenderWorkTab(animate: false);
-                })).Also(b => b.Margin = new Thickness(0)));
-                stack.Children.Add(dayHead);
-                foreach (var g in day) stack.Children.Add(NotifRow(g));
-            }
+                if (_confirmDelete != dayId) { AskToConfirm(dayId); return; }
+                if (ConfirmTooSoon) return;
+                _confirmDelete = null;
+                var ids = dayList.Select(e => e.Id).ToHashSet();
+                NotifHistory.RemoveWhere(e => ids.Contains(e.Id));
+                WorkSay($"Cleared {label.ToLowerInvariant()}");
+                RenderWorkTab(animate: false);
+            })).Also(b => b.Margin = new Thickness(0)));
+            rows.Add(() => dayHead);
+            foreach (var g in day) rows.Add(() => NotifRow(g));
+        }
         // only the newest 200 are drawn: say so, so older ones aren't thought gone
-        if (more > 0) stack.Children.Add(WorkText(string.Format(Loc.T("{0} older ones not shown: search to find them"), more), 10, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 2, 0, 4)));
+        if (more > 0) rows.Add(() => WorkText(string.Format(Loc.T("{0} older ones not shown: search to find them"), more), 10, A(TextTone, 0x80)).Also(t => t.Margin = new Thickness(2, 2, 0, 4)));
+        WorkRows(stack, rows, create => create());
         return stack;
     }
 
@@ -295,7 +296,7 @@ public partial class NotchWindow
         var c = _cyber ? (alert || h % 2 == 1 ? CyYellow : CyCyan) : alert ? Color.FromRgb(0xFF, 0xB0, 0x20) : BrandColor(app) ?? palette[h % palette.Length];
         return new Border
         {
-            Width = 18, Height = 18, CornerRadius = new CornerRadius(_cyber ? 0 : 5), Background = Frozen(A(c, _cyber ? (byte)0x22 : (byte)0xD0)), BorderBrush = Frozen(_cyber ? A(c, 0xB0) : Colors.Transparent), BorderThickness = new Thickness(_cyber ? 1 : 0),
+            Width = 25, Height = 25, CornerRadius = new CornerRadius(_cyber ? 0 : 8), Background = Frozen(A(c, _cyber ? (byte)0x22 : (byte)0x55)), BorderBrush = Frozen(_cyber ? A(c, 0xB0) : Colors.Transparent), BorderThickness = new Thickness(_cyber ? 1 : 0),
             VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 8, 0),
             Child = alert
                 ? new TextBlock { Text = G.Bell, FontSize = 10, Foreground = Frozen(_cyber ? c : Colors.White), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontFamily = (FontFamily)FindResource("IconFont") }
@@ -347,7 +348,7 @@ public partial class NotchWindow
         var sense = Sense(new ToastInfo(n.App, null, n.Title, n.Body, null), n.Title, n.Body);
         string who = sense.Group ?? sense.Sender;
         var area = new StackPanel { Margin = new Thickness(0, 4, 0, 2) };
-        var ideas = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4), ClipToBounds = true }; // one row: what doesn't fit stays out
+        var ideas = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
         area.Children.Add(ideas);
         TextBox? box = null;
         box = WorkBox(string.Format("Reply to {0} on {1}…", who, n.App), text => _ = SendReplyAsync(n.App, who, text));
@@ -359,7 +360,8 @@ public partial class NotchWindow
         _ = Fill();
         async Task Fill()
         {
-            var list = await ReplyIdeasAsync(key, n.App, who, messages, cts.Token);
+            using var lifetime = cts;
+            var list = await ReplyIdeasAsync(key, n.App, who, messages, lifetime.Token);
             ideas.Children.Clear();
             int i = 0;
             foreach (var idea in list)
@@ -416,12 +418,12 @@ public partial class NotchWindow
             DockPanel.SetDock(count, Dock.Right);
             titleLine.Children.Add(count);
         }
-        titleLine.Children.Add(WorkText(n.Title.Length > 0 ? n.Title : n.App, 11, Colors.White, bold: true, wrap: false).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = n.Title; }));
+        titleLine.Children.Add(WorkText(n.Title.Length > 0 ? n.Title : n.App, 12, Colors.White, bold: true, wrap: false).Also(t => { t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = n.Title; }));
         top.Children.Add(titleLine);
         var side = new StackPanel { Orientation = Orientation.Horizontal };
         Grid.SetColumn(side, 1);
-        side.Children.Add(WorkText(n.App, 10, A(TextTone, 0x80), wrap: false).Also(t => { t.MaxWidth = 76; t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; t.ToolTip = n.App; }));
-        side.Children.Add(WorkText(" · " + ClockHm(n.At), 10, A(TextTone, 0x80), wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
+        side.Children.Add(WorkText(n.App, 10.5, A(TextTone, 0xAE), wrap: false).Also(t => { t.MaxWidth = 66; t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; t.ToolTip = n.App; }));
+        side.Children.Add(WorkText(" · " + ClockHm(n.At), 10.5, A(TextTone, 0xAE), wrap: false).Also(t => t.VerticalAlignment = VerticalAlignment.Center));
         // the × stays faint until the row is pointed at (a column of × on every line is noise)
         var remove = IconButton("", "Remove " + (g.Items.Count > 1 ? $"these {g.Items.Count}" : "it"), () => { var ids = g.Items.Select(e => e.Id).ToHashSet(); NotifHistory.RemoveWhere(e => ids.Contains(e.Id)); WorkSay("Removed"); RenderWorkTab(animate: false); }, 8);
         remove.Opacity = open ? 1 : 0.35;
@@ -430,7 +432,7 @@ public partial class NotchWindow
         words.Children.Add(top);
         if (!open)
         {
-            if (n.Body.Length > 0) words.Children.Add(WorkText(n.Body, 11, A(TextTone, 0xC0), wrap: false).Also(t => t.TextTrimming = TextTrimming.CharacterEllipsis));
+            if (n.Body.Length > 0) words.Children.Add(WorkText(n.Body, 11.5, A(TextTone, 0xC8), wrap: false).Also(t => t.TextTrimming = TextTrimming.CharacterEllipsis));
         }
         else
         {
@@ -454,14 +456,27 @@ public partial class NotchWindow
         row.Children.Add(words);
         var card = new Border
         {
-            Child = row, Padding = new Thickness(6, 4, 6, 5), Margin = new Thickness(0, 0, 0, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 8),
-            Background = Frozen(open ? (_cyber ? Color.FromArgb(0x70, 0x00, 0x00, 0x00) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)) : Colors.Transparent),
+            Child = row, Padding = new Thickness(7, 6, 6, 6), Margin = new Thickness(0, 0, 0, 3), CornerRadius = new CornerRadius(_cyber ? 0 : 10),
+            Background = Frozen(open ? (_cyber ? Color.FromArgb(0x70, 0x00, 0x00, 0x00) : A(WorkAcc, 0x1C)) : A(TextTone, 0x0B)),
             BorderBrush = Frozen(_cyber ? A(NotifHistory.FromPerson(n) ? CyYellow : CyCyan, open ? (byte)0x70 : (byte)0x28) : Color.FromArgb(open ? (byte)0x20 : (byte)0x00, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(_cyber ? 2 : 1, 0, 0, _cyber ? 0 : 1),
         };
+        var idle = card.Background;
         card.MouseEnter += (_, _) => { if (!open) { card.Background = Frozen(_cyber ? A(CyCyan, 0x10) : Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF)); remove.Opacity = 1; } };
-        card.MouseLeave += (_, _) => { if (!open) { card.Background = Brushes.Transparent; remove.Opacity = 0.35; } };
+        card.MouseLeave += (_, _) => { if (!open) { card.Background = idle; remove.Opacity = 0.35; } };
         card.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
-        card.MouseLeftButtonUp += (_, e) => { if (e.Handled) return; e.Handled = true; if (!_inboxOpen.Remove(g.Key)) _inboxOpen.Add(g.Key); RenderWorkTab(animate: false); };
+        card.MouseLeftButtonUp += (_, e) =>
+        {
+            if (e.Handled || card.Parent is not Panel host) return;
+            e.Handled = true;
+            if (!_inboxOpen.Remove(g.Key)) _inboxOpen.Add(g.Key);
+            // Preserve neighbours, their draft replies and the current scroll offset.
+            int at = host.Children.IndexOf(card);
+            if (_workDraft != null && card.IsAncestorOf(_workDraft)) _workDraft = null;
+            host.Children.RemoveAt(at);
+            var replacement = NotifRow(g);
+            host.Children.Insert(at, replacement);
+            if (!open) replacement.Loaded += (_, _) => replacement.BringIntoView();
+        };
         return card;
     }
 }

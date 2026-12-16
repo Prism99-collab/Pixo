@@ -46,7 +46,10 @@ public partial class NotchWindow
         StyleTab(OutputTab, false);
         StyleTab(InputTab, false);
         StyleTab(MixerTab, true);
+        if (_mixerTimer.IsEnabled) return;
         _mixerKeys = "";
+        _devicesKey = "";
+        DevicesList.Children.Clear();
         _ = LoadMixerAsync(rebuild: true);
         _mixerTimer.Start();
     }
@@ -54,6 +57,7 @@ public partial class NotchWindow
     void StopMixer()
     {
         if (!_mixerTimer.IsEnabled && _mixerRows.Count == 0) return;
+        ++_mixerVersion;
         _mixerTimer.Stop();
         _mixerRows.Clear();
         _mixerKeys = "";
@@ -73,7 +77,7 @@ public partial class NotchWindow
         string keys = string.Join("|", apps.Select(a => a.Key).OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
         // and never while a finger drags one of its sliders (it would vanish mid-drag): the next look tries again
         bool dragging = _mixerRows.Values.Any(r => r.Slider.IsDragging);
-        if (!rebuild && (keys == _mixerKeys || dragging))
+        if (!rebuild && ((keys == _mixerKeys && DevicesList.Children.Count > 0) || dragging))
         {
             // same apps: just follow volumes / mutes changed elsewhere (never under a finger that's dragging)
             foreach (var a in apps)
@@ -93,7 +97,7 @@ public partial class NotchWindow
         {
             DevicesList.Children.Add(new TextBlock
             {
-                Text = "No app is making sound right now", FontSize = 11.5, Foreground = DimBrush, Margin = new Thickness(10, 8, 10, 0),
+                Text = "No app is making sound right now", FontSize = 12, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(8, 32, 8, 0),
             });
             return;
         }
@@ -137,13 +141,13 @@ public partial class NotchWindow
         Grid.SetColumn(name, 1);
         grid.Children.Add(name);
 
-        var slider = new PillSlider { Height = 20, TrackHeight = 6, VerticalAlignment = VerticalAlignment.Center, FillBrush = AccentFill() };
+        var slider = new PillSlider { Height = 28, TrackHeight = 6, VerticalAlignment = VerticalAlignment.Center, FillBrush = AccentFill() };
         Grid.SetColumn(slider, 2);
         grid.Children.Add(slider);
 
         var pct = new TextBlock
         {
-            FontSize = 11, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 12, FontWeight = FontWeights.Medium, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
             Typography = { NumeralAlignment = FontNumeralAlignment.Tabular },
         };
         Grid.SetColumn(pct, 3);
@@ -175,6 +179,7 @@ public partial class NotchWindow
             {
                 if (t.IsFaulted) return;
                 name.Text = t.Result.App;
+                name.ToolTip = name.Text;
                 if (t.Result.Icon is { } img) { icon.Background = IconBrush(img); icon.Child = null; }
             }));
 

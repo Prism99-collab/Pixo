@@ -53,14 +53,14 @@ public partial class NotchWindow
         if (Math.Abs(target - was) > 0.5) ScrollSound(1 - target / Math.Max(1, sv.ScrollableHeight)); // a light tick, higher near the top
         FaceScrolled(Math.Abs(target - was) > 0.5, e.Delta < 0 ? 1 : -1); // its eyes follow; the end: a bump (NotchWindow.FacePages)
         sv.SetValue(GlideTargetProperty, target);
-        if (Eco || (phone && Math.Abs(e.Delta) < 120))
+        if (ReduceMotion || Math.Abs(e.Delta) < 120)
         {
             sv.BeginAnimation(GlideOffsetProperty, null);
             sv.ScrollToVerticalOffset(target);
             sv.SetValue(GlideTargetProperty, double.NaN);
             return;
         }
-        var glide = new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(phone ? 155 : 260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        var glide = new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(phone ? 155 : 190)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         glide.Completed += (_, _) =>
         {
             if ((double)sv.GetValue(GlideTargetProperty) == target) sv.SetValue(GlideTargetProperty, double.NaN);

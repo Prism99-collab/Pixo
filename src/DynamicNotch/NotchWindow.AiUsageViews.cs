@@ -116,22 +116,30 @@ public partial class NotchWindow
         root.RowDefinitions.Add(new RowDefinition());
 
         // the limits to choose from (the riskiest first)
-        var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-        foreach (var l in limits.Take(4))
+        var chips = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        foreach (var l in limits)
         {
             bool on = l.Key == pick.Key;
             var t = AiuText(l.Name, 10.5, on ? AiuInk : AiuSoft, weight: on ? FontWeights.Medium : FontWeights.Normal);
-            var c = new Border { Child = t, Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Background = on ? Frozen(A(AiuAcc, 0x36)) : Brushes.Transparent };
+            var c = new Border { Child = t, ToolTip = l.Name, Padding = new Thickness(6, 3, 6, 4), Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Background = on ? Frozen(A(AiuAcc, 0x36)) : Brushes.Transparent };
             string key = l.Key;
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (_aiuPaceKey == key) return; _aiuPaceKey = key; FeelSound(Services.Sfx.Cue.Tap); AiuRenderAlt(); };
+            if (on) c.Loaded += (_, _) => c.BringIntoView();
             chips.Children.Add(c);
         }
-        root.Children.Add(chips);
+        var strip = new ScrollViewer { Content = chips, Focusable = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        strip.PreviewMouseWheel += (_, e) =>
+        {
+            if (strip.ScrollableWidth <= 0) return;
+            strip.ScrollToHorizontalOffset(strip.HorizontalOffset - e.Delta * 0.5);
+            e.Handled = true;
+        };
+        root.Children.Add(strip);
 
         // the answer, in one line: where it ends up, or when it runs out
         var w = pick.W;
         var reset = w.ResetsAt!.Value;
-        double? proj = AiuProject(w, now);
+        double? proj = AiLimits.Projection ? AiuProject(w, now) : null;
         var start = reset - TimeSpan.FromHours(w.Hours);
         DateTime? limitAt = proj > 100 ? start + TimeSpan.FromHours((now - start).TotalHours * 100 / Math.Max(0.01, w.Used)) : null;
         var answer = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
@@ -159,7 +167,7 @@ public partial class NotchWindow
         var points = AiLimits.History(pick.Key.Split('|')[0], w.Label, start);
         var chart = new PaceChart
         {
-            Start = start, Reset = reset, Now = now, Used = w.Used, Projected = AiLimits.Projection ? proj : null, LimitAt = AiLimits.Projection ? limitAt : null, Points = points,
+            Start = start, Reset = reset, Now = now, Used = w.Used, Projected = proj, LimitAt = limitAt, Points = points,
             Ink = AiuInk, Soft = AiuSoft, Line = AiuLine, Accent = AiuAcc, Hot = AiuHot, Font = ThemeText,
         };
         Grid.SetRow(chart, 2);

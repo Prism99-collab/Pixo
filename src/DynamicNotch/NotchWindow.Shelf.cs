@@ -69,7 +69,7 @@ public partial class NotchWindow
         // the drop zone's life: marching dashed outline and a bobbing arrow (only animate while it's on screen)
         DropPanel.IsVisibleChanged += (_, _) =>
         {
-            if (DropPanel.IsVisible)
+            if (DropPanel.IsVisible && !Eco)
             {
                 var march = new DoubleAnimation(0, -10.8, TimeSpan.FromSeconds(0.9)) { RepeatBehavior = RepeatBehavior.Forever };
                 Timeline.SetDesiredFrameRate(march, 40);
@@ -387,11 +387,12 @@ public partial class NotchWindow
         {
             // a file the disk hasn't been asked about yet (just dropped, or the first open): the list is drawn
             // when the answer comes, so a size never shows as "Folder" for a moment
+            ++_recentRender;
             if (ShelfFactsKnown) RenderShelf();
             else look = true;
         }
         else _ = RenderFilesAsync();
-        if (look) LookAtShelfFiles();
+        if (look && _shelf.Count != 0) LookAtShelfFiles();
     }
 
     void RenderShelf()
@@ -417,7 +418,7 @@ public partial class NotchWindow
             var row = ClipLine(icon, nice, item.Path == null ? "TEXT" : tag, item.Path == null ? "" : size >= 0 ? SystemMonitor.Bytes(size) : Loc.T("Folder"), copy, remove);
 
             btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = ClipRowHeight + 2,
-                ToolTip = item.Path != null ? Loc.T("Click to open, or drag it into any app") : Loc.T("Click to copy, or drag it into any app") };
+                ToolTip = item.Name + "\n" + (item.Path != null ? Loc.T("Click to open, or drag it into any app") : Loc.T("Click to copy, or drag it into any app")) };
             btn.Click += (_, _) =>
             {
                 if (_dragOut) return;

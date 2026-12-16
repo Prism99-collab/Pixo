@@ -98,12 +98,21 @@ public static class AiLimits
         }
     }
 
+    // A background provider update and a click on a view can finish together. Snapshot in write order.
+    static readonly object SaveGate = new();
     static void Save()
     {
-        string json;
-        lock (Gate) json = JsonSerializer.Serialize(Store);
-        try { Directory.CreateDirectory(Settings.Folder); File.WriteAllText(FilePath + ".tmp", json); File.Move(FilePath + ".tmp", FilePath, true); }
-        catch (Exception ex) { AppLog.Write("ai usage: not saved: " + ex.Message); }
+        lock (SaveGate)
+        {
+            try
+            {
+                string json;
+                lock (Gate) json = JsonSerializer.Serialize(Store);
+                Directory.CreateDirectory(Settings.Folder);
+                WeatherService.SafeWrite(FilePath, json);
+            }
+            catch (Exception ex) { AppLog.Write("ai usage: not saved: " + ex.Message); }
+        }
     }
 
     // ───────────── which providers ─────────────

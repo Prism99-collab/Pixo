@@ -42,7 +42,7 @@ public partial class NotchWindow
     void CompactSettings()
     {
         if (SettingsTabs.Parent is not Grid page || _setAsk != null) return;
-        page.RowDefinitions[0].Height = new GridLength(30);
+        page.RowDefinitions[0].Height = new GridLength(34);
         page.RowDefinitions[2].Height = new GridLength(0);
         SettingsHint.Visibility = Visibility.Collapsed;
 
@@ -50,10 +50,10 @@ public partial class NotchWindow
         page.Children.Remove(SettingsTabs);
         foreach (var b in SettingsTabs.Children.OfType<Button>())
         {
-            b.Height = 20;
-            b.FontSize = 10.5;
+            b.Height = 24;
+            b.FontSize = 11;
             if (b.Content is string) b.Padding = new Thickness(8, 0, 8, 0);
-            else b.Width = 22;
+            else b.Width = 25;
             b.Margin = new Thickness(2, 0, 0, 0);
         }
         SettingsTabs.HorizontalAlignment = HorizontalAlignment.Right;
@@ -64,14 +64,24 @@ public partial class NotchWindow
         head.Children.Add(AskBox());
         head.Children.Add(SettingsTabs);
         page.Children.Add(head);
+        var split = new Border { Width = 1, Background = Frozen(A(Colors.White, 0x1D)), IsHitTestVisible = false };
+        Grid.SetRow(split, 1);
+        page.Children.Add(split);
+        void LayoutDivider()
+        {
+            split.Visibility = _setResults?.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            split.Margin = new Thickness(0, 6, 0, SmartPanel.Visibility == Visibility.Visible ? 40 : 6);
+        }
+        SmartPanel.IsVisibleChanged += (_, _) => LayoutDivider();
 
         // short rows, small switches, nothing spilling past the page
         foreach (var grid in new[] { SettingsGrid, BehaviourGrid })
         {
             grid.Rows = 0;
             grid.VerticalAlignment = VerticalAlignment.Top;
-            grid.Margin = new Thickness(0, 3, 0, 0);
-            foreach (var cell in grid.Children.OfType<FrameworkElement>()) Compact(cell, 25);
+            // Five display rows or eight behaviour rows share the same 176px.
+            grid.Margin = new Thickness(0, 2, 0, 0);
+            foreach (var cell in grid.Children.OfType<FrameworkElement>()) Compact(cell, grid == BehaviourGrid ? 22 : 35);
         }
         SmartGrid.Rows = 0;
         foreach (var cell in SmartGrid.Children.OfType<FrameworkElement>()) Compact(cell, 0);
@@ -82,13 +92,20 @@ public partial class NotchWindow
         _setResults.Children.Add(new ScrollViewer { Content = _setRows, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         Grid.SetRow(_setResults, 1);
         page.Children.Add(_setResults);
+        _setResults.IsVisibleChanged += (_, _) => LayoutDivider();
+        LayoutDivider();
 
         static void Compact(FrameworkElement cell, double height)
         {
             if (height > 0) cell.Height = height;
+            cell.Margin = new Thickness(9, 0, 9, 0);
             if (cell is not Panel p) return;
             foreach (var sw in p.Children.OfType<ToggleButton>()) sw.LayoutTransform = new ScaleTransform(0.8, 0.8);
-            foreach (var t in p.Children.OfType<TextBlock>()) t.FontSize = 11.5;
+            foreach (var t in p.Children.OfType<TextBlock>())
+            {
+                t.FontSize = height > 22 ? 12.5 : 11.5;
+                t.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = t });
+            }
         }
     }
 
@@ -96,7 +113,7 @@ public partial class NotchWindow
     {
         _setFace = new NotchFace(10) { Neon = _cyber, Accent = _cyber ? CyCyan : ChatAccent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 1, 0) };
         _setFace.SetOutfit(FaceOutfitNow(), animate: false);
-        var hint = new TextBlock { Text = Loc.T("Ask Pixo or find a setting"), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Margin = new Thickness(2, 0, 0, 1) };
+        var hint = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, Text = Loc.T("Ask Pixo or find a setting"), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Margin = new Thickness(2, 0, 0, 1) };
         var box = new TextBox
         {
             FontSize = 11, Foreground = Brushes.White, CaretBrush = Brushes.White, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
@@ -110,10 +127,18 @@ public partial class NotchWindow
         var row = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(_setFace, Dock.Left);
         row.Children.Add(_setFace);
+        var clear = new Button
+        {
+            Style = (Style)FindResource("CircleButton"), Content = Glyph("\uE711", 10, DimBrush),
+            Width = 22, Height = 22, ToolTip = Loc.T("Clear"), Visibility = Visibility.Collapsed,
+        };
+        clear.Click += (_, _) => { box.Clear(); BeginWorkTyping(box); };
+        DockPanel.SetDock(clear, Dock.Right);
+        row.Children.Add(clear);
         row.Children.Add(field);
         var pill = new Border
         {
-            Child = row, Height = 22, Margin = new Thickness(0, 0, 8, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 11), Cursor = Cursors.IBeam,
+            Child = row, Height = 26, Margin = new Thickness(0, 0, 8, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 11), Cursor = Cursors.IBeam,
             Background = (Brush)FindResource("Tile"), BorderBrush = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
         };
         pill.MouseLeftButtonDown += (_, e) => { e.Handled = true; BeginWorkTyping(box); };
@@ -121,8 +146,12 @@ public partial class NotchWindow
         box.LostKeyboardFocus += (_, _) => { pill.BorderBrush = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)); _setFace.SetMood(NotchFace.Mood.Idle); };
         box.TextChanged += (_, _) =>
         {
+            clear.Visibility = box.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             _setAskCts?.Cancel();
+            _setAskCts = null;
+            _setAnswer = null;
+            _setFace.SetMood(box.IsKeyboardFocused ? NotchFace.Mood.Focus : NotchFace.Mood.Idle);
             ShowSettingMatches(box.Text);
         };
         box.PreviewKeyDown += (_, e) =>
@@ -167,12 +196,12 @@ public partial class NotchWindow
             .Select(e =>
             {
                 string label = e.Label.ToLowerInvariant(), hint = e.Hint.ToLowerInvariant(), local = Loc.T(e.Label).ToLowerInvariant();
-                string everyday = string.Join(' ', SettingWords.Where(s => s.Label == e.Label).Select(s => s.Words));
+                var everyday = SettingWords.FirstOrDefault(s => s.Label == e.Label).Words?.Split(' ') ?? Array.Empty<string>();
                 int score = 0;
                 foreach (var w in words)
                 {
                     if (label.Contains(w) || local.Contains(w)) score += 3;
-                    else if (everyday.Split(' ').Any(x => x.StartsWith(w) || w.StartsWith(x) && x.Length > 3)) score += 2;
+                    else if (everyday.Any(x => x.StartsWith(w) || w.StartsWith(x) && x.Length > 3)) score += 2;
                     else if (hint.Contains(w)) score += 1;
                 }
                 return (e, score);
@@ -204,10 +233,13 @@ public partial class NotchWindow
     /// <summary>A setting as a short row: its name, its tab, its switch (the same setting as on its tab).</summary>
     FrameworkElement SettingRow(SettingEntry e)
     {
-        var cell = new Grid { Height = 26, Margin = new Thickness(4, 0, 4, 0) };
-        var name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        name.Children.Add(new TextBlock { Text = Loc.T(e.Label), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
-        name.Children.Add(new TextBlock { Text = "  " + Loc.T(SettingsTabNames[Math.Clamp(e.Tab, 0, SettingsTabNames.Length - 1)]), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
+        var cell = new Grid { Height = 29, Margin = new Thickness(8, 0, 8, 0) };
+        var name = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 44, 0) };
+        var section = new TextBlock { Text = Loc.T(SettingsTabNames[Math.Clamp(e.Tab, 0, 2)]), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(section, Dock.Right);
+        name.Children.Add(section);
+        name.Children.Add(new TextBlock { Text = Loc.T(e.Label), FontSize = 12, FontWeight = FontWeights.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         cell.Children.Add(name);
         var sw = new ToggleButton { Style = (Style)FindResource("Switch"), IsChecked = e.Get(), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = new ScaleTransform(0.8, 0.8) };
         sw.Click += (_, _) =>
@@ -234,7 +266,7 @@ public partial class NotchWindow
         {
             Child = text, Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 2, 0, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 10),
             Background = Frozen(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)),
-            BorderBrush = Frozen(A(_cyber ? CyCyan : ChatAccent, 0x50)), BorderThickness = new Thickness(_cyber ? 0 : 0, 0, 0, 0),
+            BorderBrush = Frozen(A(_cyber ? CyCyan : ChatAccent, 0x50)), BorderThickness = new Thickness(1),
         };
         if (_cyber) { card.BorderThickness = new Thickness(2, 0, 0, 0); }
         _setAnswer = card;
@@ -292,7 +324,7 @@ public partial class NotchWindow
         sb.AppendLine();
         sb.AppendLine("HOW PIXO WORKS:");
         sb.AppendLine("- Open the notch: move the mouse to the top edge over it (if Open at top edge is on), or press Win+Alt+N.");
-        sb.AppendLine("- Pages (open notch): Home, Work, Calls, System, Tools, Clipboard & Files, Colors, Settings. Change page by dragging sideways, swiping the touchpad, or the dots at the bottom.");
+        sb.AppendLine("- Pages (open notch): Home, Hardware, Tools, Clipboard & Files, Colors, Settings, Calls, Flow, Search, Terminal, Converter, Weather, AI usage, Music, Downloads, Phone, Toolbox. Users can reorder and hide pages. Change page by dragging sideways, swiping the touchpad, or the dots at the bottom.");
         sb.AppendLine("- Search: Alt+Space (the key can be changed in Settings). In the search, Tab opens the AI chat; Ctrl+N starts a new chat.");
         sb.AppendLine("- Files: drop a file on the notch to keep it on the shelf (Clipboard & Files page); drag it out to use it.");
         sb.AppendLine("- The face in the notch: click it to poke it, right-click it for another hat. Its hat can also be chosen in Settings.");

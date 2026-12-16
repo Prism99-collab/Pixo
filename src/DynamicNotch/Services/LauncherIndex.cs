@@ -220,7 +220,7 @@ public sealed class LauncherIndex
 
     /// <summary>What you open most, for the empty search.</summary>
     public IEnumerable<Entry> Favourites(int n, ICollection<string>? hidden = null) =>
-        _entries.Where(e => e.Kind == Kind.App && (hidden == null || !hidden.Contains(e.Target))).Select(e => (e, h: Habit(e))).ToList().Where(x => x.h > 0).OrderByDescending(x => x.h).Take(n).Select(x => x.e);
+        _entries.Where(e => e.Kind == Kind.App && (hidden == null || !hidden.Contains(e.Target))).Select(e => (e, h: Habit(e))).Where(x => x.h > 0).OrderByDescending(x => x.h).Take(n).Select(x => x.e);
 
     void LoadUsage()
     {

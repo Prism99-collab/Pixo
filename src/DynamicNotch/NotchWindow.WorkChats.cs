@@ -33,12 +33,13 @@ public partial class NotchWindow
     }
 
     /// <summary>Messages from people in the last three days, as conversations (one per person or group, per app), newest first.</summary>
-    List<ChatThread> ChatThreads()
+    List<ChatThread> ChatThreads(bool unreadOnly = false)
     {
         var cleared = _settings.ChatsCleared;
         var list = new List<ChatThread>();
         var byKey = new Dictionary<string, ChatThread>();
         var since = DateTime.Now.AddDays(-3);
+        if (unreadOnly && _chatsSeenAt > since) since = _chatsSeenAt;
         foreach (var e in NotifHistory.Recent())
         {
             if (e.At < since) break;
@@ -59,7 +60,7 @@ public partial class NotchWindow
         return list;
     }
 
-    int NewChats() => ChatThreads().Count(t => t.Latest.At > _chatsSeenAt);
+    int NewChats() => ChatThreads(unreadOnly: true).Count(t => t.Latest.At > _chatsSeenAt);
 
     FrameworkElement BuildChatsTab()
     {
@@ -90,8 +91,15 @@ public partial class NotchWindow
             RenderWorkTab(animate: false);
         }, 10));
         WorkHead(threads.Count == 1 ? "1 conversation" : string.Format(Loc.T("{0} conversations"), threads.Count), tools);
+        int pos = _chatsFocusBox ? threads.FindIndex(t => t.Key == _chatOpenKey) : -1;
+        if (pos > 0)
+        {
+            var focus = threads[pos];
+            threads.RemoveAt(pos);
+            threads.Insert(0, focus);
+        }
         _chatsBox = null;
-        foreach (var t in threads.Take(12)) stack.Children.Add(ChatCard(t, t.Key == _chatOpenKey));
+        WorkRows(stack, threads, t => ChatCard(t, t.Key == _chatOpenKey));
         // a Reply from a pop-up: the bar takes the keyboard as soon as it's on screen
         // (the bar on screen when it runs: opening the notch can draw this tab twice, and the first bar is gone by then)
         if (_chatsFocusBox && _chatsBox != null)
@@ -130,15 +138,15 @@ public partial class NotchWindow
         });
         head.Children.Add(avatar);
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        names.Children.Add(WorkText(t.Who + (t.Group != null ? "  ·  " + t.Group : ""), 11.5, _cyber ? CyYellow : Colors.White, bold: true, wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
-        if (!open) names.Children.Add(WorkText(n.Body, 11, A(TextTone, 0xB0), wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
+        names.Children.Add(WorkText(t.Who + (t.Group != null ? "  ·  " + t.Group : ""), 12.5, _cyber ? CyYellow : Colors.White, bold: true, wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
+        if (!open) names.Children.Add(WorkText(n.Body, 11.5, A(TextTone, 0xC0), wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
         Grid.SetColumn(names, 1);
         head.Children.Add(names);
         var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 1, 0, 0) };
         if (n.At > _chatsSeenAt.AddMinutes(-0.1) && !open || t.Items.Count > 1 && !open)
             side.Children.Add(new Border { CornerRadius = new CornerRadius(_cyber ? 0 : 6), Padding = new Thickness(4, 0, 4, 1), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
                 Background = Frozen(A(WorkAcc, 0xB0)), Child = WorkText("×" + t.Items.Count, 10, _cyber ? Colors.Black : Colors.White, bold: true, wrap: false) });
-        side.Children.Add(WorkText($"{t.App} · {WorkAgo(n.At)}", 10, A(TextTone, 0x80), wrap: false));
+        side.Children.Add(WorkText($"{t.App} · {WorkAgo(n.At)}", 10.5, A(TextTone, 0xAD), wrap: false).Also(text => { text.MaxWidth = 104; text.ToolTip = t.App; }));
         side.Children.Add(IconButton("\uE711", "Clear this conversation", () =>
         {
             _settings.ChatsCleared[t.Key] = t.Latest.At;

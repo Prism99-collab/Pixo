@@ -53,6 +53,7 @@ public partial class NotchWindow
     int _termQueued, _termDroppedIn; // (lines waiting; lines let go because a command wrote faster than anyone can read)
     const int TermQueueMax = 20_000;
     DispatcherTimer? _termFlush;
+    bool _termPending; // Also covers the interval between shell completion and the UI draining its output.
     int _termHistAt = -1;
     string _termDraft = "";
     static readonly FontFamily TermMono = new("Cascadia Mono, Cascadia Code, Consolas");
@@ -93,17 +94,17 @@ public partial class NotchWindow
         _termBuiltFor = Skin.Key + "|" + _accent;
         string keep = _termBox?.Text ?? "";
         _termPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(14, 2, 14, 8) };
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
+        var root = new Grid { Margin = new Thickness(21, 2, 21, 6) };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });
         root.RowDefinitions.Add(new RowDefinition());
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
 
         // the head: the shell and the folder on the left, Stop · Clear · Windows Terminal on the right
-        var head = new Grid();
+        var head = new Grid { Margin = new Thickness(2, 0, 0, 0) };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition());
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _termShell = new TextBlock { Text = Cap(_shell?.ShellName ?? "PowerShell"), FontFamily = ThemeText, FontSize = _cyber ? 9 : 11, FontWeight = FontWeights.Medium, Foreground = Frozen(TermInk), VerticalAlignment = VerticalAlignment.Center };
+        _termShell = new TextBlock { Text = Cap(_shell?.ShellName ?? "PowerShell"), FontFamily = ThemeText, FontSize = _cyber ? 10 : 11.5, FontWeight = FontWeights.SemiBold, Foreground = Frozen(TermInk), VerticalAlignment = VerticalAlignment.Center };
         head.Children.Add(_termShell);
         _termDir = new TextBlock
         {
@@ -127,7 +128,7 @@ public partial class NotchWindow
         _termLog = new StackPanel { Margin = new Thickness(0, 4, 0, 4) };
         _termScroll = new ScrollViewer
         {
-            Content = _termLog, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _termLog, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Focusable = false, PanningMode = PanningMode.VerticalOnly,
         };
         Grid.SetRow(_termScroll, 1);
@@ -144,7 +145,7 @@ public partial class NotchWindow
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0, 0, 8, 0), VerticalContentAlignment = VerticalAlignment.Center,
             FocusVisualStyle = null, AcceptsReturn = false,
         };
-        var ghost = new TextBlock { Text = Loc.T("Type a command"), FontFamily = TermMono, FontSize = 12, Foreground = Frozen(A(TermSoft, 0x70)), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 1) };
+        var ghost = new TextBlock { Text = Loc.T("Type a command"), FontFamily = TermMono, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Frozen(A(TermInk, 0x95)), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 1) };
         ghost.Visibility = keep.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         _termBox.TextChanged += (_, _) => ghost.Visibility = _termBox.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         _termBox.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(_termBox); };
@@ -168,6 +169,9 @@ public partial class NotchWindow
             Cursor = Cursors.IBeam,
         };
         lineFrame.MouseLeftButtonDown += (_, e) => { _maybeSwipe = false; BeginWorkTyping(_termBox); e.Handled = true; };
+        var edge = lineFrame.BorderBrush;
+        _termBox.GotKeyboardFocus += (_, _) => lineFrame.BorderBrush = Frozen(A(TermAcc, 0xB0));
+        _termBox.LostKeyboardFocus += (_, _) => lineFrame.BorderBrush = edge;
         if (_cyber) NeonCorner(lineFrame, 6, 0);
         Grid.SetRow(lineFrame, 2);
         root.Children.Add(lineFrame);
@@ -180,7 +184,7 @@ public partial class NotchWindow
     Border TermIcon(string glyph, string tip, Action click)
     {
         var g = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = Frozen(TermSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { Width = 26, Height = 22, CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Child = g, Cursor = Cursors.Hand, ToolTip = tip };
+        var b = new Border { Width = 28, Height = 26, CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Child = g, Cursor = Cursors.Hand, ToolTip = tip };
         b.MouseEnter += (_, _) => { b.Background = Frozen(A(TermInk, 0x12)); g.Foreground = Frozen(TermInk); };
         b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; g.Foreground = Frozen(TermSoft); };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); click(); };
@@ -194,7 +198,8 @@ public partial class NotchWindow
         if (_termDir == null) return;
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var f = TermFolder;
-        _termDir.Text = f.StartsWith(home, StringComparison.OrdinalIgnoreCase) ? "~" + f[home.Length..] : f;
+        _termDir.Text = f.Equals(home, StringComparison.OrdinalIgnoreCase) || f.StartsWith(home + "\\", StringComparison.OrdinalIgnoreCase) ? "~" + f[home.Length..] : f;
+        _termDir.ToolTip = Loc.T("Open this folder") + "\n" + f;
         if (_termShell != null) _termShell.Text = Cap(_shell?.ShellName ?? "PowerShell");
         if (_termStopBtn != null) _termStopBtn.Visibility = _shell?.Busy == true ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -212,18 +217,19 @@ public partial class NotchWindow
     /// <summary>Nothing run yet: what this is, in one line, and a few commands to start with (yours first).</summary>
     FrameworkElement TermEmpty()
     {
-        var st = new StackPanel { Margin = new Thickness(2, 18, 2, 0) };
-        st.Children.Add(new TextBlock { Text = Loc.T("Run a command"), FontFamily = ThemeText, FontSize = 13, FontWeight = FontWeights.Medium, Foreground = Frozen(TermInk) });
-        st.Children.Add(new TextBlock { Text = Loc.T("Your folder and variables carry over from one command to the next"), FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(TermSoft), Margin = new Thickness(0, 3, 0, 12), TextWrapping = TextWrapping.Wrap });
-        var chips = new WrapPanel();
+        var st = new StackPanel { Margin = new Thickness(2, 6, 2, 0) };
+        st.Children.Add(new TextBlock { Text = Loc.T("Run a command"), FontFamily = ThemeText, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Frozen(TermInk) });
+        st.Children.Add(new TextBlock { Text = Loc.T("Your folder and variables carry over from one command to the next"), FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(TermSoft), Margin = new Thickness(0, 3, 0, 10), TextWrapping = TextWrapping.Wrap });
+        var chips = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-3, 0, -3, 0) };
         var picks = _settings.TerminalHistory.AsEnumerable().Reverse().Distinct().Take(4).ToList();
         if (picks.Count == 0) picks = new() { "git status", "Get-ChildItem", "ipconfig", "Get-Date" };
+        if (picks.Count == 1) chips.Columns = 1;
         foreach (var cmd in picks)
         {
-            var t = new TextBlock { Text = cmd.Length > 28 ? cmd[..27] + "…" : cmd, FontFamily = TermMono, FontSize = 11, Foreground = Frozen(TermInk) };
+            var t = new TextBlock { Text = cmd, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = TermMono, FontSize = 11.5, Foreground = Frozen(TermInk) };
             var chip = new Border
             {
-                Child = t, Padding = new Thickness(9, 4, 9, 5), Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(_cyber ? 0 : 7),
+                Child = new DockPanel { Children = { Glyph("\uE756", 10, Frozen(TermAcc)).Also(g => g.Margin = new Thickness(0, 0, 8, 0)), t } }, Padding = new Thickness(10, 6, 8, 6), Margin = new Thickness(3, 0, 3, 6), CornerRadius = new CornerRadius(_cyber ? 0 : 7),
                 Background = Frozen(A(TermInk, 0x0C)), BorderBrush = Frozen(TermLine), BorderThickness = new Thickness(1), Cursor = Cursors.Hand, ToolTip = cmd,
             };
             chip.MouseEnter += (_, _) => chip.Background = Frozen(A(TermInk, 0x18));
@@ -238,7 +244,7 @@ public partial class NotchWindow
     FrameworkElement TermBlockView(TermBlock b)
     {
         var st = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var top = new Grid();
+        var top = new Grid { Margin = new Thickness(8, 4, 8, 4) };
         top.ColumnDefinitions.Add(new ColumnDefinition());
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var cmd = new TextBlock { FontFamily = TermMono, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = b.Cmd };
@@ -251,8 +257,8 @@ public partial class NotchWindow
         var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, 0), Children = { b.Dot, b.Status } };
         Grid.SetColumn(right, 1);
         top.Children.Add(right);
-        st.Children.Add(top);
-        b.Out = new StackPanel { Margin = new Thickness(14, 3, 0, 0) };
+        st.Children.Add(new Border { Child = top, Background = Frozen(A(TermInk, 0x10)), CornerRadius = new CornerRadius(_cyber ? 0 : 7) });
+        b.Out = new StackPanel { Margin = new Thickness(8, 4, 6, 0) };
         st.Children.Add(b.Out);
         if (b.Dropped > 0) b.Out.Children.Add(TermSegment(string.Format(Loc.T("… {0} earlier lines"), b.Dropped), false, muted: true));
         TermAppend(b, b.Lines);
@@ -263,7 +269,7 @@ public partial class NotchWindow
     TextBox TermSegment(string text, bool err, bool muted = false) => new()
     {
         Text = text, IsReadOnly = true, IsReadOnlyCaretVisible = false, IsTabStop = false, FocusVisualStyle = null, Cursor = Cursors.IBeam, IsUndoEnabled = false,
-        FontFamily = TermMono, FontSize = 11, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+        FontFamily = TermMono, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0),
         Foreground = Frozen(err ? TermBad : muted ? A(TermSoft, 0x90) : A(TermInk, 0xD8)), SelectionBrush = Frozen(TermAcc),
     };
 
@@ -294,7 +300,7 @@ public partial class NotchWindow
         if (b.Dot == null || b.Status == null) return;
         if (b.Running)
         {
-            b.Dot.Fill = Frozen(A(TermInk, 0x50));
+            b.Dot.Fill = Frozen(TermAcc);
             double s = (DateTime.UtcNow - b.Started).TotalSeconds;
             b.Status.Text = s < 1 ? Loc.T("running") : TermTime(s);
             return;
@@ -319,7 +325,7 @@ public partial class NotchWindow
         command = command.Trim();
         if (command.Length == 0) return;
         if (command is "clear" or "cls") { TermClear(); return; }
-        if (_shell?.Busy == true) return;
+        if (_termPending || _shell?.Busy == true) return;
         if (_shell == null)
         {
             _shell = new ShellSession(TermFolder);
@@ -343,7 +349,15 @@ public partial class NotchWindow
         _termBlocks.Add(b);
         while (_termBlocks.Count > TermKeepBlocks) { _termBlocks.RemoveAt(0); _termLog?.Children.RemoveAt(0); }
         _termLog?.Children.Add(TermBlockView(b));
-        if (!_shell.Run(command)) { b.Running = false; b.Failed = true; TermStatus(b); return; }
+        try { _termPending = _shell.Run(command); }
+        catch (Exception ex)
+        {
+            _shell.Dispose();
+            _shell = null;
+            b.Lines.Add((ex.Message, true));
+            TermAppend(b, b.Lines);
+        }
+        if (!_termPending) { b.Running = false; b.Failed = true; TermStatus(b); TermScrollEnd(); return; }
         _termFlush ??= new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(60) };
         _termFlush.Tick -= TermFlushTick;
         _termFlush.Tick += TermFlushTick;
@@ -358,21 +372,36 @@ public partial class NotchWindow
         if (_shell?.Busy != true && _termIncoming.IsEmpty) _termFlush?.Stop();
     }
 
-    void TermFlushNow()
+    void DiscardTermOutput()
     {
-        if (_termBlocks.Count == 0) { while (_termIncoming.TryDequeue(out _)) { } return; }
+        while (_termIncoming.TryDequeue(out _)) Interlocked.Decrement(ref _termQueued);
+        Interlocked.Exchange(ref _termDroppedIn, 0);
+    }
+
+    void TermFlushNow(bool final = false)
+    {
+        if (_termBlocks.Count == 0) { DiscardTermOutput(); return; }
         var b = _termBlocks[^1];
+        if (_termIncoming.IsEmpty && _termDroppedIn == 0) { if (b.Running) TermStatus(b); return; }
+        // A completed run must not leak queued lines into the next one. Skip anything outside the retained window.
+        if (final)
+            while (Volatile.Read(ref _termQueued) > TermKeepLines && _termIncoming.TryDequeue(out _))
+            {
+                Interlocked.Decrement(ref _termQueued);
+                Interlocked.Increment(ref _termDroppedIn);
+            }
         var batch = new List<(string, bool)>();
         while (batch.Count < 4000 && _termIncoming.TryDequeue(out var l)) { batch.Add(l); Interlocked.Decrement(ref _termQueued); }
-        if (Interlocked.Exchange(ref _termDroppedIn, 0) is > 0 and var lost) b.Dropped += lost;
+        int lost = Interlocked.Exchange(ref _termDroppedIn, 0);
+        b.Dropped += lost;
         // PowerShell pads its tables with empty lines: none at the start of a block
         if (b.Lines.Count == 0) batch = batch.SkipWhile(l => l.Item1.Length == 0).ToList();
         if (batch.Count > 0)
         {
             b.Lines.AddRange(batch);
-            if (b.Lines.Count > TermKeepLines)
+            if (b.Lines.Count > TermKeepLines || lost > 0)
             {
-                int cut = b.Lines.Count - TermKeepLines * 2 / 3; // (a big cut, so the block isn't rebuilt on every batch)
+                int cut = b.Lines.Count > TermKeepLines ? b.Lines.Count - TermKeepLines * 2 / 3 : 0; // (a big cut, so the block isn't rebuilt on every batch)
                 b.Lines.RemoveRange(0, cut);
                 b.Dropped += cut;
                 if (b.Out != null) { b.Out.Children.Clear(); b.Out.Children.Add(TermSegment(string.Format(Loc.T("… {0} earlier lines"), b.Dropped), false, muted: true)); TermAppend(b, b.Lines); }
@@ -385,7 +414,8 @@ public partial class NotchWindow
 
     void TermDone(int code, bool failed, string folder)
     {
-        TermFlushNow();
+        _termPending = false;
+        TermFlushNow(final: true);
         if (_termBlocks.Count > 0 && _termBlocks[^1] is { Running: true } b)
         {
             // and no empty lines at the end of it either
@@ -415,7 +445,7 @@ public partial class NotchWindow
     void TermClear()
     {
         _termBlocks.Clear();
-        while (_termIncoming.TryDequeue(out _)) { }
+        DiscardTermOutput();
         TermRenderAll();
     }
 
@@ -439,6 +469,7 @@ public partial class NotchWindow
         {
             case Key.Enter:
                 var cmd = _termBox.Text;
+                if ((_termPending || _shell?.Busy == true) && cmd.Trim() is not ("cls" or "clear")) break;
                 _termBox.Text = "";
                 TermRun(cmd);
                 break;

@@ -38,6 +38,7 @@ public sealed class PhoneLink
     /// <summary>A shared file on its way to the phone (id, bytes sent, size), and wholly there (id).</summary>
     public event Action<string, long, long>? SharedProgress;
     public event Action<string>? SharedDone;
+    public event Action<string>? SharedInterrupted;
 
     public Func<string> Folder = () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     public Func<string> PageHtml = () => "";
@@ -420,13 +421,24 @@ public sealed class PhoneLink
         long sent = 0, told = 0;
         int r;
         SharedProgress?.Invoke(id, 0, fi.Length);
-        while ((r = await f.ReadAsync(chunk, ct)) > 0)
+        try
         {
-            await net.WriteAsync(chunk.AsMemory(0, r), ct);
-            sent += r;
-            if (sent - told > Math.Max(256 * 1024, fi.Length / 100)) { told = sent; LastActivity = DateTime.UtcNow; SharedProgress?.Invoke(id, sent, fi.Length); }
+            while (sent < fi.Length)
+            {
+                int wanted = (int)Math.Min(chunk.Length, fi.Length - sent);
+                r = await f.ReadAsync(chunk.AsMemory(0, wanted), ct);
+                if (r == 0) throw new EndOfStreamException();
+                await net.WriteAsync(chunk.AsMemory(0, r), ct);
+                sent += r;
+                if (sent - told > Math.Max(256 * 1024, fi.Length / 100)) { told = sent; LastActivity = DateTime.UtcNow; SharedProgress?.Invoke(id, sent, fi.Length); }
+            }
+            await net.FlushAsync(ct);
         }
-        await net.FlushAsync(ct);
+        catch
+        {
+            SharedInterrupted?.Invoke(id);
+            throw;
+        }
         LastActivity = DateTime.UtcNow;
         SharedDone?.Invoke(id);
     }

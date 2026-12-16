@@ -137,7 +137,7 @@ public partial class NotchWindow
     Grid BuildLiveCall()
     {
         var look = CallsLook();
-        var g = new Grid { Margin = new Thickness(20, 0, 20, 0), Visibility = Visibility.Collapsed };
+        var g = new Grid { Margin = new Thickness(15, 0, 15, 0), Visibility = Visibility.Collapsed };
         foreach (var h in new[] { 46.0, 4, 84, 4, 26, 4, double.NaN })
             g.RowDefinitions.Add(new RowDefinition { Height = double.IsNaN(h) ? new GridLength(1, GridUnitType.Star) : new GridLength(h) });
 
@@ -154,18 +154,20 @@ public partial class NotchWindow
         iconHost.Children.Add(_cIcon);
         head.Children.Add(iconHost);
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0) };
-        var line1 = new StackPanel { Orientation = Orientation.Horizontal };
+        var line1 = new DockPanel();
         _cName = Own(new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 120, VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Font });
         _cTimer = Own(new TextBlock { FontSize = 12.5, Foreground = Frozen(look.Label), Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center, FontFamily = look.Neon ? CyFont : new FontFamily("Segoe UI Variable Display, Segoe UI"),
             FontWeight = FontWeights.SemiBold });
         System.Windows.Documents.Typography.SetNumeralAlignment(_cTimer, FontNumeralAlignment.Tabular);
-        line1.Children.Add(_cName);
-        line1.Children.Add(_cTimer);
+        DockPanel.SetDock(_cTimer, Dock.Right);
         _cWave = new VoiceWave { Width = 40, Height = 14, Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center, Sharp = look.Neon, ToolTip = "Your voice, live" };
+        DockPanel.SetDock(_cWave, Dock.Right);
         line1.Children.Add(_cWave);
+        line1.Children.Add(_cTimer);
+        line1.Children.Add(_cName);
         names.Children.Add(line1);
         _cBadges = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0), Height = 15 };
-        names.Children.Add(_cBadges);
+        names.Children.Add(new Viewbox { Child = _cBadges, HorizontalAlignment = HorizontalAlignment.Left, StretchDirection = StretchDirection.DownOnly });
         Grid.SetColumn(names, 1);
         head.Children.Add(names);
         var back = RoundIcon("\uE8A7", look, "Back to the call's window");
@@ -197,7 +199,7 @@ public partial class NotchWindow
         _cMic = new PillSlider { Height = 20, TrackHeight = 5, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Your microphone's level" };
         _cMic.ValueChanged += v => { _audio.SetMicVolume((float)v); if (_cMicPct != null) _cMicPct.Text = $"{(int)Math.Round(v * 100)}"; };
         // your voice, live: a light running inside the mic's track (not a loose line under it)
-        _cMicVoice = Own(new Rectangle { Height = 5, RadiusX = 2.5, RadiusY = 2.5, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Width = 0, IsHitTestVisible = false });
+        _cMicVoice = Own(new Rectangle { Height = 5, RadiusX = 2.5, RadiusY = 2.5, VerticalAlignment = VerticalAlignment.Center, RenderTransform = new ScaleTransform(0, 1), IsHitTestVisible = false });
         levels.Children.Add(LevelRow("\uE720", _cMic, _cMicVoice, look, out _cMicPct));
         _cVol = new PillSlider { Height = 20, TrackHeight = 5, VerticalAlignment = VerticalAlignment.Center, ToolTip = "The call's volume (only the call)" };
         _cVol.ValueChanged += v => { if (_callMixKey != null) _audio.SetMixerVolume(_callMixKey, (float)v); if (_cVolPct != null) _cVolPct.Text = $"{(int)Math.Round(v * 100)}"; };
@@ -386,32 +388,35 @@ public partial class NotchWindow
         if (Has(CallKeys.Act.Hand)) want.Add(CallBtn.Hand);
         want.Add(CallBtn.Quiet);
         want.Add(CallBtn.Snip);
-        bool end = false; // leaving has its own button now (any app), in the header
-        var shown = want.Take(end ? 5 : 6).ToList();
-        if (end) shown.Add(CallBtn.HangUp);
-        _cTiles.Columns = Math.Max(1, shown.Count);
+        // Calls with a rich shortcut set need two rows. Never drop actions
+        // just because the current provider exposes more than six of them.
+        bool compact = want.Count > 6;
+        _cTiles.Rows = compact ? 2 : 1;
+        _cTiles.Columns = (want.Count + _cTiles.Rows - 1) / _cTiles.Rows;
+        _cTiles.Margin = new Thickness(4, compact ? 0 : 5, 0, compact ? 0 : 5);
         var look = CallsLook();
         int i = 0;
-        foreach (var kind in shown)
+        foreach (var kind in want)
         {
-            var t = MakeTile(kind, look);
+            var t = MakeTile(kind, look, compact);
             _tiles.Add(t);
             _cTiles.Children.Add(t.Btn);
             PaintTile(t, animate: false);
             // they come in one after another
+            if (Eco) continue;
             t.Btn.Opacity = 0;
-            t.Btn.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromMilliseconds(30 * i) });
+            t.Btn.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { BeginTime = TimeSpan.FromMilliseconds(13 * i) });
             i++;
         }
     }
 
-    Tile MakeTile(CallBtn kind, CallLook look)
+    Tile MakeTile(CallBtn kind, CallLook look, bool compact)
     {
         var tint = Tint(kind);
         var iconBrush = new SolidColorBrush(A(tint, 0x2C));
         var glyphBrush = new SolidColorBrush(tint);
         var glyph = Own(new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, Foreground = glyphBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        var icon = Own(new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(look.Neon ? 0 : 15), Background = iconBrush, Child = glyph, HorizontalAlignment = HorizontalAlignment.Center });
+        var icon = Own(new Border { Width = compact ? 18 : 30, Height = compact ? 18 : 30, CornerRadius = new CornerRadius(look.Neon ? 0 : 15), Background = iconBrush, Child = glyph, HorizontalAlignment = HorizontalAlignment.Center });
         var label = Own(new TextBlock
         {
             FontSize = 10, Foreground = Frozen(Color.FromArgb(0xDD, 0xFF, 0xFF, 0xFF)), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(2, 4, 2, 0),
@@ -419,8 +424,10 @@ public partial class NotchWindow
         });
         var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         col.Children.Add(icon);
-        col.Children.Add(label);
-        var btn = CallPlate(col, look, tint, out var plate, 68);
+        if (compact) { label.Margin = new Thickness(1, 0, 1, 0); glyph.FontSize = 11; }
+        col.Children.Add(new Viewbox { Child = label, StretchDirection = StretchDirection.DownOnly, MaxHeight = compact ? 14 : 19 });
+        var btn = CallPlate(col, look, tint, out var plate, compact ? 38 : 68);
+        if (compact) plate.CornerRadius = new CornerRadius(look.Neon ? 0 : 9);
         btn.Margin = new Thickness(2.5, 0, 2.5, 0);
         var t = new Tile { Btn = btn, Plate = plate, Kind = kind, Icon = iconBrush, Glyph = glyphBrush, Label = label, GlyphText = glyph };
         if (kind == CallBtn.HangUp) WireHangUp(t);
@@ -506,6 +513,7 @@ public partial class NotchWindow
             _cIcon!.Background = call.Icon != null ? IconBrush(call.Icon) : Frozen(Color.FromRgb(0x1E, 0x1E, 0x21));
         }
         _cName!.Text = call.Name;
+        _cName.ToolTip = call.Name;
         _cTimer!.Text = FormatTimer(DateTime.UtcNow - call.Started);
         _cTimer.Foreground = Frozen(A(StateColor, 0xE6));
         // the badges: only what's true, popping in as it becomes true
@@ -532,7 +540,7 @@ public partial class NotchWindow
         foreach (var t in _tiles) PaintTile(t);
         if (_cMic is { IsDragging: false }) { _cMic.Value = _audio.MicVolume; _cMicPct!.Text = $"{(int)Math.Round(_cMic.Value * 100)}"; }
         _cMic!.FillBrush = Frozen(StateColor);
-        if (_cMicVoice != null) _cMicVoice.Fill = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+        if (_cMicVoice is { Fill: null }) _cMicVoice.Fill = Frozen(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
         RefreshAudioBits();
     }
 
@@ -632,12 +640,11 @@ public partial class NotchWindow
         if (_headAura != null) { _headAura.Tint = c; _headAura.Step(_voiceNow, dt); }
         if (_orbAura != null) { _orbAura.Tint = c; _orbAura.Step(Math.Max(_voiceNow, CallMuted ? 0.08 : 0), dt); }
         StepWave(dt);
-        // the voice's bar, in half pixels, and only when that changes: each new width lays the row out again, and the
-        // voice's level never quite stops moving, so set every frame it kept the layout busy for the whole call
-        if (_cMicVoice?.Parent is Grid host)
+        // A render transform keeps the live input meter out of layout.
+        if (_cMicVoice?.RenderTransform is ScaleTransform level)
         {
-            double w = Math.Round(Math.Max(0, (host.ActualWidth - 2) * _voiceNow) * 2) / 2;
-            if (Math.Abs(_cMicVoice.Width - w) > 0.01) _cMicVoice.Width = w;
+            double target = Math.Clamp(_voiceNow, 0, 1);
+            if (Math.Abs(level.ScaleX - target) > 0.003 || target == 0) level.ScaleX = target;
         }
     }
 
@@ -1057,7 +1064,7 @@ public partial class NotchWindow
     void FillAudioSheet(bool force = false)
     {
         if (_sheetBody == null) return;
-        string key = string.Join("|", _audio.Outputs.Concat(_audio.Inputs).Select(d => d.Id + (d.IsDefault ? "*" : "")));
+        string key = string.Join("|", _audio.Outputs.Concat(_audio.Inputs).Select(d => d.Id + d.Name + (d.IsDefault ? "*" : "")));
         if (!force && key == _audioSheetKey && _sheetBody.Children.Count > 0) return; // nothing changed: leave it be (no flicker)
         _audioSheetKey = key;
         var look = CallsLook();
@@ -1075,19 +1082,26 @@ public partial class NotchWindow
         _sheetBody.Children.Add(mics);
     }
 
-    StackPanel DeviceList(string title, IReadOnlyList<AudioDevice> devices, CallLook look, bool output, bool enter)
+    static ScrollViewer CallList(FrameworkElement list, double height) => new()
+    {
+        Content = list, MaxHeight = height, PanningMode = PanningMode.VerticalOnly,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+    };
+
+    FrameworkElement DeviceList(string title, IReadOnlyList<AudioDevice> devices, CallLook look, bool output, bool enter)
     {
         var list = new StackPanel();
-        list.Children.Add(SheetTitle(title, look));
+        var column = new StackPanel();
+        column.Children.Add(SheetTitle(title, look));
         int i = 0;
-        foreach (var d in devices.Take(4))
+        foreach (var d in devices)
         {
             var row = new Grid { Margin = new Thickness(8, 0, 6, 0) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
             row.Children.Add(Own(new TextBlock { Text = output ? (d.IsHeadphones ? "\uE7F6" : "\uE7F5") : "\uE720", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = Frozen(d.IsDefault ? look.Accent : look.Label), VerticalAlignment = VerticalAlignment.Center }));
-            var name = Own(new TextBlock { Text = ShortDevice(d.Name), FontSize = 11, Foreground = d.IsDefault ? Brushes.White : Frozen(Color.FromArgb(0xC0, 0xFF, 0xFF, 0xFF)), FontWeight = d.IsDefault ? FontWeights.SemiBold : FontWeights.Normal,
+            var name = Own(new TextBlock { Text = ShortDevice(d.Name), FontSize = 11.5, Foreground = d.IsDefault ? Brushes.White : Frozen(Color.FromArgb(0xC0, 0xFF, 0xFF, 0xFF)), FontWeight = d.IsDefault ? FontWeights.SemiBold : FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = look.Font });
             Grid.SetColumn(name, 1);
             row.Children.Add(name);
@@ -1103,7 +1117,7 @@ public partial class NotchWindow
             b.ToolTip = d.Name;
             string id = d.Id;
             b.Click += (_, _) => { _audio.SetDefaultDevice(id); FlashRim(look.Accent); };
-            if (enter)
+            if (enter && !Eco && i < 5)
             {
                 b.Opacity = 0;
                 b.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { BeginTime = TimeSpan.FromMilliseconds(25 * i++) });
@@ -1111,7 +1125,8 @@ public partial class NotchWindow
             list.Children.Add(b);
         }
         if (devices.Count == 0) list.Children.Add(Own(new TextBlock { Text = "—", Foreground = Frozen(look.Label), Margin = new Thickness(4, 2, 0, 0) }));
-        return list;
+        column.Children.Add(CallList(list, 132));
+        return column;
     }
 
     /// <summary>Your quick replies, all at once in a grid: a click copies one and opens the call's chat (Ctrl+V sends it).</summary>
@@ -1137,23 +1152,24 @@ public partial class NotchWindow
         head.Children.Add(edit);
         _sheetBody.Children.Add(head);
         var grid = new UniformGrid { Columns = 2 };
-        Grid.SetRow(grid, 2);
+        var replies = CallList(grid, 120);
+        Grid.SetRow(replies, 2);
         int i = 0;
-        foreach (var reply in _settings.CallReplies.Where(r => !string.IsNullOrWhiteSpace(r)).Take(4))
+        foreach (var reply in _settings.CallReplies.Where(r => !string.IsNullOrWhiteSpace(r)))
         {
-            var text = Own(new TextBlock { Text = reply, FontSize = 11, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 30,
+            var text = Own(new TextBlock { Text = reply, FontSize = 11.5, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 30,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 8, 0), FontFamily = look.Font });
             var b = CallPlate(text, look, null, out var plate, 36);
             b.Margin = new Thickness(0, 0, i % 2 == 0 ? 4 : 0, 4);
-            b.ToolTip = "Send it into the call's chat";
+            b.ToolTip = reply + "\n" + Loc.T("Send it into the call's chat");
             string r = reply;
             b.Click += (_, _) => SendCallLine(r);
-            b.Opacity = 0;
-            b.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { BeginTime = TimeSpan.FromMilliseconds(25 * i++) });
+            if (!Eco && i < 6) b.BeginAnimation(OpacityProperty, new DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(120 + 12 * i)) { FillBehavior = FillBehavior.Stop });
+            i++;
             grid.Children.Add(b);
         }
         if (i == 0) grid.Children.Add(Own(new TextBlock { Text = Loc.T("No replies yet: add some in Settings → Calls"), Foreground = Frozen(look.Label), FontSize = 11, TextWrapping = TextWrapping.Wrap }));
-        _sheetBody.Children.Add(grid);
+        _sheetBody.Children.Add(replies);
     }
 
     /// <summary>A quick reply: copied, and the call's chat brought up so Ctrl+V sends it.</summary>

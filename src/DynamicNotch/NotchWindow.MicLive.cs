@@ -69,7 +69,7 @@ public partial class NotchWindow
         }
         else
         {
-            _micRing = new Ellipse { Stroke = Frozen(c), StrokeThickness = 1.8, Margin = new Thickness(-1) };
+            _micRing = new Rectangle { RadiusX = 15, RadiusY = 15, Stroke = Frozen(c), StrokeThickness = 1.8, Margin = new Thickness(-1) };
             _micLight = new Ellipse { Width = 6, Height = 6 };
         }
         _micRing.Name = "MicLiveGlow"; // the skins leave it alone
@@ -81,7 +81,7 @@ public partial class NotchWindow
         _micLight.IsHitTestVisible = false;
         _micLight.HorizontalAlignment = HorizontalAlignment.Right;
         _micLight.VerticalAlignment = VerticalAlignment.Top;
-        _micLight.Margin = _cyber ? new Thickness(0, 13, 4, 0) : new Thickness(0, 4, 4, 0);
+        _micLight.Margin = _cyber ? new Thickness(0, 13, 4, 0) : new Thickness(0, 4, 6, 0);
         _micLight.Opacity = 0;
         disc.Children.Add(_micRing);
         disc.Children.Add(_micLight);

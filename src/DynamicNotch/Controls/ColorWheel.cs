@@ -92,7 +92,13 @@ public sealed class ColorWheel : Grid
         PlaceMarker();
     }
 
-    void Draw()
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        Draw();
+    }
+
+    async void Draw()
     {
         double d = Math.Min(ActualWidth, ActualHeight);
         if (d <= 0) return;
@@ -100,6 +106,13 @@ public sealed class ColorWheel : Grid
         int px = (int)Math.Round(d * dpi.DpiScaleX);
         if (px == _drawnPx || px <= 0) return;
         _drawnPx = px;
+        _disc.Width = _disc.Height = d;
+        var image = await Task.Run(() => MakeWheel(px, dpi));
+        if (_drawnPx == px) _disc.Source = image;
+    }
+
+    static BitmapSource MakeWheel(int px, DpiScale dpi)
+    {
         var pixels = new int[px * px];
         double c = (px - 1) / 2.0, rad = px / 2.0;
         for (int y = 0; y < px; y++)
@@ -115,8 +128,7 @@ public sealed class ColorWheel : Grid
         var bmp = new WriteableBitmap(px, px, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32, null);
         bmp.WritePixels(new Int32Rect(0, 0, px, px), pixels, px * 4, 0);
         bmp.Freeze();
-        _disc.Source = bmp;
-        _disc.Width = _disc.Height = d;
+        return bmp;
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)

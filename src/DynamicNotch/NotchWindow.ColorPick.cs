@@ -118,9 +118,13 @@ public partial class NotchWindow
         Color now = Colors.Black;
         var bgr = new int[Cells * Cells];
 
+        var displays = System.Windows.Forms.Screen.AllScreens.Select(screen => screen.Bounds).ToArray();
+        int lastX = int.MinValue, lastY = int.MinValue;
         void Track()
         {
             GetCursorPos(out var c);
+            if (c.X == lastX && c.Y == lastY) return;
+            (lastX, lastY) = (c.X, c.Y);
             now = At(c.X, c.Y);
             for (int j = 0; j < Cells; j++)
                 for (int i = 0; i < Cells; i++)
@@ -129,14 +133,25 @@ public partial class NotchWindow
                     bgr[j * Cells + i] = k.R << 16 | k.G << 8 | k.B;
                 }
             zoomed.WritePixels(new Int32Rect(0, 0, Cells, Cells), bgr, Cells * 4, 0);
-            swatch.Background = new SolidColorBrush(now);
-            hex.Text = $"#{now.R:X2}{now.G:X2}{now.B:X2}";
+            if (swatch.Background is not SolidColorBrush ink || ink.Color != now || hex.Text.Length == 0)
+            {
+                swatch.Background = Frozen(now);
+                hex.Text = $"#{now.R:X2}{now.G:X2}{now.B:X2}";
+            }
             // beside the pointer, below and to the right; it moves to the other side near an edge of the screen
             var p = win.PointFromScreen(new Point(c.X, c.Y));
             double cw = card.ActualWidth > 0 ? card.ActualWidth : Loupe + 12, ch = card.ActualHeight > 0 ? card.ActualHeight : Loupe + 45;
             double x = p.X + 20, y = p.Y + 20;
-            if (x + cw > root.ActualWidth - 8) x = p.X - 20 - cw;
-            if (y + ch > root.ActualHeight - 8) y = p.Y - 20 - ch;
+            // Keep the loupe on the monitor being sampled, including staggered
+            // arrangements where a point inside the virtual desktop is off-screen.
+            var bounds = Array.Find(displays, d => d.Contains(c.X, c.Y));
+            if (bounds.IsEmpty) bounds = new System.Drawing.Rectangle(x0, y0, w, h);
+            var tl = win.PointFromScreen(new Point(bounds.Left, bounds.Top));
+            var br = win.PointFromScreen(new Point(bounds.Right, bounds.Bottom));
+            if (x + cw > br.X - 8) x = p.X - 20 - cw;
+            if (y + ch > br.Y - 8) y = p.Y - 20 - ch;
+            x = Math.Max(tl.X + 8, x);
+            y = Math.Max(tl.Y + 8, y);
             Canvas.SetLeft(card, Math.Round(x));
             Canvas.SetTop(card, Math.Round(y));
         }
@@ -157,7 +172,7 @@ public partial class NotchWindow
         };
         win.Loaded += (_, _) => { root.Children.Add(hint); win.Activate(); Keyboard.Focus(win); Track(); };
         win.MouseMove += (_, _) => Track();
-        win.MouseLeftButtonUp += (_, _) => Close(pick: true);
+        win.MouseLeftButtonUp += (_, _) => { Track(); Close(pick: true); };
         win.MouseRightButtonUp += (_, _) => Close(pick: false);
         win.Deactivated += (_, _) => Close(pick: false); // (another window came in front: nothing picked)
         win.PreviewKeyDown += (_, e) =>

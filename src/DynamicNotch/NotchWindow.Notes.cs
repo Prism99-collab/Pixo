@@ -133,15 +133,15 @@ public partial class NotchWindow
         var acc = NoteAcc;
         bool open = n.Id == _noteOpen;
         var stack = new StackPanel();
-        var top = new StackPanel { Orientation = Orientation.Horizontal };
+        var top = new DockPanel();
         var dot = NoteDot(n, 6);
         top.Children.Add(dot);
         _noteDots[n.Id] = dot;
         if (n.Pinned) top.Children.Add(Glyph("", 8, Frozen(Lighten(acc, 0.3))).Also(g => { g.Margin = new Thickness(0, 0, 4, 0); g.VerticalAlignment = VerticalAlignment.Center; }));
-        var title = new TextBlock { Text = TitleOf(n), FontSize = 11, FontWeight = FontWeights.SemiBold, FontFamily = NoteFont, Foreground = Frozen(TextTone), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 104 };
+        var title = new TextBlock { Text = TitleOf(n), FontSize = 11, FontWeight = FontWeights.SemiBold, FontFamily = NoteFont, Foreground = Frozen(TextTone), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         top.Children.Add(title);
         stack.Children.Add(top);
-        var snippet = new TextBlock { Text = SnippetOf(n), FontSize = 10, FontFamily = NoteFont, Foreground = Frozen(A(TextTone, 0x88)), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
+        var snippet = new TextBlock { Text = SnippetOf(n), FontSize = 10.5, FontFamily = NoteFont, Foreground = Frozen(A(TextTone, 0xAD)), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
         stack.Children.Add(snippet);
         var card = new Border
         {
@@ -175,21 +175,27 @@ public partial class NotchWindow
 
     static string TitleOf(Note n)
     {
-        if (n.Title.Trim().Length > 0) return n.Title.Trim();
-        string first = n.Body.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
-        return first.Length > 0 ? first : Loc.T("New note");
+        if (!string.IsNullOrWhiteSpace(n.Title)) return n.Title.Trim();
+        return NoteLine(n.Body, 0) ?? Loc.T("New note");
+    }
+
+    static string? NoteLine(string body, int skip)
+    {
+        foreach (var line in body.AsSpan().EnumerateLines())
+        {
+            var text = line.Trim();
+            if (text.Length > 0 && skip-- == 0) return text.ToString();
+        }
+        return null;
     }
 
     static string SnippetOf(Note n)
     {
         var (done, all) = Checks(n.Body);
         if (all > 0) return done == all ? Loc.T("All done") + $" · {all}/{all}" : $"{done}/{all} " + Loc.T("done");
-        var lines = n.Body.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        if (n.Title.Trim().Length == 0 && lines.Count > 0) lines.RemoveAt(0); // (its first line is already the title)
-        return lines.Count > 0 ? lines[0] : Ago(n.Updated);
+        return NoteLine(n.Body, string.IsNullOrWhiteSpace(n.Title) ? 1 : 0) ?? Ago(n.Updated);
     }
 
-    /// <summary>The open note: its title, a line of light, its text; at its foot, when it changed, pin, copy, delete.</summary>
     void FillEditor(bool animate)
     {
         if (_noteEditor == null) return;

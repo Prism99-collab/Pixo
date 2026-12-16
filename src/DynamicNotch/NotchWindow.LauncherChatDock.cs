@@ -102,7 +102,7 @@ public partial class NotchWindow
         b.MouseEnter += (_, _) =>
         {
             if (b.Tag is not "on") b.Background = hot;
-            if (!Eco) ((TranslateTransform)b.RenderTransform).BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-1.5, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            if (!ReduceMotion) ((TranslateTransform)b.RenderTransform).BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-1.5, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         };
         b.MouseLeave += (_, _) =>
         {
@@ -120,7 +120,7 @@ public partial class NotchWindow
         _dock.CornerRadius = new CornerRadius(_cyber ? 0 : 16);
         _dock.Background = Frozen(_cyber ? Color.FromArgb(0xE8, 0x03, 0x0A, 0x10) : Color.FromArgb(0xE6, 0x1C, 0x1C, 0x22));
         _dock.BorderBrush = Frozen(_cyber ? A(CyCyan, 0x70) : A(Lighten(acc, 0.2), 0x30));
-        if (!_cyber && !Eco) _dock.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Direction = 270, Opacity = 0.4, Color = Colors.Black };
+        if (!_cyber && !ReduceMotion) _dock.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Direction = 270, Opacity = 0.4, Color = Colors.Black };
         PaintDock();
     }
 
@@ -159,7 +159,9 @@ public partial class NotchWindow
         FrameworkElement content = kind == "usage" ? (QuotaCard() ?? SheetLine("Your usage shows here once the AI is set up")) : IdeasList();
         _dockSheet = new Border
         {
-            Child = content, Padding = new Thickness(kind == "usage" ? 2 : 6), Margin = new Thickness(6, 0, 16, 8), VerticalAlignment = VerticalAlignment.Bottom,
+            Child = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false },
+            Padding = new Thickness(kind == "usage" ? 2 : 6), Margin = new Thickness(6, 0, 16, 8), VerticalAlignment = VerticalAlignment.Bottom,
             CornerRadius = new CornerRadius(_cyber ? 0 : 16), BorderThickness = new Thickness(1),
             Background = Frozen(_cyber ? Color.FromArgb(0xF4, 0x03, 0x0A, 0x10) : Color.FromArgb(0xF4, 0x18, 0x18, 0x1E)),
             BorderBrush = Frozen(_cyber ? A(CyCyan, 0x70) : A(Lighten(acc, 0.2), 0x30)),
@@ -168,7 +170,7 @@ public partial class NotchWindow
         Panel.SetZIndex(_dockSheet, 30);
         _chatHost.Children.Add(_dockSheet);
         FeelSound(Services.Sfx.Cue.Tap);
-        if (!Eco)
+        if (!ReduceMotion)
         {
             // it rises out of the dock
             var g = (TransformGroup)_dockSheet.RenderTransform;
@@ -191,7 +193,7 @@ public partial class NotchWindow
         _dockSheet = null;
         _dockSheetKind = null;
         PaintDock();
-        if (Eco) { _chatHost.Children.Remove(sheet); return; }
+        if (ReduceMotion) { _chatHost.Children.Remove(sheet); return; }
         var g = (TransformGroup)sheet.RenderTransform;
         var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
         var t = TimeSpan.FromMilliseconds(150);
@@ -217,7 +219,7 @@ public partial class NotchWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11.5, Foreground = Frozen(tone), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center });
-            var words = new TextBlock { Text = idea, FontSize = 11.5, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = ThemeText };
+            var words = new TextBlock { Text = Services.Loc.T(idea), ToolTip = Services.Loc.T(idea), FontSize = 12, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = ThemeText };
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             var hot = Frozen(A(tone, 0x1E));
@@ -225,7 +227,7 @@ public partial class NotchWindow
             item.MouseEnter += (_, _) => item.Background = hot;
             item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
             item.MouseLeftButtonDown += (_, e) => e.Handled = true;
-            string text = idea;
+            string text = words.Text;
             item.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
@@ -235,7 +237,7 @@ public partial class NotchWindow
                 _launchBox.CaretIndex = text.Length;
                 _launchBox.Focus();
             };
-            if (!Eco)
+            if (!ReduceMotion)
             {
                 item.Opacity = 0;
                 item.RenderTransform = new TranslateTransform(0, 6);
@@ -257,7 +259,7 @@ public partial class NotchWindow
         if (_chatStack == null) return;
         foreach (var w in _chatStack.Children.OfType<FrameworkElement>().Where(x => x.Tag as string == "welcome").ToList())
         {
-            if (Eco) { _chatStack.Children.Remove(w); continue; }
+            if (ReduceMotion) { _chatStack.Children.Remove(w); continue; }
             w.Tag = "leaving";
             w.IsHitTestVisible = false;
             // it stops taking room at once (the message comes in at the top), and leaves over it

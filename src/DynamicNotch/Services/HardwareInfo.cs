@@ -24,6 +24,7 @@ public sealed class HardwareInfo
     DateTime _ipAt, _drivesAt;
     IReadOnlyList<Drive> _drives = Array.Empty<Drive>();
 
+    public Chip? CachedNames => _chip;
     public Chip Names => _chip ??= ReadChip();
 
     // ───────────── once: the names ─────────────

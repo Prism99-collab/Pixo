@@ -35,7 +35,8 @@ public partial class NotchWindow
         public ImageSource? Thumb;
         public Border? Row;
         public Border? Fill;
-        public TextBlock? Meta;
+        public TextBlock? Meta, Title;
+        public StackPanel? Actions;
     }
 
     readonly PhoneLink _phone = new();
@@ -64,11 +65,13 @@ public partial class NotchWindow
         ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
         : _settings.PhoneFolder;
 
+    (string, Color, string)? _phLook;
+
     void OnPhoneShown()
     {
         PhWire();
         if (_settings.PhoneOn && !_phone.Running) PhStart();
-        if (_phCard == null) PhRender(); else PhPaintState();
+        if (_phCard == null || _phLook != (Skin.Key, _accent, Loc.Lang)) PhRender(); else PhPaintState();
         PhRefreshAddress();
     }
 
@@ -109,7 +112,6 @@ public partial class NotchWindow
             it.Path = path; it.Done = true; it.Bytes = it.Size; it.Name = System.IO.Path.GetFileName(path);
             PhPaintRow(it);
             PhThumb(it);
-            PhPaintRim();
             PhPaintState();
             PhArrived(it);
         });
@@ -119,11 +121,19 @@ public partial class NotchWindow
             if (_phItems.FirstOrDefault(i => i.Id == id) is not { } it) return;
             it.Failed = true;
             PhPaintRow(it);
-            PhPaintRim();
             PhPaintState();
         });
         // a shared file on its way to the phone, then wholly there: the row says so (and the notch, if you're elsewhere)
         _phone.SharedProgress += (id, sent, size) => PhProgress(id, sent, size);
+        _phone.SharedInterrupted += id => Dispatcher.BeginInvoke(() =>
+        {
+            lock (_phPending) _phPending.Remove(id);
+            if (_phItems.FirstOrDefault(i => i.Id == id && !i.Incoming) is not { } it) return;
+            it.Sending = false;
+            if (!it.Delivered) it.Bytes = 0;
+            PhPaintRow(it);
+            PhPaintState();
+        });
         _phone.SharedDone += id => Dispatcher.BeginInvoke(() =>
         {
             lock (_phPending) _phPending.Remove(id);
@@ -183,7 +193,13 @@ public partial class NotchWindow
             if (_phQueued) return;
             _phQueued = true;
         }
-        Dispatcher.InvokeAsync(PhFlushProgress, DispatcherPriority.Background);
+        _ = QueueFlush();
+
+        async Task QueueFlush()
+        {
+            await Task.Delay(50).ConfigureAwait(false);
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, PhFlushProgress);
+        }
     }
 
     void PhFlushProgress()
@@ -230,6 +246,7 @@ public partial class NotchWindow
     void PhStop()
     {
         _phone.Stop();
+        _phStopArmed = false;
         PhResetAddress();
         _phPhoneHere = false;
         PhPaintState();
@@ -239,7 +256,7 @@ public partial class NotchWindow
     {
         _settings.PhoneToken = "";
         _settings.Save();
-        if (_phone.Running) { _phone.Stop(); PhStart(); }
+        if (_phone.Running) { PhStop(); PhStart(); }
     }
 
     void PhShare(string? path, string? text)
@@ -285,7 +302,7 @@ public partial class NotchWindow
 
     // ───────────── drawing ─────────────
 
-    static readonly Brush PhInk = Frozen(Colors.White), PhDim = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)), PhFaint = Frozen(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)),
+    static readonly Brush PhInk = Frozen(Colors.White), PhDim = Frozen(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF)), PhFaint = Frozen(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)),
         PhCard = Frozen(Color.FromRgb(0xF4, 0xF4, 0xF6));
     static readonly Color PhGreen = Color.FromRgb(0x30, 0xD1, 0x58);
 
@@ -302,6 +319,7 @@ public partial class NotchWindow
     void PhRender()
     {
         if (_phPage == null) return;
+        _phLook = (Skin.Key, _accent, Loc.Lang);
         _phPage.Children.Clear();
         _phBreathing = false;
         var root = new Grid { Margin = new Thickness(22, 4, 22, 8) };
@@ -335,7 +353,7 @@ public partial class NotchWindow
         var lift = new ScaleTransform(1, 1);
         _phCard.RenderTransformOrigin = new Point(0.5, 0.5);
         _phCard.RenderTransform = lift;
-        void Lift(double to) { var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(Eco ? 1 : 260)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } }; lift.BeginAnimation(ScaleTransform.ScaleXProperty, a); lift.BeginAnimation(ScaleTransform.ScaleYProperty, a); }
+        void Lift(double to) { var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 260)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } }; lift.BeginAnimation(ScaleTransform.ScaleXProperty, a); lift.BeginAnimation(ScaleTransform.ScaleYProperty, a); }
         _phCard.MouseEnter += (_, _) => Lift(1.025);
         _phCard.MouseLeave += (_, _) => Lift(1);
         _phCard.MouseLeftButtonUp += (_, e) => { if (_swiping) return; e.Handled = true; if (!_phone.Running) { _settings.PhoneOn = true; _settings.Save(); PhStart(); } else PhCopyAddress(); };
@@ -353,11 +371,10 @@ public partial class NotchWindow
         right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });
         right.RowDefinitions.Add(new RowDefinition());
         right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });
-        var head = new Grid();
+        var head = new DockPanel();
         _phDot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(3.5), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 0, 8, 0) };
         _phStatus = PhText("", 12, PhInk, medium: true);
-        var state = new StackPanel { Orientation = Orientation.Horizontal, Children = { _phDot, _phStatus } };
-        head.Children.Add(state);
+        var state = new DockPanel { Children = { _phDot, _phStatus }, Margin = new Thickness(0, 0, 6, 0) };
         var toggle = PhChip(null, "", () =>
         {
             bool moving = _phItems.Any(i => (i.Incoming && !i.Done && !i.Failed) || i.Sending);
@@ -378,34 +395,44 @@ public partial class NotchWindow
         }, quiet: false);
         _phToggleText = (TextBlock)((StackPanel)toggle.Child).Children[^1];
         toggle.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(toggle, Dock.Right);
         head.Children.Add(toggle);
+        head.Children.Add(state);
         right.Children.Add(head);
 
         _phListHost = new Grid { Margin = new Thickness(0, 4, 0, 4) };
         _phList = new StackPanel();
-        _phScroll = new ScrollViewer { Content = _phList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly };
+        _phScroll = new ScrollViewer { Content = _phList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, PanningMode = PanningMode.VerticalOnly };
         _phListHost.Children.Add(_phScroll);
         Grid.SetRow(_phListHost, 1);
         right.Children.Add(_phListHost);
 
-        var chips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var chips = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         var folder = PhChip("", new DirectoryInfo(PhoneFolder).Name, PhPickFolder, quiet: true);
         folder.ToolTip = string.Format(Loc.T("Saved to {0} · click to change"), PhoneFolder);
         folder.MouseRightButtonUp += (_, e) => { e.Handled = true; DlOpen(PhoneFolder, select: false); };
-        chips.Children.Add(folder);
-        chips.Children.Add(PhChip("", Loc.T("Send files"), PhPickToShare, quiet: false).Also(c => { c.Margin = new Thickness(6, 0, 0, 0); c.ToolTip = Loc.T("Files you pick (or drop here) show on your phone's page, ready to save"); }));
-        chips.Children.Add(PhChip("", Loc.T("Clipboard"), () =>
+        var send = PhChip("", Loc.T("Send files"), PhPickToShare, quiet: false).Also(c => { c.Margin = new Thickness(6, 0, 0, 0); c.ToolTip = Loc.T("Files you pick (or drop here) show on your phone's page, ready to save"); });
+        var clipboard = PhChip("", Loc.T("Clipboard"), () =>
         {
             try { if (Clipboard.ContainsText() && Clipboard.GetText().Trim() is { Length: > 0 } t) PhShare(null, t); else if (Clipboard.ContainsFileDropList()) foreach (var f in Clipboard.GetFileDropList()) if (f != null && File.Exists(f)) PhShare(f, null); }
             catch (Exception ex) { AppLog.Write("phone: clipboard: " + ex.Message); }
-        }, quiet: false).Also(c => { c.Margin = new Thickness(6, 0, 0, 0); c.Padding = new Thickness(7, 0, 7, 0); ((StackPanel)c.Child).Children.RemoveAt(1); ((FrameworkElement)((StackPanel)c.Child).Children[0]).Margin = new Thickness(0); c.ToolTip = Loc.T("What you copied, on your phone's page"); }));
+        }, quiet: false).Also(c => { c.Margin = new Thickness(6, 0, 0, 0); c.Padding = new Thickness(7, 0, 7, 0); ((StackPanel)c.Child).Children.RemoveAt(1); ((FrameworkElement)((StackPanel)c.Child).Children[0]).Margin = new Thickness(0); c.ToolTip = Loc.T("What you copied, on your phone's page"); });
+        foreach (var chip in new[] { clipboard, send }) { DockPanel.SetDock(chip, Dock.Right); chips.Children.Add(chip); }
+        send.MaxWidth = 116;
+        send.Padding = new Thickness(6, 0, 6, 0);
+        chips.Children.Add(folder);
         Grid.SetRow(chips, 2);
         right.Children.Add(chips);
         root.Children.Add(right);
         _phPage.Children.Add(root);
 
         _phList.Children.Clear();
-        foreach (var it in _phItems) PhAddRow(it, animate: false, atEnd: true);
+        foreach (var it in _phItems) { it.Row = null; it.Actions = null; it.Title = it.Meta = null; it.Fill = null; }
+        PhAppendRows();
+        _phScroll.ScrollChanged += (_, e) =>
+        {
+            if (e.VerticalChange > 0 && _phScroll.ScrollableHeight - e.VerticalOffset < 85) PhAppendRows();
+        };
         PhPaintState();
     }
 
@@ -413,9 +440,13 @@ public partial class NotchWindow
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (glyph != null) row.Children.Add(PhGlyph(glyph, 10, quiet ? PhDim : PhInk).Also(g => g.Margin = new Thickness(0, 0, 6, 0)));
-        row.Children.Add(PhText(text, 11, quiet ? PhDim : PhInk));
-        var rest = quiet ? (Brush)Brushes.Transparent : Frozen(Color.FromArgb(0x17, 0xFF, 0xFF, 0xFF));
-        var chip = new Border { Height = 24, CornerRadius = new CornerRadius(CallsLook().Neon ? 2 : 12), Padding = new Thickness(10, 0, 11, 0), Cursor = Cursors.Hand, Child = row, Background = rest };
+        var label = PhText(text, 11, quiet ? PhDim : PhInk);
+        if (quiet) label.MaxWidth = 58;
+        if (glyph == "\uE898")
+            row.Children.Add(new Viewbox { MaxWidth = 88, StretchDirection = StretchDirection.DownOnly, Child = label });
+        else row.Children.Add(label);
+        var rest = quiet ? (Brush)Brushes.Transparent : Frozen(glyph == "\uE898" ? A(BarAccent(), 0x45) : Color.FromArgb(0x1D, 0xFF, 0xFF, 0xFF));
+        var chip = new Border { Height = 26, CornerRadius = new CornerRadius(CallsLook().Neon ? 2 : 9), Padding = quiet ? new Thickness(2, 0, 2, 0) : new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Child = row, Background = rest };
         chip.MouseEnter += (_, _) => chip.Background = Frozen(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
         chip.MouseLeave += (_, _) => chip.Background = rest;
         chip.MouseLeftButtonDown += (_, e) => { e.Handled = true; _maybeSwipe = false; };
@@ -494,13 +525,15 @@ public partial class NotchWindow
         if (_phAddr == null) return;
         string? ip = _phFake ? "192.168.1.23" : _phIp;
         // the address stays hidden unless asked for (Settings → Phone): the QR code carries it, and a stream or a screen share never shows it
+        _phAddr.IsHitTestVisible = PhOn;
         _phAddr.Text = !PhOn ? Loc.T("Not receiving") : ip == null ? (_phLooking ? "…" : Loc.T("No Wi-Fi connection"))
             : _settings.PhoneShowAddress ? $"{ip}:{(_phFake ? 48654 : _phone.Port)}" : Loc.T("Copy the address");
     }
 
     void PhCopyAddress()
     {
-        if (!_phone.Running || _phQrFor.Length == 0) { PhRefreshAddress(); return; }
+        if (!_phone.Running) return;
+        if (_phQrFor.Length == 0) { _phCheckedAt = 0; PhRefreshAddress(); return; }
         string url = _phQrFor;
         try { Clipboard.SetText(url); FeelSound(Services.Sfx.Cue.Tap); if (_phAddr != null) ShowTip(_phAddr, Loc.T("Address copied")); } catch { }
     }
@@ -519,10 +552,10 @@ public partial class NotchWindow
         _phDot.Background = Frozen(!on ? Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF) : _phPhoneHere || coming > 0 || going > 0 ? PhGreen : Color.FromRgb(0xFF, 0x9F, 0x0A));
         if (!_phStopArmed) _phToggleText.Text = on ? Loc.T("Stop") : Loc.T("Start");
         bool show = !on;
-        if ((_phPaused.Visibility == Visibility.Visible) != show)
+        if ((_phPaused.Visibility == Visibility.Visible) != show || (show && _phPaused.Opacity < 1))
         {
             _phPaused.Visibility = Visibility.Visible;
-            var a = new DoubleAnimation(show ? 1 : 0, TimeSpan.FromMilliseconds(Eco ? 1 : 240));
+            var a = new DoubleAnimation(show ? 1 : 0, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 240));
             if (!show) a.Completed += (_, _) => { if (PhOn) _phPaused.Visibility = Visibility.Collapsed; };
             _phPaused.BeginAnimation(OpacityProperty, a);
         }
@@ -568,8 +601,8 @@ public partial class NotchWindow
     void PhBreathe(bool on)
     {
         if (_phRim == null || _phPhoneHere || !PhOn || _phItems.Any(i => i.Incoming && !i.Done && !i.Failed)) return;
-        if (_phBreathing && on && !Eco) return;
-        _phBreathing = on && !Eco;
+        if (_phBreathing && on && !ReduceMotion) return;
+        _phBreathing = on && !ReduceMotion;
         if (!_phBreathing) { _phRim.BeginAnimation(OpacityProperty, null); _phRim.Opacity = 0.18; return; }
         var a = new DoubleAnimation(0.08, 0.42, TimeSpan.FromMilliseconds(1600)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
         Timeline.SetDesiredFrameRate(a, 30);
@@ -578,7 +611,7 @@ public partial class NotchWindow
 
     void PhRimPulse(Color c)
     {
-        if (_phCard == null || Eco) return;
+        if (_phCard == null || ReduceMotion) return;
         var ring = new Rectangle { Width = 150, Height = 150, RadiusX = 22, RadiusY = 22, Stroke = Frozen(c), StrokeThickness = 2, IsHitTestVisible = false, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
         _phCard.Children.Add(ring);
         var grow = new DoubleAnimation(1, 1.14, TimeSpan.FromMilliseconds(620)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
@@ -599,15 +632,16 @@ public partial class NotchWindow
             var row = new Grid { Margin = new Thickness(0, 0, 0, 9) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderBrush = PhFaint, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left,
-                Child = PhText(n, 9.5, PhInk, medium: true).Also(x => x.HorizontalAlignment = HorizontalAlignment.Center) });
+            row.Children.Add(new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Frozen(A(BarAccent(), 0x26)), BorderBrush = Frozen(A(BarAccent(), 0x65)), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left,
+                Child = PhText(n, 10, PhInk, medium: true).Also(x => x.HorizontalAlignment = HorizontalAlignment.Center) });
             var words = PhText(t, 11, PhDim);
             words.TextWrapping = TextWrapping.Wrap;
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             steps.Children.Add(row);
         }
-        var drop = PhText(Loc.T("Drop files here to send them to the phone"), 10, Frozen(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)));
+        var drop = PhText(Loc.T("Drop files here to send them to the phone"), 10, Frozen(Color.FromArgb(0x98, 0xFF, 0xFF, 0xFF)));
+        drop.TextWrapping = TextWrapping.Wrap;
         drop.Margin = new Thickness(0, 2, 0, 0);
         steps.Children.Add(drop);
         _phList.Children.Add(steps);
@@ -615,9 +649,22 @@ public partial class NotchWindow
 
     // ───────────── the rows ─────────────
 
+    void PhAppendRows()
+    {
+        foreach (var item in _phItems.Where(i => i.Row == null).Take(10)) PhAddRow(item, animate: false, atEnd: true);
+    }
+
     void PhAddRow(PhoneItem it, bool animate, bool atEnd = false)
     {
         if (_phList == null) return;
+        if (!atEnd && _phList.Children.Count >= 18 && _phScroll?.VerticalOffset <= 0 &&
+            _phList.Children[^1] is Border last && last.Tag is PhoneItem remove)
+        {
+            _phList.Children.Remove(last);
+            remove.Row = remove.Fill = null;
+            remove.Title = remove.Meta = null;
+            remove.Actions = null;
+        }
         if (_phItems.Count == 1 || _phList.Children.Count > 0 && _phList.Children[0] is StackPanel) _phList.Children.Clear(); // (the steps go)
         var g = new Grid { Height = 36 };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
@@ -630,12 +677,12 @@ public partial class NotchWindow
         g.Children.Add(thumb);
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(words, 1);
-        var name = PhText(it.Text != null ? it.Text.Replace('\n', ' ') : it.Name, 11.5, PhInk);
+        var name = it.Title = PhText(it.Text != null ? it.Text.Replace('\n', ' ') : it.Name, 11.5, PhInk, medium: true);
         it.Meta = PhText("", 10, PhDim);
         words.Children.Add(name);
         words.Children.Add(it.Meta);
         g.Children.Add(words);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
+        var actions = it.Actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.56 };
         Grid.SetColumn(actions, 2);
         g.Children.Add(actions);
         Border Act(string glyph, string tip, Action act)
@@ -658,9 +705,9 @@ public partial class NotchWindow
         it.Fill = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom, RenderTransform = new ScaleTransform(0, 1), Background = Frozen(LineInkOr(PhGreen)), Margin = new Thickness(34, 0, 0, 2) };
         Grid.SetColumnSpan(it.Fill, 3);
         g.Children.Add(it.Fill);
-        var row = new Border { Child = g, CornerRadius = new CornerRadius(CallsLook().Neon ? 0 : 10), Padding = new Thickness(4, 0, 4, 0), Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 2), Cursor = Cursors.Hand };
-        row.MouseEnter += (_, _) => { row.Background = Frozen(Color.FromArgb(0x0D, 0xFF, 0xFF, 0xFF)); actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 120))); };
-        row.MouseLeave += (_, _) => { row.Background = Brushes.Transparent; actions.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 160))); };
+        var row = new Border { Tag = it, Child = g, CornerRadius = new CornerRadius(CallsLook().Neon ? 0 : 10), Padding = new Thickness(4, 0, 4, 0), Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 2), Cursor = Cursors.Hand };
+        row.MouseEnter += (_, _) => { row.Background = Frozen(Color.FromArgb(0x0D, 0xFF, 0xFF, 0xFF)); actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 120))); };
+        row.MouseLeave += (_, _) => { row.Background = Brushes.Transparent; actions.BeginAnimation(OpacityProperty, new DoubleAnimation(0.56, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 160))); };
         // a click opens (text: copies); a drag up or down takes the file into any app
         Point down = default; bool dragged = false;
         row.PreviewMouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); dragged = false; };
@@ -688,7 +735,7 @@ public partial class NotchWindow
         if (atEnd) _phList.Children.Add(row); else _phList.Children.Insert(0, row);
         if (it.Thumb != null) PhShowThumb(it);
         PhPaintRow(it);
-        if (animate && !Eco)
+        if (animate && !ReduceMotion)
         {
             var shift = new TranslateTransform(0, -8);
             row.RenderTransform = shift;
@@ -702,13 +749,22 @@ public partial class NotchWindow
     void PhPaintRow(PhoneItem it)
     {
         if (it.Meta == null || it.Fill == null || it.Row == null) return;
+        if (it.Incoming && it.Text == null && it.Actions != null)
+        {
+            if (it.Title != null) it.Title.Text = it.Name;
+            it.Row.ToolTip = it.Path ?? it.Name;
+            // Copy and reveal only have a target once the receiver has committed the file.
+            for (int i = 0; i < it.Actions.Children.Count - 1; i++)
+                it.Actions.Children[i].Visibility = it.Done && !it.Failed ? Visibility.Visible : Visibility.Collapsed;
+        }
+        it.Row.Cursor = it.Done ? Cursors.Hand : Cursors.Arrow;
         var fill = it.Fill;
         var scale = (ScaleTransform)fill.RenderTransform;
         void Progress(double fraction)
         {
             fill.BeginAnimation(OpacityProperty, null);
             fill.Opacity = 1;
-            if (Eco || !fill.IsVisible || fraction <= 0)
+            if (ReduceMotion || !fill.IsVisible || fraction <= 0)
             {
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
                 scale.ScaleX = fraction;
@@ -717,7 +773,7 @@ public partial class NotchWindow
         }
         void Finish()
         {
-            if (Eco || !fill.IsVisible || scale.ScaleX <= 0) { Progress(0); return; }
+            if (ReduceMotion || !fill.IsVisible || scale.ScaleX <= 0) { Progress(0); return; }
             Progress(1);
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(320));
             fade.Completed += (_, _) => Progress(0);
@@ -783,7 +839,7 @@ public partial class NotchWindow
         var pic = new Rectangle { Fill = new ImageBrush(it.Thumb) { Stretch = Stretch.UniformToFill } };
         RenderOptions.SetBitmapScalingMode(pic, BitmapScalingMode.HighQuality);
         thumb.Child = pic;
-        if (!Eco) { pic.Opacity = 0; pic.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260))); }
+        if (!ReduceMotion) { pic.Opacity = 0; pic.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260))); }
     }
 
     void PhCopy(PhoneItem it)
@@ -809,8 +865,8 @@ public partial class NotchWindow
         _phItems.Remove(it);
         if (it.Row is { } row && _phList != null)
         {
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 180));
-            fade.Completed += (_, _) => { _phList.Children.Remove(row); if (_phItems.Count == 0) PhEmpty(); };
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 180));
+            fade.Completed += (_, _) => { _phList.Children.Remove(row); if (_phItems.Count == 0) PhEmpty(); else if (_phList.Children.Count < 6) PhAppendRows(); };
             row.BeginAnimation(OpacityProperty, fade);
         }
         FeelSound(Services.Sfx.Cue.Tap);

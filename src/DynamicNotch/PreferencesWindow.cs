@@ -88,6 +88,8 @@ public sealed partial class PreferencesWindow : Window
     readonly StackPanel _content = new() { Margin = new Thickness(0, 0, 18, 48), MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left };
     readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, PanningMode = PanningMode.VerticalOnly };
     TextBox _search = null!;
+    readonly System.Windows.Threading.DispatcherTimer _searchDelay = new(System.Windows.Threading.DispatcherPriority.Background)
+        { Interval = TimeSpan.FromMilliseconds(95) };
     int _paint;
     double _h, _sat, _v = 1;
 
@@ -127,6 +129,8 @@ public sealed partial class PreferencesWindow : Window
         StateChanged += (_, _) => { if (Content is Grid g) g.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0); }; // (maximized, the frame spills past the screen)
         SourceInitialized += (_, _) => { Chrome(); Build(); };
         _scroll.PreviewMouseWheel += SmoothWheel;
+        _searchDelay.Tick += (_, _) => { _searchDelay.Stop(); RenderContent(); };
+        Closed += (_, _) => _searchDelay.Stop();
         // every section as wide as the window allows (up to a comfortable line), whatever it holds
         // (the room inside the scroll bar, which comes and goes: measured on the whole width, the cards ran under it, cut off)
         void FitWidth()
@@ -272,7 +276,11 @@ public sealed partial class PreferencesWindow : Window
 
         // the title bar: its name, and the window's two buttons (the rest of it drags the window)
         var bar = new Grid();
-        bar.Children.Add(new TextBlock { Text = Loc.T("Settings"), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 2, 0, 0) });
+        var logo = PixoLogo(19);
+        logo.HorizontalAlignment = HorizontalAlignment.Left;
+        logo.Margin = new Thickness(18, 1, 0, 0);
+        bar.Children.Add(logo);
+        bar.Children.Add(new TextBlock { Text = Loc.T("Settings"), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(46, 1, 0, 0) });
         var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 10, 0) };
         caption.Children.Add(CaptionButton("\uE921", Loc.T("Minimize"), () => WindowState = WindowState.Minimized));
         caption.Children.Add(CaptionButton("\uE8BB", Loc.T("Close"), Close));
@@ -297,7 +305,17 @@ public sealed partial class PreferencesWindow : Window
         };
         _search.Template = SearchTemplate();
         AutomationName(_search, Loc.T("Search settings"));
-        _search.TextChanged += (_, _) => { _query = _search.Text.Trim(); RenderContent(); RenderNav(); };
+        _search.TextChanged += (_, _) =>
+        {
+            string next = _search.Text.Trim();
+            if (next == _query) return;
+            bool changedMode = _query.Length == 0 || next.Length == 0;
+            _query = next;
+            _searchDelay.Stop();
+            if (changedMode) RenderNav();
+            if (_query.Length == 0) RenderContent();
+            else _searchDelay.Start();
+        };
         side.Children.Add(_search);
         var navScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _nav, Focusable = false };
         Grid.SetRow(navScroll, 1);
@@ -311,7 +329,8 @@ public sealed partial class PreferencesWindow : Window
 
         // the content, and "Saved" rising at its foot
         _scroll.Content = _content;
-        var right = new Grid { Margin = new Thickness(4, 0, 6, 0) };
+        body.Children.Add(new Border { Width = 1, Background = Edge, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 14) });
+        var right = new Grid { Margin = new Thickness(20, 0, 6, 0) };
         right.Children.Add(_scroll);
         right.Children.Add(Toast());
         Grid.SetColumn(right, 1);
@@ -338,12 +357,17 @@ public sealed partial class PreferencesWindow : Window
     /// <summary>A line of the sidebar: its icon and name; the section you're in sits on a filled step.</summary>
     Button NavButton(string glyph, string name, bool on, Action go)
     {
-        var icon = Glyph(glyph, 14, on ? Text : Dim);
+        var icon = Glyph(glyph, 15, on ? Text : Dim);
         icon.Width = 18;
-        var label = new TextBlock { Text = name, FontSize = 13, FontWeight = on ? FontWeights.Medium : FontWeights.Normal, Foreground = on ? Text : Dim, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 8, 0), Children = { icon, label } };
-        var plate = new Border { CornerRadius = new CornerRadius(8), Background = on ? P.NavB : Brushes.Transparent, Child = row, Height = 34 };
-        var b = new Button { Content = plate, Style = _bare, Margin = new Thickness(0, 1, 0, 1), HorizontalContentAlignment = HorizontalAlignment.Stretch, FocusVisualStyle = Ring(8) };
+        var label = new TextBlock { Text = name, FontSize = 13, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = on ? Text : Dim, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis };
+        var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0), Children = { icon, label } };
+        var host = new Grid { Children = { row } };
+        if (on) host.Children.Add(new Border { Background = Accent, Width = 3, Height = 16, CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+        var plate = new Border { CornerRadius = new CornerRadius(8), Background = on ? P.NavB : Brushes.Transparent, Child = host, Height = 34 };
+        var b = new Button { Content = plate, Style = _bare, Margin = new Thickness(0, 1, 0, 1), HorizontalContentAlignment = HorizontalAlignment.Stretch, FocusVisualStyle = Ring(8), ToolTip = name };
         AutomationName(b, name);
         b.MouseEnter += (_, _) => { if (on) return; plate.Background = Faint; label.Foreground = icon.Foreground = Text; };
         b.MouseLeave += (_, _) => { if (on) return; plate.Background = Brushes.Transparent; label.Foreground = icon.Foreground = Dim; };
@@ -401,20 +425,26 @@ public sealed partial class PreferencesWindow : Window
             var s = sec;
             string label = Loc.T(name);
             if (sec == Sec.Updates && _notch.UpdateAvailable) label += "  •";
-            _nav.Children.Add(NavButton(glyph, label, _query.Length == 0 && sec == _sec, () =>
+            bool selected = _query.Length == 0 && sec == _sec;
+            var item = NavButton(glyph, label, selected, () =>
             {
+                if (_sec == s && _query.Length == 0) { _scroll.ScrollToTop(); return; }
                 _sec = s;
                 if (_query.Length > 0) _search.Text = ""; else { RenderNav(); RenderContent(); }
-            }));
+            });
+            _nav.Children.Add(item);
+            if (selected) item.Loaded += (_, _) => item.BringIntoView();
         }
     }
 
     void RenderContent(double keepAt = -1)
     {
+        _searchDelay.Stop();
+        _choiceRows = null;
         _content.Children.Clear();
         BeginAnimation(SmoothOffsetProperty, null);
         _scrollAnimating = false;
-        if (_query.Length > 0) { RenderSearch(); _scroll.ScrollToTop(); Enter(); return; }
+        if (_query.Length > 0) { RenderSearch(); _scroll.ScrollToTop(); return; }
         if (!Sections.Any(x => x.Sec == _sec)) _sec = Sec.General;
         var (_, _, name, sub) = Sections.First(x => x.Sec == _sec);
         Header(Loc.T(name), Loc.T(sub));
@@ -440,7 +470,6 @@ public sealed partial class PreferencesWindow : Window
         if (keepAt >= 0)
         {
             // the same section drawn again (a theme, a size, an order changed): it stays where you were, no entrance
-            _content.UpdateLayout();
             _scroll.ScrollToVerticalOffset(keepAt);
             return;
         }
@@ -500,11 +529,12 @@ public sealed partial class PreferencesWindow : Window
     /// <summary>A section slides in.</summary>
     void Enter()
     {
+        if (_notch.ReduceMotion) return;
         var shift = new TranslateTransform();
         _content.RenderTransform = shift;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-        _content.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(155)) { EasingFunction = ease });
+        _content.BeginAnimation(OpacityProperty, new DoubleAnimation(0.65, 1, TimeSpan.FromMilliseconds(130)) { FillBehavior = FillBehavior.Stop });
     }
 
 
@@ -2336,7 +2366,14 @@ public sealed partial class PreferencesWindow : Window
         e.Handled = true;
         if (!_scrollAnimating) _scrollTarget = _scroll.VerticalOffset;
         _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9, 0, _scroll.ScrollableHeight);
-        var glide = new DoubleAnimation(_scroll.VerticalOffset, _scrollTarget, TimeSpan.FromMilliseconds(280)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        if (_notch.ReduceMotion || Math.Abs(e.Delta) < 60)
+        {
+            BeginAnimation(SmoothOffsetProperty, null);
+            _scrollAnimating = false;
+            _scroll.ScrollToVerticalOffset(_scrollTarget);
+            return;
+        }
+        var glide = new DoubleAnimation(_scroll.VerticalOffset, _scrollTarget, TimeSpan.FromMilliseconds(165)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         glide.Completed += (_, _) => _scrollAnimating = false;
         _scrollAnimating = true;
         BeginAnimation(SmoothOffsetProperty, glide);

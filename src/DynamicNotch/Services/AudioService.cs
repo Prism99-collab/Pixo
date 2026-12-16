@@ -654,16 +654,26 @@ public sealed class AudioService : IMMNotificationClient
     readonly Dictionary<string, List<AudioSessionControl>> _mix = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, float> _mixPending = new();
     int _mixBusy;
+    // Opening, refreshing and closing queue work on different pool threads.
+    // An old close must never release a newer view's live volume controls.
+    int _mixRequest;
 
     /// <summary>
     /// Every app with a sound session on the current output (one entry per app, however many sessions it has),
     /// plus Windows' own system sounds. Read off the UI thread; the sessions are kept for the volume writes.
     /// </summary>
-    public Task<List<MixerApp>> MixerAppsAsync() => Task.Run(() =>
+    public Task<List<MixerApp>> MixerAppsAsync()
+    {
+        int request = Interlocked.Increment(ref _mixRequest);
+        return Task.Run(() => ReadMixer(request));
+    }
+
+    List<MixerApp> ReadMixer(int request)
     {
         var result = new List<MixerApp>();
         lock (_mixGate)
         {
+            if (request != Volatile.Read(ref _mixRequest)) return result;
             ReleaseMix();
             try
             {
@@ -712,7 +722,7 @@ public sealed class AudioService : IMMNotificationClient
             catch { }
         }
         return result;
-    });
+    }
 
     /// <summary>Called continuously while a mixer slider is dragged; only each app's latest value is written.</summary>
     public void SetMixerVolume(string key, float v)
@@ -755,7 +765,15 @@ public sealed class AudioService : IMMNotificationClient
     });
 
     /// <summary>The mixer was closed: let go of the sessions.</summary>
-    public void ReleaseMixer() => Task.Run(() => { lock (_mixGate) ReleaseMix(); });
+    public void ReleaseMixer()
+    {
+        int request = Interlocked.Increment(ref _mixRequest);
+        _ = Task.Run(() =>
+        {
+            lock (_mixGate)
+                if (request == Volatile.Read(ref _mixRequest)) ReleaseMix();
+        });
+    }
 
     void ReleaseMix()
     {

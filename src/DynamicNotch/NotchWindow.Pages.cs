@@ -58,7 +58,7 @@ public partial class NotchWindow
         {
             if (_stopwatch) return SwElapsed;
             var l = _timerRunning ? _timerEnd - DateTime.UtcNow : _timerLeft;
-            return l < TimeSpan.Zero ? TimeSpan.Zero : l;
+            return CountdownDisplay(l);
         }
     }
     DateTime _timerEnd;
@@ -224,6 +224,8 @@ public partial class NotchWindow
     void GoToPage(int page, double velocity = 0, bool instant = false)
     {
         page = Math.Clamp(page, 0, PageNames.Length - 1);
+        bool silent = instant;
+        if (!SystemParameters.ClientAreaAnimation) instant = true;
         BusyWith($"page {_page} to {page}: leaving");
         if (PageHidden(page)) page = PageHidden(_page) ? 0 : _page; // switched off in Preferences
         bool changed = page != _page;
@@ -231,6 +233,7 @@ public partial class NotchWindow
         int dir = PagePos(page) > PagePos(_page) ? 1 : -1;
         if (changed) HideTip();
         if (changed && _page == 2) CloseStrainLog();
+        if (changed && _page == PhonePage) PhBreathe(false);
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
         if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
         if (changed && _page == CallsPage && _call != null) _leftCallsPage = true; // you moved on: the next opening stays where you are
@@ -327,7 +330,7 @@ public partial class NotchWindow
         // the same light tick as the Work page's side bar, for every page; passing through, a softer one whose pitch
         // climbs with the page (it never piles up)
         BusyWith($"page {page}: its sound");
-        if (changed && !instant) { if (quick) ScrollSound(PagePos(page) / Math.Max(1.0, PageNames.Length - 1)); else FeelSound(Services.Sfx.Cue.Tap); }
+        if (changed && !silent) { if (quick) ScrollSound(PagePos(page) / Math.Max(1.0, PageNames.Length - 1)); else FeelSound(Services.Sfx.Cue.Tap); }
         if (page != 0) { ShowDevices(false); CloseRadioSheet(); }
         if (page != CallsPage) CloseCallSheet(instant: true); // its Esc hook goes with it (it would take Esc on any page)
         BusyWith("");
@@ -818,6 +821,7 @@ public partial class NotchWindow
         BusyWith($"page {page} shown: mic light"); MicLive(page == 0);
         BusyWith($"page {page} shown: its content");
         if (page == 2) UpdateTimerUi();
+        if (page != 3) ++_recentRender;
         if (page == 3) { RenderClipboard(); _shelfTab = _shelf.Count > 0; RenderShelfOrRecent(); } // the shelf first when something is kept
         if (page == 4) OnColorsShown();
         if (page == 5) { SyncSettingsPage(); SyncSmartPage(); }
@@ -1196,7 +1200,7 @@ public partial class NotchWindow
 
     void SetTimerMode(bool breakTime)
     {
-        if (!_stopwatch && breakTime == _timerBreak && !_timerRunning) return;
+        if (!_stopwatch && breakTime == _timerBreak) return;
         _stopwatch = false;
         _timerBreak = breakTime;
         _ringLit = false;
@@ -1223,6 +1227,7 @@ public partial class NotchWindow
         int i = 0;
         foreach (var chip in TimerChips.Children.OfType<Button>())
         {
+            chip.FontSize = presets[i] >= 100 ? 9.5 : 11;
             chip.Tag = presets[i];
             chip.Content = presets[i++].ToString();
         }
@@ -1349,17 +1354,16 @@ public partial class NotchWindow
         if (left < TimeSpan.Zero) left = TimeSpan.Zero;
         var accent = TimerBrush;
         var el = SwElapsed;
-        SetDigits(TimerText, FormatTimer(_stopwatch ? el : left));
-        bool started0 = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
+        SetDigits(TimerText, FormatTimer(_stopwatch ? el : CountdownDisplay(left)));
+        bool started = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
         // Keep the figures legible while the dial changes mode.
         TimerText.Foreground = _cyber && _timerRunning ? accent : Brushes.White;
         TimerRing.Fine = !_cyber;
         TimerBezel.Visibility = Visibility.Visible;
         // the ring drains as time runs out (the stopwatch: a full ring once it's going)
         if (_cyber) TimerRing.RingBrush = accent;
-        else PaintTimerRing(_ringLit || _timerRunning || started0);
+        else PaintTimerRing(_ringLit || _timerRunning || started);
         TimerRing.AnimateTo(_stopwatch ? (el > TimeSpan.Zero ? 1 : 0) : left.TotalSeconds / Math.Max(1, _timerTotal.TotalSeconds));
-        bool started = _stopwatch ? el > TimeSpan.Zero : left < _timerTotal;
         // the bezel: once started, the ticks still ahead in the timer's colour, the ones gone faint
         // (the stopwatch: the minute's seconds light up one by one, like a hand going round)
         TimerBezel.TickBrush = _cyber ? accent : TimerRing.RingBrush;
@@ -1404,6 +1408,11 @@ public partial class NotchWindow
         AwakeTile.Label = Loc.T(on ? "Awake" : "Keep awake");
         AwakeSub.Text = on ? Loc.T("Screen stays on") : Loc.T("Off");
     }
+
+    // Keep the dial and the closed notch on the same second. Only a countdown
+    // rounds up. Elapsed times advance when a second has actually passed.
+    static TimeSpan CountdownDisplay(TimeSpan left) =>
+        left <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Ceiling(left.TotalSeconds));
 
     static string FormatTimer(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{(int)t.TotalMinutes:00}:{t.Seconds:00}";
@@ -1487,25 +1496,46 @@ public partial class NotchWindow
         el.BeginAnimation(OpacityProperty, a);
     }
 
+    int _recentRender;
+    string? _recentPainted;
+
     async Task RenderFilesAsync()
     {
+        int generation = ++_recentRender;
         // the newest 50, minus those you've hidden (asked for a few more so hiding doesn't shorten the list)
         var hidden = new HashSet<string>(_settings.RecentHidden, StringComparer.OrdinalIgnoreCase);
         var files = (await _files.RecentAsync(Math.Min(400, RecentShown + hidden.Count))).Where(f => !hidden.Contains(f.FullName)).Take(RecentShown).ToList();
+        if (generation != _recentRender || _shelfTab) return;
         _recentPaths = files.Select(f => f.FullName).ToList();
         if (!_shelfTab) ShelfClear.Visibility = files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var items = await Task.Run(() => files.Select(f => (File: f, Icon: IconHelper.ForFile(f.FullName))).ToList());
+        var style = $"{Skin.Key}|{_accent}|{Loc.Lang}|{DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute}|" +
+            string.Join("|", files.Select(f => $"{f.FullName}:{f.LastWriteTimeUtc.Ticks}"));
+        if (_recentPainted == style) return;
+        _recentPainted = null;
         FilesList.Children.Clear();
-        if (items.Count == 0)
+        if (files.Count == 0)
         {
             FilesList.Children.Add(ClipEmptyState(Loc.T("No new files"), Loc.T("New downloads, screenshots and desktop files appear here.")));
+            _recentPainted = style;
             return;
         }
-        foreach (var (file, icon) in items)
+
+        // Paint the first viewport immediately. Shell icons and thumbnails can
+        // involve a slow disk. Never let an older request replace a newer list.
+        var icons = new List<(string Path, Border Target)>();
+        foreach (var file in files)
         {
+            if (icons.Count > 0 && icons.Count % 6 == 0)
+            {
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
+                if (generation != _recentRender) return;
+            }
             string path = file.FullName;
             var (nice, tag) = NiceFileName(file.Name, file.LastWriteTime);
-            var row = ClipLine(new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(4), Background = IconBrush(icon) }, nice, tag, ShortAgo(file.LastWriteTime),
+            var icon = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(_cyber ? 0 : 5),
+                Background = (Brush)FindResource("Tile"), Child = Glyph("\uE8A5", 11, DimBrush) };
+            icons.Add((path, icon));
+            var row = ClipLine(icon, nice, tag, ShortAgo(file.LastWriteTime),
                 ClipAction("\uE838", Loc.T("Show in folder"), () => Launch("explorer.exe", $"/select,\"{path}\"")),
                 ClipAction("\uE711", Loc.T("Hide from Recent (the file stays)"), () => HideRecent(path), DimBrush));
             var btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = ClipRowHeight + 2,
@@ -1528,7 +1558,23 @@ public partial class NotchWindow
             };
             FilesList.Children.Add(btn);
         }
-        ClipCascade(FilesList);
+        foreach (var batch in icons.Chunk(6))
+        {
+            var images = await Task.Run(() => batch.Select(item =>
+            {
+                try { return IconHelper.ForFile(item.Path); }
+                catch { return null; }
+            }).ToArray());
+            if (generation != _recentRender) return;
+            for (int i = 0; i < batch.Length; i++)
+            {
+                if (images[i] is not { IsFrozen: true } image) continue;
+                var icon = batch[i].Target;
+                icon.Child = null;
+                icon.Background = IconBrush(image);
+            }
+        }
+        _recentPainted = style;
     }
 
     const int RecentShown = 50;

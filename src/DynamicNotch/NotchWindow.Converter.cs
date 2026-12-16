@@ -114,7 +114,7 @@ public partial class NotchWindow
         var s = _cv!;
         if (CvMoney) return s.Cur;
         var cat = Converter.Find(s.Cat) ?? Converter.Categories[0];
-        if (!s.Pairs.TryGetValue(cat.Key, out var p) || p.Length != 2 || Converter.Find(cat.Key, p[0]) == null || Converter.Find(cat.Key, p[1]) == null)
+        if (!s.Pairs.TryGetValue(cat.Key, out var p) || p is not { Length: 2 } || Converter.Find(cat.Key, p[0]) == null || Converter.Find(cat.Key, p[1]) == null)
             s.Pairs[cat.Key] = p = new[] { cat.From, cat.To };
         return p;
     }
@@ -137,7 +137,7 @@ public partial class NotchWindow
         _cvBuiltFor = Skin.Key + "|" + _accent;
         _cvPage.Children.Clear();
         _cvSheet = null;
-        var root = new Grid { Margin = new Thickness(14, 2, 14, 6) };
+        var root = new Grid { Margin = new Thickness(20, 2, 20, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(18) });
@@ -190,15 +190,15 @@ public partial class NotchWindow
         // the body: on the left one big number and the unit it is in (chips); on the right what it makes,
         // the unit you want first and big, every other one under it, all following as you type
         _cvBody = new Grid { Margin = new Thickness(0, 8, 0, 6) };
-        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
-        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
+        _cvBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         _cvBody.ColumnDefinitions.Add(new ColumnDefinition());
 
         var input = new TextBox
         {
-            FontFamily = ThemeText, FontSize = 30, Foreground = Frozen(CvInk), CaretBrush = Frozen(CvAcc), SelectionBrush = Frozen(CvAcc),
+            FontFamily = ThemeText, FontSize = 26, Foreground = Frozen(CvInk), CaretBrush = Frozen(CvAcc), SelectionBrush = Frozen(CvAcc),
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), FocusVisualStyle = null,
-            MaxLength = 24, Margin = new Thickness(14, 6, 12, 4),
+            MaxLength = 24, Margin = new Thickness(10, 8, 10, 7),
         };
         Typography.SetNumeralAlignment(input, FontNumeralAlignment.Tabular);
         input.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(input); };
@@ -212,13 +212,13 @@ public partial class NotchWindow
             double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 10 : 1;
             v = Math.Round(v + (e.Delta > 0 ? step : -step), 6);
             if (v < 0 && (CvMoney || _cv?.Cat != "Temperature")) v = 0; // (only temperatures go below zero)
-            input.Text = CvMoney ? CvMoneyText(v) : Converter.Format(v);
+            input.Text = CvMoney ? Converter.Money(v, group: false) : Converter.Format(v);
             input.CaretIndex = input.Text.Length;
         };
         _cvLeft = input;
 
         // the units it can be in, as chips (currencies: the usual ones, and More for the rest)
-        var from = new WrapPanel { Margin = new Thickness(10, 0, 6, 6) };
+        var from = new WrapPanel { Margin = new Thickness(10, 0, 6, 0) };
         if (CvMoney)
         {
             var codes = new[] { pair[0] }.Concat(CvQuickCurrencies().Where(k => _cvRates == null || _cvRates.PerEur.ContainsKey(k))).Distinct().Take(10);
@@ -235,7 +235,7 @@ public partial class NotchWindow
                 string k = u.Key;
                 from.Children.Add(CvUnitChip(CvSym(k), k == pair[0], Loc.T(u.Name), () => CvPick(0, k)));
             }
-        var fromScroll = new ScrollViewer { Content = from, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        var fromScroll = new ScrollViewer { Content = from, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
         var left = new DockPanel();
         DockPanel.SetDock(input, Dock.Top);
         left.Children.Add(input);
@@ -243,15 +243,18 @@ public partial class NotchWindow
         var card = new Border
         {
             Child = left, CornerRadius = new CornerRadius(_cyber ? 0 : 14), Cursor = Cursors.IBeam,
-            Background = Frozen(_cyber ? Color.FromArgb(0x90, 0x00, 0x00, 0x00) : A(CvInk, 0x07)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : CvLine), BorderThickness = new Thickness(1),
+            Background = Frozen(_cyber ? Color.FromArgb(0x90, 0x00, 0x00, 0x00) : A(CvInk, 0x0E)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : CvLine), BorderThickness = new Thickness(1),
         };
         card.MouseLeftButtonDown += (_, e) => { _maybeSwipe = false; BeginWorkTyping(input); input.CaretIndex = input.Text.Length; e.Handled = true; };
+        var edge = card.BorderBrush;
+        input.GotKeyboardFocus += (_, _) => card.BorderBrush = Frozen(A(CvAcc, 0xAA));
+        input.LostKeyboardFocus += (_, _) => card.BorderBrush = edge;
         if (_cyber) NeonCorner(card, 7, 0);
         _cvBody.Children.Add(card);
 
         // the right side: the unit you want (a click on its name opens the full list), copy and swap beside it
         var right = new DockPanel();
-        var hero = new Grid { Margin = new Thickness(2, 0, 0, 4) };
+        var hero = new Grid { Margin = new Thickness(4, 1, 0, 4) };
         hero.ColumnDefinitions.Add(new ColumnDefinition());
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -259,14 +262,15 @@ public partial class NotchWindow
         hero.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var unitName = new TextBlock { Text = CvMoney ? pair[1] + (Fx.NameOf(pair[1]) is { Length: > 0 } nm ? " · " + nm : "") : CvName(pair[1]), FontFamily = ThemeText, FontSize = 10.5, Foreground = Frozen(CvSoft), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         var chevron = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 7, Foreground = Frozen(CvSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 1, 0, 0) };
-        var pick = new StackPanel { Orientation = Orientation.Horizontal, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = Loc.T(CvMoney ? "Pick a currency" : "Pick a unit"), Children = { unitName, chevron } };
+        DockPanel.SetDock(chevron, Dock.Right);
+        var pick = new DockPanel { Height = 20, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = Loc.T(CvMoney ? "Pick a currency" : "Pick a unit"), Children = { chevron, unitName } };
         pick.MouseEnter += (_, _) => unitName.Foreground = Frozen(CvInk);
         pick.MouseLeave += (_, _) => unitName.Foreground = Frozen(CvSoft);
         pick.MouseLeftButtonDown += (_, e) => e.Handled = true;
         pick.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); CvOpenSheet(1); };
         Grid.SetColumnSpan(pick, 3);
         hero.Children.Add(pick);
-        _cvHero = new TextBlock { FontFamily = ThemeText, FontSize = 26, FontWeight = FontWeights.Medium, Foreground = Frozen(CvInk), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        _cvHero = new TextBlock { Height = 36, FontFamily = ThemeText, FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Frozen(CvInk), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(_cvHero, FontNumeralAlignment.Tabular);
         Grid.SetRow(_cvHero, 1);
         hero.Children.Add(_cvHero);
@@ -297,7 +301,7 @@ public partial class NotchWindow
             FeelSound(Services.Sfx.Cue.Tap);
             var p = CvPair();
             (p[0], p[1]) = (p[1], p[0]);
-            if (!string.IsNullOrEmpty(_cvOut)) _cv.Value = _cvOut; // (the number you saw on the right is now the one you have)
+            if (!string.IsNullOrEmpty(_cvOut)) _cv.Value = _cvOut.Replace(",", ""); // (the number you saw on the right is now the one you have)
             _cvSpin = true;
             CvSaveSoon();
             RebuildConverterPage();
@@ -308,7 +312,7 @@ public partial class NotchWindow
         if (_cvSpin)
         {
             _cvSpin = false;
-            if (!Eco) spin.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(-180, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            if (!ReduceMotion) spin.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(-180, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
         }
         DockPanel.SetDock(hero, Dock.Top);
         right.Children.Add(hero);
@@ -323,7 +327,7 @@ public partial class NotchWindow
             : (Converter.Find(_cv.Cat)?.Units ?? Array.Empty<Converter.Unit>()).Select(u => u.Key);
         foreach (var key in others.Where(k => k != pair[0] && k != pair[1]))
             _cvList.Children.Add(CvResultRow(key));
-        right.Children.Add(new ScrollViewer { Content = _cvList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly });
+        right.Children.Add(new ScrollViewer { Content = _cvList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly });
         Grid.SetColumn(right, 2);
         _cvBody.Children.Add(right);
 
@@ -407,7 +411,7 @@ public partial class NotchWindow
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var name = new TextBlock { Text = CvMoney ? key : CvName(key), FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(CvSoft), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = CvMoney && Fx.NameOf(key) is { Length: > 0 } n ? n : null };
-        var value = new TextBlock { FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(CvInk), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        var value = new TextBlock { MaxWidth = 122, TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = ThemeText, FontSize = 12, Foreground = Frozen(CvInk), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
         Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
         var sign = new Run(CvMoney ? "" : " " + CvSym(key)) { Foreground = Frozen(CvSoft), FontSize = 10.5 };
         value.Inlines.Add(new Run());
@@ -415,7 +419,7 @@ public partial class NotchWindow
         Grid.SetColumn(value, 1);
         row.Children.Add(name);
         row.Children.Add(value);
-        var b = new Border { Child = row, Height = 24, Padding = new Thickness(6, 0, 6, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Cursor = Cursors.Hand, Tag = (key, (Run)value.Inlines.FirstInline) };
+        var b = new Border { Child = row, Height = 28, Padding = new Thickness(6, 0, 6, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Cursor = Cursors.Hand, Tag = (key, (Run)value.Inlines.FirstInline) };
         b.MouseEnter += (_, _) => { b.Background = Frozen(A(CvInk, 0x0A)); name.Foreground = Frozen(CvInk); };
         b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; name.Foreground = Frozen(CvSoft); };
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;
@@ -438,7 +442,7 @@ public partial class NotchWindow
     string CvTo(string a, string b, double v)
     {
         double? r = CvMoney ? (_cvRates is { } rates ? Fx.Convert(rates, a, b, v) : null) : Converter.Convert(_cv!.Cat, a, b, v);
-        return r is double d && double.IsFinite(d) ? (CvMoney ? CvMoneyText(d) : Converter.Format(d)) : "";
+        return r is double d && double.IsFinite(d) ? (CvMoney ? Converter.Money(d) : Converter.Format(d)) : "";
     }
 
     /// <summary>Works the typed number out in every unit on the page, and says what one unit is worth.</summary>
@@ -447,16 +451,24 @@ public partial class NotchWindow
         if (_cvLeft == null || _cv == null) return;
         var p = CvPair();
         bool ok = Converter.TryParse(_cvLeft.Text, out var v);
-        if (ok) { _cv.Value = _cvLeft.Text; CvSaveSoon(); }
+        if (ok && _cv.Value != _cvLeft.Text) { _cv.Value = _cvLeft.Text; CvSaveSoon(); }
+        _cvLeft.FontSize = _cvLeft.Text.Length switch { > 15 => 14, > 11 => 18, > 9 => 22, _ => 26 };
         _cvOut = ok ? CvTo(p[0], p[1], v) : "";
         if (_cvHero != null)
         {
+            _cvHero.FontSize = _cvOut.Length switch { > 14 => 13, > 11 => 16, > 9 => 20, _ => 25 };
             _cvHero.Text = _cvOut.Length > 0 ? _cvOut : "—";
             _cvHero.ToolTip = _cvOut.Length > 0 ? _cvOut : null; // (a long number is cut: the whole of it on hover)
         }
         if (_cvList != null)
             foreach (var row in _cvList.Children.OfType<FrameworkElement>())
-                if (row.Tag is ValueTuple<string, Run> t) t.Item2.Text = ok ? CvTo(p[0], t.Item1, v) : "";
+                if (row.Tag is ValueTuple<string, Run> t)
+                {
+                    string text = ok ? CvTo(p[0], t.Item1, v) : "";
+                    if (t.Item2.Text == text) continue;
+                    t.Item2.Text = text;
+                    row.ToolTip = text.Length > 0 ? text + " " + CvName(t.Item1) : null;
+                }
         CvShowNote();
     }
 
@@ -480,9 +492,6 @@ public partial class NotchWindow
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (on) return; FeelSound(Services.Sfx.Cue.Tap); pick(); };
         return b;
     }
-
-    /// <summary>Money as people write it: two decimals at most, thousands apart ("12,480.5"); tiny amounts keep their digits.</summary>
-    static string CvMoneyText(double d) => Math.Abs(d) >= 1 ? Math.Round(d, 2).ToString("#,0.##", System.Globalization.CultureInfo.InvariantCulture) : Converter.Format(d);
 
     void CvShowNote()
     {
@@ -559,16 +568,31 @@ public partial class NotchWindow
         if (_cvBody?.Parent is not Border { Parent: Grid root } || _cv == null) return;
         if (_cvSheet != null) { root.Children.Remove(_cvSheet); _cvSheet = null; }
         var p = CvPair();
+        var sheet = new Grid();
         var wrap = new WrapPanel();
-        void Fill(string find)
+        var items = new Dictionary<string, Border>();
+        int generation = 0;
+        async void Fill(string find)
         {
+            int current = ++generation;
             wrap.Children.Clear();
             if (CvMoney)
             {
                 var codes = CvQuickCurrencies().Concat((_cvRates?.PerEur.Keys ?? Enumerable.Empty<string>()).OrderBy(k => k, StringComparer.Ordinal)).Distinct()
                     .Where(k => _cvRates?.PerEur.ContainsKey(k) ?? CvFirstCurrencies.Contains(k));
                 if (find.Length > 0) codes = codes.Where(k => k.Contains(find, StringComparison.OrdinalIgnoreCase) || Fx.NameOf(k).Contains(find, StringComparison.OrdinalIgnoreCase));
-                foreach (var code in codes) wrap.Children.Add(CvCurrencyItem(code, code == p[side], () => CvPick(side, code)));
+                foreach (var code in codes)
+                {
+                    if (!items.TryGetValue(code, out var item))
+                        items[code] = item = CvCurrencyItem(code, code == p[side], () => CvPick(side, code));
+                    wrap.Children.Add(item);
+                    if (code == p[side] && current == 1 && wrap.IsLoaded) item.BringIntoView();
+                    if (wrap.Children.Count % 18 == 0)
+                    {
+                        await Dispatcher.Yield(DispatcherPriority.Background);
+                        if (current != generation || !ReferenceEquals(_cvSheet, sheet)) return;
+                    }
+                }
                 if (wrap.Children.Count == 0) wrap.Children.Add(new TextBlock { Text = "—", FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(CvSoft), Margin = new Thickness(4, 6, 0, 0) });
             }
             else
@@ -578,9 +602,7 @@ public partial class NotchWindow
                     wrap.Children.Add(CvChip(Loc.T(u.Name), k == p[side], () => CvPick(side, k)).Also(c => c.Margin = new Thickness(0, 0, 4, 4)));
                 }
         }
-        Fill("");
 
-        var sheet = new Grid();
         void Close() { root.Children.Remove(sheet); if (ReferenceEquals(_cvSheet, sheet)) _cvSheet = null; EndWorkTyping(giveBack: true); }
         var close = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(_cyber ? 0 : 12), Cursor = Cursors.Hand, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, ToolTip = Loc.T("Close"),
             Child = new TextBlock { Text = "", FontFamily = CvIcons, FontSize = 9, Foreground = Frozen(CvSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
@@ -621,7 +643,7 @@ public partial class NotchWindow
         }
         Grid.SetColumn(close, 2);
         head.Children.Add(close);
-        var list = new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        var list = new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
         list.Loaded += (_, _) => wrap.Children.OfType<FrameworkElement>().FirstOrDefault(c => c.Tag is string t && t == p[side])?.BringIntoView();
         var body = new DockPanel();
         DockPanel.SetDock(head, Dock.Top);
@@ -637,7 +659,8 @@ public partial class NotchWindow
         Panel.SetZIndex(sheet, 10);
         root.Children.Add(sheet);
         _cvSheet = sheet;
-        if (!Eco)
+        Fill("");
+        if (!ReduceMotion)
         {
             sheet.Opacity = 0;
             sheet.RenderTransform = new TranslateTransform(0, 6);
@@ -653,10 +676,10 @@ public partial class NotchWindow
         var name = Fx.NameOf(code);
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(new TextBlock { Text = code, FontFamily = ThemeText, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = Frozen(CvInk), Width = 30 });
-        if (name.Length > 0) row.Children.Add(new TextBlock { Text = name, FontFamily = ThemeText, FontSize = 10.5, Foreground = Frozen(CvSoft), MaxWidth = 84, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 0, 0, 0) });
+        if (name.Length > 0) row.Children.Add(new TextBlock { Text = name, FontFamily = ThemeText, FontSize = 11, Foreground = Frozen(CvSoft), MaxWidth = 125, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 0, 0, 0) });
         var b = new Border
         {
-            Child = row, Width = 126, Height = 26, Padding = new Thickness(8, 0, 6, 0), Margin = new Thickness(0, 0, 4, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Tag = code,
+            Child = row, Width = 180, Height = 30, Padding = new Thickness(8, 0, 6, 0), Margin = new Thickness(0, 0, 4, 4), CornerRadius = new CornerRadius(_cyber ? 0 : 7), Cursor = Cursors.Hand, Tag = code,
             Background = on ? Frozen(A(CvInk, 0x16)) : Brushes.Transparent, BorderBrush = on ? Frozen(CvLine) : Brushes.Transparent, BorderThickness = new Thickness(1),
             ToolTip = name.Length > 0 ? name : null,
         };

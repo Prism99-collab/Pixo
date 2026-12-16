@@ -42,7 +42,8 @@ public partial class NotchWindow
         public DateTime At = DateTime.Now;
         [System.Text.Json.Serialization.JsonIgnore] public Grab.State St = new();
         [System.Text.Json.Serialization.JsonIgnore] public CancellationTokenSource? Cts;
-        [System.Text.Json.Serialization.JsonIgnore] public bool Pending;
+        [System.Text.Json.Serialization.JsonIgnore] public int Pending;
+        [System.Text.Json.Serialization.JsonIgnore] public bool? IsFolder;
         [System.Text.Json.Serialization.JsonIgnore] public DlRowParts? Ui;
     }
 
@@ -67,7 +68,9 @@ public partial class NotchWindow
     }
 
     List<DlJob> _dlJobs = new();
-    bool _dlLoaded;
+    bool _dlLoading;
+    string _dlDraft = "";
+    ScrollViewer? _dlScroll;
     Grid? _dlPage;
     StackPanel? _dlList;
     TextBlock? _dlTotal, _dlClear;
@@ -119,8 +122,7 @@ public partial class NotchWindow
     Grid BuildDownloadsPage()
     {
         _dlPage = new Grid { Width = PageWidth, Height = 216 };
-        DlLoad();
-        DlRender();
+
         return _dlPage;
     }
 
@@ -133,10 +135,21 @@ public partial class NotchWindow
     uint _dlClipboard;
     string DownloadLayout => $"{Skin.Key}|{_accent}|{Loc.Lang}|{DlMode}|{DlFolder}|{_settings.DlPage}|{_settings.DlQuality}|{_settings.DlAudio}|{_settings.DlLargeImages}";
 
-    void OnDownloadsShown()
+    async void OnDownloadsShown()
     {
+        if (_dlLoading) return;
+        if (_dlLayout == null)
+        {
+            _dlLoading = true;
+            _dlJobs = await Task.Run(DlLoad);
+            _dlLoading = false;
+        }
         if (_dlLayout != DownloadLayout) DlRender();
-        else if (_dlClipboard == 0 || _dlClipboard != GetClipboardSequenceNumber()) DlOffer();
+        else
+        {
+            if (_dlClipboard == 0 || _dlClipboard != GetClipboardSequenceNumber()) DlOffer();
+            foreach (var job in _dlJobs.Where(j => j.Status == "running" && j.Ui != null)) DlPaint(job);
+        }
     }
 
     string DlFolder => string.IsNullOrWhiteSpace(_settings.DlFolder)
@@ -147,16 +160,15 @@ public partial class NotchWindow
 
     // ───────────── the list, kept ─────────────
 
-    void DlLoad()
+    static List<DlJob> DlLoad()
     {
-        if (_dlLoaded) return;
-        _dlLoaded = true;
         try
         {
             if (File.Exists(DlStore) && JsonSerializer.Deserialize<List<DlJob>>(File.ReadAllText(DlStore), DlJson) is { } kept)
-                _dlJobs = kept.Where(j => j.Status is "done" or "failed" or "stopped" && j.Url.Length > 0).Take(200).ToList();
+                return kept.Where(j => j != null && j.Status is "done" or "failed" or "stopped" && !string.IsNullOrWhiteSpace(j.Url) && j.File != null && j.Thumb != null).Take(200).ToList();
         }
         catch (Exception ex) { AppLog.Write("downloads: list unreadable: " + ex.Message); }
+        return new();
     }
 
     void DlSave()
@@ -167,13 +179,14 @@ public partial class NotchWindow
 
     // ───────────── drawing ─────────────
 
-    void DlRender()
+    void DlRender(bool showFirst = false)
     {
         if (_dlPage == null) return;
+        double offset = showFirst ? 0 : _dlScroll?.VerticalOffset ?? 0;
         _dlLayout = DownloadLayout;
         _dlPage.Children.Clear();
         foreach (var j in _dlJobs) j.Ui = null;
-        var root = new Grid { Margin = new Thickness(14, 2, 14, 6) };
+        var root = new Grid { Margin = new Thickness(20, 2, 20, 5) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
@@ -213,12 +226,25 @@ public partial class NotchWindow
 
         // the downloads, newest first
         _dlList = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var scroll = new ScrollViewer { Content = _dlList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        var scroll = _dlScroll = new ScrollViewer { Content = _dlList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
         Grid.SetRow(scroll, 3);
         root.Children.Add(scroll);
-        DlOffer();
+        if (_page == DownloadsPage) DlOffer(); else _dlClipboard = 0;
         if (_dlJobs.Count == 0) DlEmpty();
-        else foreach (var j in _dlJobs) _dlList.Children.Add(DlRow(j));
+        else
+        {
+            var list = _dlList;
+            void Append(int count)
+            {
+                foreach (var j in _dlJobs.Where(j => j.Ui == null).Take(count)) list.Children.Add(DlRow(j));
+            }
+            Append(6 + (int)(offset / 50));
+            if (offset > 0) scroll.ScrollToVerticalOffset(offset);
+            scroll.ScrollChanged += (_, e) =>
+            {
+                if (_dlList == list && e.VerticalChange > 0 && scroll.ScrollableHeight - e.VerticalOffset < 125) Append(6);
+            };
+        }
         _dlPage.Children.Add(root);
         DlPaintTotal();
     }
@@ -228,17 +254,19 @@ public partial class NotchWindow
     {
         bool on = DlMode == key;
         var color = DlColor(key);
-        var icon = DlGlyph(glyph, 11, on ? color : DlSoft);
+        var icon = DlGlyph(glyph, 12, on ? color : DlSoft);
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { icon } };
         if (on)
         {
             var t = DlText(name, 11, DlInk, FontWeights.SemiBold);
+            t.MaxWidth = 76;
+            t.ToolTip = name;
             t.Margin = new Thickness(6, 0, 0, 0);
             row.Children.Add(t);
         }
         var b = new Border
         {
-            Child = row, Height = 26, MinWidth = 30, Padding = new Thickness(on ? 10 : 0, 0, on ? 11 : 0, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 8), Cursor = Cursors.Hand,
+            Child = row, Height = 26, MinWidth = 32, Padding = new Thickness(on ? 10 : 0, 0, on ? 11 : 0, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 8), Cursor = Cursors.Hand,
             Background = on ? Frozen(A(color, key == "auto" ? (byte)0x1A : (byte)0x26)) : Brushes.Transparent, ToolTip = on ? null : name,
         };
         if (!on)
@@ -283,7 +311,7 @@ public partial class NotchWindow
             Width = 34, Height = 34, CornerRadius = new CornerRadius(_cyber ? 0 : 17), Background = Frozen(A(color, 0x1E)), HorizontalAlignment = HorizontalAlignment.Center,
             Child = DlGlyph(DlGlyphFor(DlMode), 13, color),
         });
-        var hint = DlText(DlModeHint, 11, DlSoft);
+        var hint = DlText(DlModeHint, 12, DlSoft);
         hint.TextAlignment = TextAlignment.Center;
         hint.TextWrapping = TextWrapping.Wrap;
         hint.MaxWidth = 300;
@@ -356,12 +384,17 @@ public partial class NotchWindow
     Border DlCycle((string Key, string Name)[] options, Func<string> get, Action<string> set, string tip)
     {
         int At() => Math.Max(0, Array.FindIndex(options, o => o.Key == get()));
-        var value = DlText(options[At()].Name, 11, DlInk, FontWeights.Medium);
+        var value = DlText(options[At()].Name, 11.5, DlInk, FontWeights.Medium);
         var chev = DlGlyph("", 7.5, DlSoft);
         chev.Margin = new Thickness(7, 1, 0, 0);
         var b = new Border
         {
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { value, chev } }, Height = 30, Padding = new Thickness(11, 0, 10, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 10),
+            Child = new Viewbox
+            {
+                StretchDirection = StretchDirection.DownOnly, MaxWidth = 116,
+                Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { value, chev } },
+            },
+            Height = 30, Padding = new Thickness(11, 0, 10, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 10),
             Background = Frozen(A(DlInk, 0x08)), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, ToolTip = tip,
         };
         void Step(int d) { int i = (At() + d + options.Length) % options.Length; value.Text = options[i].Name; FeelSound(Services.Sfx.Cue.Tap); set(options[i].Key); }
@@ -462,16 +495,24 @@ public partial class NotchWindow
             Height = 26, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(6, 0, 4, 0), CornerRadius = new CornerRadius(_cyber ? 0 : 13), Cursor = Cursors.Hand,
             Background = Frozen(_cyber ? CyYellow : Color.FromRgb(0xF2, 0xF2, 0xF2)), Opacity = 0.3,
         };
-        void Go() { if (box.Text.Trim().Length == 0) return; FeelSound(Services.Sfx.Cue.Tap); string t = box.Text; box.Text = ""; EndWorkTyping(giveBack: true); DlStart(t); }
+        void Go()
+        {
+            if (string.IsNullOrWhiteSpace(box.Text)) return;
+            FeelSound(Services.Sfx.Cue.Tap);
+            DlStart(box.Text, submitted: true);
+        }
         go.MouseLeftButtonDown += (_, e) => e.Handled = true;
         go.MouseLeftButtonUp += (_, e) => { e.Handled = true; Go(); };
         Grid.SetColumn(go, 2);
         g.Children.Add(go);
         box.TextChanged += (_, _) =>
         {
+            _dlDraft = box.Text;
             ghost.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            go.BeginAnimation(OpacityProperty, new DoubleAnimation(box.Text.Trim().Length > 0 ? 1 : 0.3, TimeSpan.FromMilliseconds(Eco ? 1 : 150)));
+            go.BeginAnimation(OpacityProperty, new DoubleAnimation(box.Text.Trim().Length > 0 ? 1 : 0.3, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 150)));
         };
+        box.Text = _dlDraft;
+        box.CaretIndex = box.Text.Length;
         box.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(box); };
         box.PreviewKeyDown += (_, e) =>
         {
@@ -487,7 +528,7 @@ public partial class NotchWindow
 
     // ───────────── the downloads ─────────────
 
-    void DlStart(string text)
+    void DlStart(string text, bool submitted = false)
     {
         string url = text.Trim().Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
         if (url.Length == 0) return;
@@ -497,11 +538,12 @@ public partial class NotchWindow
             ShowOsd("downloads", "", null, Loc.T("That isn't a link"), text.Length > 60 ? text[..60] + "…" : text, null, glyphBrush: Orange, seconds: 2.4);
             return;
         }
+        if (submitted) { _dlDraft = ""; EndWorkTyping(giveBack: true); }
         string mode = DlMode;
         var job = new DlJob { Url = url, Mode = mode, Audio = mode == "audio", Title = DlHost(url), Kind = mode == "auto" ? "file" : mode };
         _dlJobs.Insert(0, job);
-        DlRender();
-        if (!Eco && job.Ui?.Row is { } row)
+        DlRender(showFirst: true);
+        if (!ReduceMotion && job.Ui?.Row is { } row)
         {
             var shift = new TranslateTransform(0, -8);
             row.RenderTransform = shift;
@@ -539,13 +581,19 @@ public partial class NotchWindow
             job.Status = "done";
             job.Kind = DlKindOf(job.File, job.Mode);
             job.Title = System.IO.Path.GetFileName(job.File);
-            try
+            // A directory of images can contain thousands of files, sometimes on a network drive.
+            (job.Count, job.Size, job.IsFolder) = await Task.Run(() =>
             {
-                if (Directory.Exists(job.File)) { var files = Directory.GetFiles(job.File); job.Count = files.Length; job.Size = files.Sum(f => new FileInfo(f).Length); }
-                else job.Size = new FileInfo(job.File).Length;
-            }
-            catch { }
-            // how long, how sharp (what the site said, else read from the file), and its picture
+                try
+                {
+                    if (!Directory.Exists(job.File)) return (0, new FileInfo(job.File).Length, false);
+                    long size = 0;
+                    int count = 0;
+                    foreach (var file in new DirectoryInfo(job.File).EnumerateFiles()) { count++; size += file.Length; }
+                    return (count, size, true);
+                }
+                catch { return (0, 0L, false); }
+            });
             var said = job.St;
             job.Duration = said.Duration;
             job.Height = said.Height;
@@ -563,6 +611,7 @@ public partial class NotchWindow
         if (job.Status != "done" && job.St.Title.Length > 0) job.Title = job.St.Title;
         job.At = DateTime.Now;
         job.Cts = null;
+        cts.Dispose();
         if (_dlJobs.Contains(job)) DlSave();
         DlPaint(job);
         DlPump();
@@ -581,11 +630,21 @@ public partial class NotchWindow
     /// <summary>Progress from the worker: drawn soon after (never more than once per frame per download).</summary>
     void DlReport(DlJob job)
     {
-        if (job.Pending) return;
-        job.Pending = true;
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, () => { job.Pending = false; DlPaint(job); });
+        if (Interlocked.Exchange(ref job.Pending, 1) != 0) return;
+        _ = PaintSoon();
+
+        async Task PaintSoon()
+        {
+            await Task.Delay(80).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                Interlocked.Exchange(ref job.Pending, 0);
+                if (job.Status == "running" && _page == DownloadsPage) DlPaint(job);
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        }
     }
 
+    /// <summary>Compact byte counts for transfer sizes and speeds.</summary>
     static string DlSize(double bytes) => bytes switch
     {
         < 1024 => $"{bytes:0} B",
@@ -616,15 +675,15 @@ public partial class NotchWindow
         g.Children.Add(ui.Tile);
 
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-        ui.Title = DlText("", 12, DlInk, FontWeights.Medium);
+        ui.Title = DlText("", 12, DlInk, FontWeights.SemiBold);
         words.Children.Add(ui.Title);
-        ui.Line = DlText("", 10.5, DlSoft);
+        ui.Line = DlText("", 11, DlSoft);
         ui.Line.Margin = new Thickness(0, 2, 0, 0);
         System.Windows.Documents.Typography.SetNumeralAlignment(ui.Line, FontNumeralAlignment.Tabular);
         words.Children.Add(ui.Line);
 
         // the bar: a slim line that fills, a small glowing head at its edge
-        ui.Bar = new Grid { Height = 9, Margin = new Thickness(0, 5, 0, 0) };
+        ui.Bar = new Grid { Height = 9, Margin = new Thickness(0, 2, 0, 0) };
         ui.Track = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), VerticalAlignment = VerticalAlignment.Center };
         ui.FillScale = new ScaleTransform(0, 1);
         ui.Fill = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), VerticalAlignment = VerticalAlignment.Center, RenderTransform = ui.FillScale, RenderTransformOrigin = new Point(0, 0.5) };
@@ -663,8 +722,8 @@ public partial class NotchWindow
         };
         ui.Row.SizeChanged += (_, e) => card.Clip = new RectangleGeometry(new Rect(new Size(Math.Max(0, e.NewSize.Width - 2), Math.Max(0, e.NewSize.Height - 2))), cr, cr);
         // the buttons show under the pointer (a running one's Stop always)
-        ui.Row.MouseEnter += (_, _) => { ui.Row.Background = Frozen(A(DlInk, 0x0C)); ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 120))); };
-        ui.Row.MouseLeave += (_, _) => { ui.Row.Background = DlRowRest(j); if (j.Status is not ("running" or "waiting")) ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 160))); };
+        ui.Row.MouseEnter += (_, _) => { ui.Row.Background = Frozen(A(DlInk, 0x0C)); ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 120))); };
+        ui.Row.MouseLeave += (_, _) => { ui.Row.Background = DlRowRest(j); if (j.Status is not ("running" or "waiting")) ui.Actions.BeginAnimation(OpacityProperty, new DoubleAnimation(0.72, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 160))); };
         ui.Actions.Opacity = j.Status is "running" or "waiting" ? 1 : 0;
         // done: a click opens it, a drag (up or down) takes it into any app or folder; sideways still turns the page
         ui.Row.PreviewMouseLeftButtonDown += (_, e) => { ui.Down = e.GetPosition(this); ui.Dragged = false; };
@@ -732,7 +791,7 @@ public partial class NotchWindow
     void DlPaint(DlJob j)
     {
         var ui = j.Ui;
-        if (ui == null) return;
+        if (ui == null) { DlPaintTotal(); return; }
         var st = j.St;
         string kind = j.Status == "running" && st.File.Length > 0 ? DlKindOf(st.File, j.Mode) : j.Kind;
         var color = j.Status == "failed" ? DlWarn : DlColor(kind);
@@ -805,18 +864,20 @@ public partial class NotchWindow
                 _ when gone => Loc.T("Moved or deleted since"),
                 _ => string.Join("  ·  ", new[]
                 {
-                    Directory.Exists(j.File) ? string.Format(Loc.T("{0} pictures"), j.Count) : System.IO.Path.GetExtension(j.File).TrimStart('.').ToUpperInvariant(),
+                    (j.IsFolder ??= Directory.Exists(j.File)) ? string.Format(Loc.T("{0} pictures"), j.Count) : System.IO.Path.GetExtension(j.File).TrimStart('.').ToUpperInvariant(),
                     j.Kind == "video" && j.Height > 0 ? (j.Height >= 2160 ? "4K" : $"{j.Height}p") : "",
                     j.Duration > 0 ? DlLength(j.Duration) : "",
                     j.Size > 0 ? DlSize(j.Size) : "", DlHost(j.Url),
                 }.Where(s => s.Length > 0)),
             };
+            ui.Line.ToolTip = ui.Line.Text;
             ui.Row.ToolTip = j.Status == "done" ? $"{j.File}\n{j.Url}\n{when}" : j.Url;
         }
 
         // the buttons change only with the state
         if (ui.ActionsFor != j.Status)
         {
+            ui.Actions.BeginAnimation(OpacityProperty, null);
             ui.ActionsFor = j.Status;
             ui.Actions.Children.Clear();
             Action dismiss = () => DlDismiss(j);
@@ -824,19 +885,19 @@ public partial class NotchWindow
             {
                 case "waiting":
                 case "running":
-                    ui.Actions.Children.Add(DlIconButton("", Loc.T("Stop"), () => { if (j.Cts != null) j.Cts.Cancel(); else { j.Status = "stopped"; DlPaint(j); } }, DlWarn));
+                    ui.Actions.Children.Add(DlIconButton("", Loc.T("Stop"), () => { if (j.Cts != null) j.Cts.Cancel(); else { j.Status = "stopped"; DlPaint(j); DlSave(); } }, DlWarn));
                     ui.Actions.Opacity = 1;
                     break;
                 case "done":
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Open"), () => DlOpen(j.File, select: false), color));
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Show in its folder"), () => DlOpen(j.File, select: true)));
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Remove from the list (the file stays)"), dismiss));
-                    ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0;
+                    ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0.72;
                     break;
                 default:
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Try again"), () => { j.Status = "waiting"; DlPaint(j); DlPump(); }, color));
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Remove from the list"), dismiss));
-                    ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0;
+                    ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0.72;
                     break;
             }
         }
@@ -879,11 +940,13 @@ public partial class NotchWindow
             if (!ReferenceEquals(ui.Pic.Source, known)) { ui.Pic.Source = known; ui.Pic.BeginAnimation(OpacityProperty, null); ui.Pic.Opacity = 1; }
             return;
         }
-        if (!File.Exists(path)) return;
+        if (ui.Pic.Tag as string == path) return;
+        ui.Pic.Tag = path;
         ImageSource? pic = await Task.Run<ImageSource?>(() =>
         {
             try
             {
+                if (!File.Exists(path)) return null;
                 var b = new BitmapImage();
                 b.BeginInit();
                 b.UriSource = new Uri(path);
@@ -895,11 +958,12 @@ public partial class NotchWindow
             }
             catch { return null; }
         });
-        if (pic == null) return;
+        if (pic == null) { ui.Pic.Tag = null; return; }
+        if (_dlPics.Count >= 200) _dlPics.Clear();
         _dlPics[path] = pic;
         if (j.Ui != ui || j.Thumb != path) return;
         ui.Pic.Source = pic;
-        ui.Pic.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Eco ? 1 : 240)));
+        ui.Pic.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 240)));
     }
 
     /// <summary>An entry leaves the list: it fades and folds away (the file stays).</summary>
@@ -912,10 +976,12 @@ public partial class NotchWindow
             _dlJobs.Remove(j);
             DlSave();
             if (_dlJobs.Count == 0) { DlRender(); return; }
-            if (row != null) _dlList?.Children.Remove(row);
+            if (j.Ui != null) _dlList?.Children.Remove(j.Ui.Row);
+            j.Ui = null;
+            if (_dlList != null && _dlJobs.FirstOrDefault(x => x.Ui == null) is { } next) _dlList.Children.Add(DlRow(next));
             DlPaintTotal();
         }
-        if (row == null || Eco) { Gone(); return; }
+        if (row == null || ReduceMotion) { Gone(); return; }
         row.IsHitTestVisible = false;
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140)));
@@ -963,7 +1029,7 @@ public partial class NotchWindow
         double w = ui.Bar.ActualWidth;
         double x = Math.Clamp(w * f - 4.5, 0, Math.Max(0, w - 9));
         ui.Head.Visibility = st.Fraction >= 0 || st.Stage is "join" or "audio" ? Visibility.Visible : Visibility.Hidden;
-        if (!animate || Eco)
+        if (!animate || ReduceMotion)
         {
             ui.FillScale.BeginAnimation(ScaleTransform.ScaleXProperty, null); ui.FillScale.ScaleX = f;
             ui.HeadShift.BeginAnimation(TranslateTransform.XProperty, null); ui.HeadShift.X = x;

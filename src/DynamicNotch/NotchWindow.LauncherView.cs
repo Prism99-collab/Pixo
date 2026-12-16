@@ -25,6 +25,7 @@ public partial class NotchWindow
         public required Border Plate;
         public required TextBlock Title;
         public required TextBlock Detail;
+        public bool Top;
         public required string Look;
         public required Border Slot;
         public required TextBlock SlotText;
@@ -41,7 +42,7 @@ public partial class NotchWindow
     Grid? _launchLayer;
 
     static string RowKey(Hit h) => h.Key ?? "t|" + h.Title + "|" + h.Detail;
-    static string LookOf(Hit h, bool top = false) => $"{h.Big}|{h.Glyph}|{h.IconPath}|{h.Swatch}|{h.Preview}|{top}";
+    static string LookOf(Hit h, bool top = false) => $"{h.Big}|{h.Glyph}|{h.IconPath}|{h.Swatch}|{h.Preview}|{top}|{(top ? KindWord(h) : null)}";
 
     // ───────────────────────────── the list ─────────────────────────────
 
@@ -246,7 +247,7 @@ public partial class NotchWindow
             Grid.SetColumn(title, 1);
             grid.Children.Add(title);
         }
-        var detail = new TextBlock { FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), MaxWidth = h.Big ? 330 : 200, TextTrimming = TextTrimming.CharacterEllipsis };
+        var detail = new TextBlock { FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), MaxWidth = h.Big ? 174 : 132, TextTrimming = TextTrimming.CharacterEllipsis };
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (TypeTag(h) is { } tag) right.Children.Add(tag);
         right.Children.Add(detail);
@@ -265,7 +266,7 @@ public partial class NotchWindow
 
         var plate = new Border { Child = grid, Margin = new Thickness(0, 1, 0, 1), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         if (h.Entry is { Kind: LauncherIndex.Kind.File or LauncherIndex.Kind.Folder } fe && !fe.Target.StartsWith("shell:")) plate.ToolTip = fe.Target; // the whole path, on hover
-        var parts = new RowParts { Plate = plate, Title = title, Detail = detail, Look = LookOf(h), Slot = slot, SlotText = slotText };
+        var parts = new RowParts { Plate = plate, Title = title, Detail = detail, Look = LookOf(h, top), Top = top, Slot = slot, SlotText = slotText };
         // the line's place in the list changes as you type: the handlers read it from the plate
         plate.MouseEnter += (_, _) => { _hovered = parts; PaintSlots(); };
         plate.MouseMove += (_, e) =>
@@ -328,9 +329,9 @@ public partial class NotchWindow
             FillTitle(p.Title, h);
             p.Shown = h.Highlight;
         }
-        if (p.Detail.Text != h.Detail) p.Detail.Text = h.Detail;
-        // with the preview open the details are in it: the line keeps its room for the name
-        var dv = _paneOn ? Visibility.Collapsed : Visibility.Visible;
+        if (p.Detail.Text != h.Detail) { p.Detail.Text = h.Detail; p.Detail.ToolTip = h.Detail; }
+        bool repeated = p.Top && KindWord(h) == h.Detail;
+        var dv = _paneOn || repeated ? Visibility.Collapsed : Visibility.Visible;
         if (p.Detail.Visibility != dv) p.Detail.Visibility = dv;
         p.Hit = h;
     }

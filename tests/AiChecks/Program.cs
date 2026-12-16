@@ -9,6 +9,12 @@ using DynamicNotch.Services;
 int failed = 0, passed = 0;
 void Check(bool ok, string what) { if (ok) passed++; else { failed++; Console.WriteLine("FAIL " + what); } }
 
+// Currency output can be grouped for display. Editable amounts must round-trip even in comma-decimal locales.
+Check(Converter.Money(1250) == "1,250", "currency grouping");
+foreach (var amount in new double[] { 0, 1250, 1250.25, -14500, 9000000, 0.005, 1e18 })
+    Check(Converter.TryParse(Converter.Money(amount, group: false), out var parsedAmount) && parsedAmount == amount, $"editable currency amount {amount}");
+Check(Converter.TryParse("1,250", out var decimalComma) && decimalComma == 1.25, "comma decimal input");
+
 // ───────── how a message is read ─────────
 var askKind = typeof(DynamicNotch.NotchWindow).GetMethod("AskKind", BindingFlags.NonPublic | BindingFlags.Static)!;
 foreach (var raw in File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "cases.txt")))

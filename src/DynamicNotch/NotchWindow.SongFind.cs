@@ -67,7 +67,7 @@ public partial class NotchWindow
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         _songTitle = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Brushes.White };
         _songSub = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0), Foreground = DimBrush };
-        _songChips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0), Height = 22, ClipToBounds = true };
+        _songChips = new WrapPanel { Margin = new Thickness(0, 3, 0, 0), Height = 24, ClipToBounds = true };
         words.Children.Add(_songTitle);
         words.Children.Add(_songSub);
         words.Children.Add(_songChips);
@@ -330,7 +330,7 @@ public partial class NotchWindow
         var hot = Frozen(strong ? A(acc, 0x60) : Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF));
         var chip = new Border
         {
-            Child = row, Height = 22, Padding = new Thickness(text == null ? 7 : 8, 0, text == null ? 7 : 9, 0), Margin = new Thickness(0, 0, 4, 0),
+            Child = row, Height = 24, Padding = new Thickness(text == null ? 7 : 6, 0, 7, 0), Margin = new Thickness(0, 0, 4, 0),
             CornerRadius = new CornerRadius(_cyber ? 0 : 11), Background = idle, BorderThickness = new Thickness(1),
             BorderBrush = Frozen(strong ? A(acc, 0x70) : Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)), Cursor = Cursors.Hand, ToolTip = tip,
             RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1),
@@ -366,11 +366,15 @@ public partial class NotchWindow
 
     // ───────────────────────────── the card in and out ─────────────────────────────
 
+    bool _songPresented;
+
     void ShowSongCard()
     {
         if (_song == null) return;
         if (_songFace != null) { _songFace.BeginAnimation(OpacityProperty, null); _songFace.Opacity = 1; }
-        bool wasShown = _song.Visibility == Visibility.Visible;
+        bool wasShown = _songPresented;
+        _songPresented = true;
+        _song.IsHitTestVisible = true;
         _song.Visibility = Visibility.Visible;
         MediaRow.IsHitTestVisible = false;
         var t = TimeSpan.FromMilliseconds(Eco ? 1 : 180);
@@ -389,10 +393,13 @@ public partial class NotchWindow
     {
         if (_song == null || _song.Visibility != Visibility.Visible) return;
         _songFound = null;
+        _songPresented = false;
         var card = _song;
+        card.IsHitTestVisible = false;
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 150));
-        fade.Completed += (_, _) => { if (!_songBusy && _songFound == null) card.Visibility = Visibility.Collapsed; };
+        fade.Completed += (_, _) => { if (!_songPresented) card.Visibility = Visibility.Collapsed; };
         card.BeginAnimation(OpacityProperty, fade);
+        if (_devicesOpen || _sheetOpen) return;
         MediaRow.IsHitTestVisible = true;
         MediaRow.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 220)) { BeginTime = TimeSpan.FromMilliseconds(Eco ? 0 : 80) });
     }

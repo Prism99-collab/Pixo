@@ -26,7 +26,13 @@ public partial class NotchWindow
     Grid? _aiuChoose;
     string? _aiuBuiltFor;
     readonly DispatcherTimer _aiuTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
-    bool _aiuWired;
+    bool _aiuWired, _aiuQueued;
+    long _aiuScanAfter;
+    (AiLimits.State? Claude, AiLimits.State? ChatGpt, AiLimits.Cost? Cost, long Minute) AiuSnapshot() =>
+        (AiLimits.Shown("claude") ? AiLimits.Cached("claude") : null,
+         AiLimits.Shown("chatgpt") ? AiLimits.Cached("chatgpt") : null,
+         AiLimits.CostNow, DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute);
+    (AiLimits.State?, AiLimits.State?, AiLimits.Cost?, long) _aiuDrawn;
 
     Color AiuInk => Skin.Lit;
     Color AiuSoft => Skin.Label;
@@ -38,8 +44,7 @@ public partial class NotchWindow
     Grid BuildAiUsagePage()
     {
         _aiuPage = new Grid { Width = PageWidth, Height = 216 };
-        RebuildAiUsagePage();
-        return _aiuPage;
+        return _aiuPage; // read provider data on first visit
     }
 
     void OnAiUsageShown()
@@ -54,7 +59,7 @@ public partial class NotchWindow
             };
         }
         if (_aiuBuiltFor != Skin.Key + "|" + _accent) RebuildAiUsagePage();
-        else AiuRenderCards();
+        else if (_aiuDrawn != AiuSnapshot()) AiuRenderCards();
         _aiuTimer.Start();
         AiuRefresh();
     }
@@ -63,11 +68,33 @@ public partial class NotchWindow
     void AiuRefresh()
     {
         foreach (var (id, _) in AiLimits.Providers)
+            if (AiLimits.Shown(id)) Observe(AiLimits.ReadAsync(id));
+
+        if (AiLimits.Shown("claude") && Environment.TickCount64 >= _aiuScanAfter)
         {
-            if (!AiLimits.Shown(id)) continue;
-            _ = AiLimits.ReadAsync(id).ContinueWith(_ => Dispatcher.BeginInvoke(AiuRenderCards), TaskScheduler.Default);
+            _aiuScanAfter = Environment.TickCount64 + 55_000;
+            Observe(AiLimits.CostAsync());
         }
-        if (AiLimits.Shown("claude")) _ = AiLimits.CostAsync().ContinueWith(_ => Dispatcher.BeginInvoke(AiuRenderCards), TaskScheduler.Default);
+        Schedule();
+
+        async void Observe(Task read)
+        {
+            try { await read; }
+            catch (Exception ex) { AppLog.Write("ai usage: " + ex.GetBaseException().Message); }
+            Schedule();
+        }
+
+        // Multiple cached responses often complete in one dispatcher turn.
+        void Schedule()
+        {
+            if (_aiuQueued || _page != AiUsagePage) return;
+            _aiuQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                _aiuQueued = false;
+                if (_page == AiUsagePage && _aiuDrawn != AiuSnapshot()) AiuRenderCards();
+            });
+        }
     }
 
     void RebuildAiUsagePage()
@@ -75,13 +102,13 @@ public partial class NotchWindow
         if (_aiuPage == null) return;
         _aiuBuiltFor = Skin.Key + "|" + _accent;
         _aiuPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(16, 0, 16, 8) };
+        var root = new Grid { Margin = new Thickness(20, 0, 20, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(27) });
         root.RowDefinitions.Add(new RowDefinition());
         root.Children.Add(new Border { Height = 1, Background = Frozen(AiuLine), VerticalAlignment = VerticalAlignment.Bottom });
         root.Children.Add(AiuViewSwitch());
         var head = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        head.Children.Add(AiuButton("", Loc.T("Ask again"), () => { AiuRefresh(); }));
+        head.Children.Add(AiuButton("", Loc.T("Ask again"), () => { _aiuScanAfter = 0; AiuRefresh(); }));
         head.Children.Add(AiuButton("", Loc.T("Choose"), () => AiuShowChoose(_aiuChoose?.Visibility != Visibility.Visible)));
         root.Children.Add(head);
         _aiuCards = new UniformGrid { Rows = 1, Margin = new Thickness(0, 2, 0, 0) };
@@ -100,7 +127,7 @@ public partial class NotchWindow
     Border AiuButton(string glyph, string tip, Action click)
     {
         var g = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = Frozen(AiuSoft), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { Width = 26, Height = 22, CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Child = g, Cursor = Cursors.Hand, ToolTip = tip };
+        var b = new Border { Width = 28, Height = 26, CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = Brushes.Transparent, Child = g, Cursor = Cursors.Hand, ToolTip = tip };
         b.MouseEnter += (_, _) => { b.Background = Frozen(A(AiuInk, 0x12)); g.Foreground = Frozen(AiuInk); };
         b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; g.Foreground = Frozen(AiuSoft); };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; FeelSound(Services.Sfx.Cue.Tap); click(); };
@@ -123,6 +150,7 @@ public partial class NotchWindow
     void AiuRenderCards()
     {
         if (_aiuCards == null || _aiuChoose?.Visibility == Visibility.Visible) return;
+        _aiuDrawn = AiuSnapshot();
         if (AiuRenderAlt()) return; // (Pace or Cost: NotchWindow.AiUsageViews)
         _aiuCards.Children.Clear();
         var shown = AiLimits.Providers.Where(p => AiLimits.Shown(p.Id)).ToList();
@@ -178,7 +206,7 @@ public partial class NotchWindow
         {
             var ordered = r.Windows.OrderByDescending(w => AiuRisk(w, r.ReadAt, now)).ToList();
             body.Children.Add(AiuFront(id, ordered[0], r.ReadAt, now, stale));
-            foreach (var w in ordered.Skip(1).Take(2))
+            foreach (var w in ordered.Skip(1))
                 body.Children.Add(AiuMini(id, w, r.ReadAt, now, stale));
         }
         // what went wrong, or how old the numbers are (they stay, dimmed, until a new answer comes)
@@ -211,7 +239,7 @@ public partial class NotchWindow
 
         var card = new Border
         {
-            Child = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false },
+            Child = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false },
             Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 7, 0, 0), BorderThickness = new Thickness(_cyber ? 1 : 0),
             Background = _cyber ? Frozen(Color.FromArgb(0xA6, 0x02, 0x08, 0x0C)) : Brushes.Transparent,
             BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : AiuLine),
@@ -237,7 +265,7 @@ public partial class NotchWindow
         double v = Math.Clamp(used / 100, 0, 1);
         var ring = new Controls.RingGauge { Width = size, Height = size, Soft = true, Fine = fine, RingBrush = Frozen(AiuLevel(used)), Value = _aiuGaugeAt.TryGetValue(key, out var was) ? was : 0 };
         _aiuGaugeAt[key] = v;
-        if (Eco) ring.Value = v; else ring.Loaded += (_, _) => ring.AnimateTo(v);
+        if (ReduceMotion) ring.Value = v; else ring.Loaded += (_, _) => ring.AnimateTo(v);
         return ring;
     }
 
@@ -258,7 +286,7 @@ public partial class NotchWindow
         };
         double previous = _aiuGaugeAt.GetValueOrDefault(key);
         _aiuGaugeAt[key] = value;
-        if (!Eco && previous != value)
+        if (!ReduceMotion && previous != value)
             meter.Loaded += (_, _) => fill.BeginAnimation(ScaleTransform.ScaleXProperty,
                 new DoubleAnimation(previous, value, TimeSpan.FromMilliseconds(350)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
         return meter;
@@ -312,6 +340,7 @@ public partial class NotchWindow
         Grid.SetColumn(right, 2);
         g.Children.Add(right);
         var (atReset, limitAt) = AiLimits.Pace(w, readAt, now);
+        if (!AiLimits.Projection) { limitAt = null; atReset = null; }
         g.ToolTip = string.Format(Loc.T("{0:0}% left"), Math.Max(0, 100 - w.Used))
             + (limitAt is { } at ? " · " + string.Format(Loc.T("Limit around {0}"), at.ToLocalTime().ToString("ddd HH:mm")) : atReset is { } p ? " · " + string.Format(Loc.T("On pace for {0:0}% at reset"), p) : "");
         return g;
@@ -393,8 +422,8 @@ public partial class NotchWindow
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.Children.Add(CheckBoxFrame(check));
             var label = AiuText(name, 11.5, AiuInk);
-            var sub = AiuText(found ? Loc.T("signed in on this PC") : Loc.T("not found on this PC"), 10, AiuSoft);
-            var texts = new StackPanel { Orientation = Orientation.Horizontal, Children = { label, sub.Also(s => s.Margin = new Thickness(8, 1, 0, 0)) } };
+            var sub = AiuText(found ? Loc.T("signed in on this PC") : Loc.T("not found on this PC"), 11, AiuSoft);
+            var texts = new DockPanel { Children = { label, sub.Also(s => { s.Margin = new Thickness(8, 1, 4, 0); s.HorizontalAlignment = HorizontalAlignment.Right; }) } };
             Grid.SetColumn(texts, 1);
             row.Children.Add(texts);
             row.MouseEnter += (_, _) => row.Background = Frozen(A(AiuInk, 0x0C));
@@ -424,11 +453,13 @@ public partial class NotchWindow
         list.Children.Add(projRow);
         var done = new Border
         {
-            Child = AiuText(Loc.T("Done"), 11, AiuInk, weight: FontWeights.Medium), Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(0, 8, 0, 0),
-            CornerRadius = new CornerRadius(_cyber ? 0 : 8), Background = Frozen(A(AiuInk, 0x14)), HorizontalAlignment = HorizontalAlignment.Left, Cursor = Cursors.Hand,
+            Child = AiuText(Loc.T("Done"), 11, AiuInk, weight: FontWeights.Medium), Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(0, 4, 0, 0),
+            CornerRadius = new CornerRadius(_cyber ? 0 : 8), Background = Frozen(A(AiuAcc, 0x36)), HorizontalAlignment = HorizontalAlignment.Right, Cursor = Cursors.Hand,
         };
         done.MouseLeftButtonUp += (_, e) => { e.Handled = true; AiuShowChoose(false); };
-        list.Children.Add(done);
-        _aiuChoose.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
+        done.VerticalAlignment = VerticalAlignment.Top;
+        _aiuChoose.Children.Add(done);
+        Panel.SetZIndex(done, 1);
+        _aiuChoose.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
     }
 }

@@ -28,12 +28,17 @@ public partial class NotchWindow
     static (int Done, int All) Checks(string body)
     {
         int done = 0, all = 0;
-        foreach (var line in body.Split('\n'))
+        // Count the same prefixes as CheckLine without splitting a note or allocating a match per line.
+        foreach (var line in body.AsSpan().EnumerateLines())
         {
-            var m = CheckLine.Match(line.TrimEnd('\r'));
-            if (!m.Success) continue;
-            all++;
-            if (m.Groups[2].Value is "x" or "X") done++;
+            var text = line.TrimStart();
+            if (!text.StartsWith("[") || text.Length < 2) continue;
+            if (text[1] == ']') all++;
+            else if (text.Length >= 3 && text[2] == ']' && text[1] is ' ' or 'x' or 'X')
+            {
+                all++;
+                if (text[1] != ' ') done++;
+            }
         }
         return (done, all);
     }

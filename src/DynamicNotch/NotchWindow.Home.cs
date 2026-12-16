@@ -114,7 +114,6 @@ public partial class NotchWindow
     void RefreshExpanded()
     {
         CyberSkinSoon();
-        RefreshClockAndProgress();
         RefreshBattery();
         RefreshMedia();
         RefreshToggles();
@@ -185,6 +184,7 @@ public partial class NotchWindow
         TitleText.Text = !has ? Loc.T("Nothing playing") : _media.Title.Length > 0 ? _media.Title : app.Length > 0 ? app : Loc.T("Playing");
         ArtistText.Text = !has ? Loc.T("Play something in Spotify, YouTube…") : _media.Artist.Length > 0 ? _media.Artist : _media.Title.Length > 0 ? app : "";
         TitleText.ToolTip = has && _media.Title.Length > 0 ? _media.Title : null; // a long title, in full
+        ArtistText.ToolTip = ArtistText.Text;
         PlayIcon.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
         WaveLife();
         PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
@@ -245,8 +245,8 @@ public partial class NotchWindow
         // the connected device, battery first so it survives the label's trimming: "50% · Xbox Wireless…"
         var bt = _radio.BluetoothOn ? _bt.Primary : null;
         BtTile.Label = !_radio.BluetoothOn ? Loc.T("BT off") : bt == null ? "Bluetooth" : bt.Battery is { } b ? $"{b}% · {bt.Name}" : bt.Name;
-        BtTile.ToolTip = bt == null ? "Bluetooth · right-click for settings"
-            : $"{bt.Name}{(bt.Battery is { } level ? $" · {level}% battery" : "")} (right-click for settings)";
+        BtTile.ToolTip = bt == null ? Loc.T("Bluetooth · hold for devices")
+            : $"{bt.Name}{(bt.Battery is { } level ? $" · {level}% battery" : "")} · {Loc.T("Bluetooth · hold for devices")}";
 
         AirTile.IsOn = _radio.AirplaneOn;
         AirTile.Label = Loc.T("Airplane");
@@ -262,9 +262,7 @@ public partial class NotchWindow
 
         var mode = _power.Mode;
         PowerTile.IsOn = mode != PowerMode.Balanced;
-        PowerTile.OnBrush = mode == PowerMode.Efficiency
-            ? new SolidColorBrush(Color.FromRgb(0x30, 0xD1, 0x58))
-            : new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A));
+        PowerTile.OnBrush = mode == PowerMode.Efficiency ? Green : Orange;
         PowerTile.Glyph = mode switch { PowerMode.Efficiency => "", PowerMode.Performance => "", _ => "" };
         PowerTile.Label = Loc.T(mode switch { PowerMode.Efficiency => "Efficiency", PowerMode.Performance => "Performance", _ => "Balanced" });
         ColorTiles();
@@ -288,18 +286,23 @@ public partial class NotchWindow
         BriText.Text = $"{_bri.Level}";
     }
 
+    bool? _homeExternal;
     void RefreshExtBrightness()
     {
         bool ext = _extBri.Supported;
-        ExtBriRow.Visibility = ext ? Visibility.Visible : Visibility.Collapsed;
-        // three sliders only fit with slightly tighter rows; with two, keep the roomier layout
-        HomeGap1.Height = new GridLength(ext ? 8 : 12);
-        HomeGap2.Height = new GridLength(ext ? 4 : 8);
-        VolRow.Height = BriRow.Height = ExtBriRow.Height = ext ? 24 : 30;
-        BriRow.Margin = ExtBriRow.Margin = new Thickness(0, ext ? 2 : 4, 0, 0);
-        // with two brightness sliders, tell them apart: laptop vs monitor
-        BriGlyph.Text = ext ? "" : "";
-        BriRow.ToolTip = ext ? "Laptop screen brightness" : null;
+        if (_homeExternal != ext)
+        {
+            _homeExternal = ext;
+            ExtBriRow.Visibility = ext ? Visibility.Visible : Visibility.Collapsed;
+            // three sliders only fit with slightly tighter rows; with two, keep the roomier layout
+            HomeGap1.Height = new GridLength(ext ? 8 : 12);
+            HomeGap2.Height = new GridLength(ext ? 4 : 8);
+            VolRow.Height = BriRow.Height = ExtBriRow.Height = ext ? 24 : 30;
+            BriRow.Margin = ExtBriRow.Margin = new Thickness(0, ext ? 2 : 4, 0, 0);
+            // with two brightness sliders, tell them apart: laptop vs monitor
+            BriGlyph.Text = ext ? "" : "";
+            BriRow.ToolTip = ext ? "Laptop screen brightness" : null;
+        }
         if (!ext) return;
         if (!ExtBriSlider.IsDragging && !RecentlyTouched) ExtBriSlider.Value = _extBri.Level / 100.0;
         BrightnessGlyphs();
@@ -579,6 +582,11 @@ public partial class NotchWindow
             _audio.RefreshDevices(); // just in case; the list on screen updates if anything changed
             DevicesPanel.Visibility = Visibility.Visible;
             Fade(DevicesPanel, 1, 160);
+            if (_songPresented && _song != null)
+            {
+                Fade(_song, 0, 120);
+                _song.IsHitTestVisible = false;
+            }
             Fade(MediaRow, 0, 120);
             Fade(CallRow, 0, 120);
             Fade(TogglesRow, 0, 120);
@@ -657,14 +665,14 @@ public partial class NotchWindow
             DevicesList.Children.Add(new TextBlock
             {
                 Text = _devicesInput ? "No microphone found" : "No sound output found",
-                FontSize = 11.5, Foreground = DimBrush, Margin = new Thickness(10, 8, 10, 0),
+                FontSize = 12, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(8, 32, 8, 0),
             });
             return;
         }
         var acc = SoundAccent;
         foreach (var d in devices)
         {
-            var row = new Grid { Height = 30 };
+            var row = new Grid { Height = 32 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -686,7 +694,7 @@ public partial class NotchWindow
                 Grid.SetColumn(check, 2);
                 row.Children.Add(check);
             }
-            var btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = 32, ToolTip = d.Name, Margin = new Thickness(0, 0, 0, 2) };
+            var btn = new Button { Style = (Style)FindResource("RowButton"), Content = row, Height = 34, ToolTip = d.Name, Margin = new Thickness(0, 0, 0, 2) };
             string id = d.Id;
             btn.Click += (_, _) => { _audio.SetDefaultDevice(id); ShowDevices(false); };
             DevicesList.Children.Add(btn);

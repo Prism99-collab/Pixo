@@ -519,7 +519,7 @@ public partial class NotchWindow
         var hide = view == ChatView.History ? _chatScroll : _chatHistScroll;
         hide.Visibility = Visibility.Collapsed;
         show.Visibility = Visibility.Visible;
-        if (animate && changed && !Eco)
+        if (animate && changed && !ReduceMotion)
         {
             show.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
             var slide = new TranslateTransform(view == ChatView.History ? 14 : -14, 0);
@@ -549,6 +549,18 @@ public partial class NotchWindow
     {
         int v = ++_histLoad;
         string f = filter.Trim();
+        if (!_settings.AiHistory)
+        {
+            _histItems.Clear();
+            _histSnips.Clear();
+            RenderHistory();
+            return;
+        }
+        if (f.Length > 0)
+        {
+            await Task.Delay(115);
+            if (v != _histLoad || !_chatMode || _chatView != ChatView.History) return;
+        }
         var (items, snips) = await Task.Run(() =>
         {
             var s = new Dictionary<string, string>();
@@ -557,7 +569,7 @@ public partial class NotchWindow
             foreach (var x in found) if (x.Snippet.Length > 0) s[x.Info.Id] = x.Snippet;
             return (found.Select(x => x.Info).ToList(), s);
         });
-        if (v != _histLoad) return; // a newer search (another letter typed) is on its way
+        if (v != _histLoad || !_chatMode || _chatView != ChatView.History || !_settings.AiHistory) return; // a newer search (another letter typed) is on its way
         _histSnips.Clear();
         foreach (var kv in snips) _histSnips[kv.Key] = kv.Value;
         _histItems = items;
@@ -566,8 +578,11 @@ public partial class NotchWindow
         UpdateChatHeader();
     }
 
+    readonly List<FrameworkElement> _histRows = new();
+
     void RenderHistory()
     {
+        _histRows.Clear();
         if (_chatHistList == null) return;
         _chatHistList.Children.Clear();
         if (_histItems.Count == 0)
@@ -580,15 +595,10 @@ public partial class NotchWindow
             return;
         }
         var acc = ChatAccent;
-        var rows = new List<FrameworkElement>();
         string? lastGroup = null;
         for (int i = 0; i < _histItems.Count; i++)
         {
             var item = _histItems[i];
-            int index = i;
-            bool sel = i == _histSel, armed = _histArmed == item.Id, current = _session?.Id == item.Id;
-
-            // a heading when the day changes: Today, Yesterday, This week, Earlier
             string group = HistGroup(item.Updated);
             if (group != lastGroup)
             {
@@ -603,90 +613,111 @@ public partial class NotchWindow
                 _chatHistList.Children.Add(head);
             }
 
-            var (glyph, tone) = ChatTopicLook(item.Title);
-            if (armed) tone = Color.FromRgb(0xFF, 0x5A, 0x5F);
-            var row = new Grid { Height = 46, Margin = new Thickness(0, 0, 0, 4), Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
-            var plate = new Border
-            {
-                CornerRadius = new CornerRadius(_cyber ? 0 : 10), BorderThickness = new Thickness(_cyber && sel ? 2 : 1, 1, 1, 1),
-                Background = armed ? Frozen(new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0x45, 0x3A), Color.FromArgb(0x10, 0xFF, 0x45, 0x3A), 0))
-                    : sel ? Frozen(new LinearGradientBrush(A(tone, 0x2A), A(tone, 0x08), 0)) : Frozen(Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF)),
-                BorderBrush = Frozen(armed ? Color.FromArgb(0x90, 0xFF, 0x45, 0x3A) : sel ? A(tone, _cyber ? (byte)0xC0 : (byte)0x70) : Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF)),
-            };
-            Grid.SetColumnSpan(plate, 4);
-            row.Children.Add(plate);
-
-            // its topic, as a small tile
-            var icon = new Border
-            {
-                Width = 28, Height = 28, CornerRadius = new CornerRadius(_cyber ? 0 : 8), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Background = Frozen(new LinearGradientBrush(A(tone, sel ? (byte)0x44 : (byte)0x26), A(tone, 0x0C), 45)), BorderBrush = Frozen(A(tone, sel ? (byte)0x90 : (byte)0x50)), BorderThickness = new Thickness(1),
-                Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = Frozen(tone), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-            };
-            row.Children.Add(icon);
-
-            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0) };
-            words.Children.Add(new TextBlock { Text = item.Title.Length > 0 ? item.Title : "Untitled", FontSize = 12, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal, FontFamily = ThemeText });
-            var meta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
-            if (armed) meta.Children.Add(new TextBlock { Text = "Press Delete again to remove it", FontSize = 11, Foreground = Frozen(Color.FromRgb(0xFF, 0x7A, 0x70)) });
-            else if (_histSnips.TryGetValue(item.Id, out var snip))
-                meta.Children.Add(new TextBlock { Text = "…" + snip + "…", FontSize = 11, Foreground = Frozen(Lighten(acc, 0.3)), TextTrimming = TextTrimming.CharacterEllipsis });
-            else
-            {
-                meta.Children.Add(new TextBlock { Text = "\uE8BD", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 4, 0) });
-                meta.Children.Add(new TextBlock { Text = $"{item.Turns}", FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
-                meta.Children.Add(new TextBlock { Text = "  ·  " + HistWhen(item.Updated), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
-            }
-            Grid.SetColumn(words, 1);
-            row.Children.Add(words);
-
-            // the chat that's open now says so
-            if (current && !armed)
-            {
-                var open = new Border
-                {
-                    CornerRadius = new CornerRadius(_cyber ? 0 : 7), Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0),
-                    Background = Frozen(A(acc, 0x26)), BorderBrush = Frozen(A(acc, 0x80)), BorderThickness = new Thickness(1),
-                    Child = new TextBlock { Text = _cyber ? "OPEN" : "Open", FontSize = _cyber ? 9 : 10, FontWeight = FontWeights.SemiBold, Foreground = Frozen(acc), FontFamily = ThemeText },
-                };
-                Grid.SetColumn(open, 2);
-                row.Children.Add(open);
-            }
-
-            var bin = new TextBlock { Text = "\uE74D", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = armed ? Frozen(Color.FromRgb(0xFF, 0x7A, 0x70)) : DimBrush, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Opacity = sel || armed ? 0.9 : 0, ToolTip = "Delete this chat", Background = Brushes.Transparent, Width = 24, Height = 24, TextAlignment = TextAlignment.Center, Padding = new Thickness(0, 6, 0, 0) };
-            bin.MouseEnter += (_, _) => bin.Foreground = Frozen(Color.FromRgb(0xFF, 0x7A, 0x70));
-            bin.MouseLeave += (_, _) => { if (!armed) bin.Foreground = DimBrush; };
-            bin.MouseLeftButtonUp += (_, e) => { e.Handled = true; DeleteChat(item.Id); };
-            Grid.SetColumn(bin, 3);
-            row.Children.Add(bin);
-            row.MouseEnter += (_, _) =>
-            {
-                bin.Opacity = 0.9;
-                if (!sel && !armed) { plate.Background = Frozen(new LinearGradientBrush(A(tone, 0x18), Color.FromArgb(0x06, 0xFF, 0xFF, 0xFF), 0)); plate.BorderBrush = Frozen(A(tone, 0x40)); }
-            };
-            row.MouseLeave += (_, _) =>
-            {
-                if (sel || armed) return;
-                bin.Opacity = 0;
-                plate.Background = Frozen(Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF));
-                plate.BorderBrush = Frozen(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
-            };
-            row.MouseLeftButtonUp += (_, _) => { _histSel = index; OpenHistory(); };
+            var row = HistoryRow(i);
             _chatHistList.Children.Add(row);
-            rows.Add(row);
+            _histRows.Add(row);
         }
-        // the picked line stays in view
-        if (_chatHistScroll != null && _histSel < rows.Count)
+        RevealHistorySelection();
+    }
+
+    FrameworkElement HistoryRow(int i)
+    {
+        var acc = ChatAccent;
+        var item = _histItems[i];
+        int index = i;
+        bool sel = i == _histSel, armed = _histArmed == item.Id, current = _session?.Id == item.Id;
+        // a heading when the day changes: Today, Yesterday, This week, Earlier
+        var (glyph, tone) = ChatTopicLook(item.Title);
+        if (armed) tone = Color.FromRgb(0xFF, 0x5A, 0x5F);
+        var row = new Grid { Height = 46, Margin = new Thickness(0, 0, 0, 4), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        var plate = new Border
+        {
+            CornerRadius = new CornerRadius(_cyber ? 0 : 10), BorderThickness = new Thickness(_cyber && sel ? 2 : 1, 1, 1, 1),
+            Background = armed ? Frozen(new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0x45, 0x3A), Color.FromArgb(0x10, 0xFF, 0x45, 0x3A), 0))
+                : sel ? Frozen(A(tone, 0x20)) : Frozen(Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = Frozen(armed ? Color.FromArgb(0x90, 0xFF, 0x45, 0x3A) : sel ? A(tone, _cyber ? (byte)0xC0 : (byte)0x70) : Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF)),
+        };
+        Grid.SetColumnSpan(plate, 4);
+        row.Children.Add(plate);
+        // its topic, as a small tile
+        var icon = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(_cyber ? 0 : 8), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Background = Frozen(A(tone, sel ? (byte)0x35 : (byte)0x1A)), BorderBrush = Frozen(A(tone, sel ? (byte)0x90 : (byte)0x50)), BorderThickness = new Thickness(1),
+            Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = Frozen(tone), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        row.Children.Add(icon);
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0) };
+        words.Children.Add(new TextBlock { Text = item.Title.Length > 0 ? item.Title : "Untitled", FontSize = 12, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal, FontFamily = ThemeText });
+        var meta = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+        words.Children.Add(meta);
+        if (armed) meta.Children.Add(new TextBlock { Text = "Press Delete again to remove it", FontSize = 11, Foreground = Frozen(Color.FromRgb(0xFF, 0x7A, 0x70)) });
+        else if (_histSnips.TryGetValue(item.Id, out var snip))
+            meta.Children.Add(new TextBlock { Text = "…" + snip + "…", FontSize = 11, Foreground = Frozen(Lighten(acc, 0.3)), TextTrimming = TextTrimming.CharacterEllipsis });
+        else
+        {
+            meta.Children.Add(new TextBlock { Text = "\uE8BD", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 4, 0) });
+            meta.Children.Add(new TextBlock { Text = $"{item.Turns}", FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
+            meta.Children.Add(new TextBlock { Text = "  ·  " + HistWhen(item.Updated), FontSize = 11, Foreground = DimBrush, VerticalAlignment = VerticalAlignment.Center });
+        }
+        Grid.SetColumn(words, 1);
+        row.Children.Add(words);
+        // the chat that's open now says so
+        if (current && !armed)
+        {
+            var open = new Border
+            {
+                CornerRadius = new CornerRadius(_cyber ? 0 : 7), Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0),
+                Background = Frozen(A(acc, 0x26)), BorderBrush = Frozen(A(acc, 0x80)), BorderThickness = new Thickness(1),
+                Child = new TextBlock { Text = _cyber ? "OPEN" : "Open", FontSize = _cyber ? 9 : 10, FontWeight = FontWeights.SemiBold, Foreground = Frozen(acc), FontFamily = ThemeText },
+            };
+            Grid.SetColumn(open, 2);
+            row.Children.Add(open);
+        }
+        var bin = new TextBlock { Text = "\uE74D", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = armed ? Frozen(Color.FromRgb(0xFF, 0x7A, 0x70)) : DimBrush, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Opacity = sel || armed ? 0.9 : 0, ToolTip = "Delete this chat", Background = Brushes.Transparent, Width = 24, Height = 24, TextAlignment = TextAlignment.Center, Padding = new Thickness(0, 6, 0, 0) };
+        bin.MouseEnter += (_, _) => bin.Foreground = Frozen(Color.FromRgb(0xFF, 0x7A, 0x70));
+        bin.MouseLeave += (_, _) => { if (!armed) bin.Foreground = DimBrush; };
+        bin.MouseLeftButtonUp += (_, e) => { e.Handled = true; DeleteChat(item.Id); };
+        Grid.SetColumn(bin, 3);
+        row.Children.Add(bin);
+        row.MouseEnter += (_, _) =>
+        {
+            bin.Opacity = 0.9;
+            if (!sel && !armed) { plate.Background = Frozen(A(tone, 0x18)); plate.BorderBrush = Frozen(A(tone, 0x40)); }
+        };
+        row.MouseLeave += (_, _) =>
+        {
+            if (sel || armed) return;
+            bin.Opacity = 0;
+            plate.Background = Frozen(Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF));
+            plate.BorderBrush = Frozen(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF));
+        };
+        row.MouseLeftButtonUp += (_, _) => { _histSel = index; OpenHistory(); };
+        return row;
+    }
+
+    void UpdateHistoryRow(int index)
+    {
+        if (_chatHistList == null || index < 0 || index >= _histRows.Count || index >= _histItems.Count) return;
+        int position = _chatHistList.Children.IndexOf(_histRows[index]);
+        if (position < 0) return;
+        _chatHistList.Children.RemoveAt(position);
+        _chatHistList.Children.Insert(position, _histRows[index] = HistoryRow(index));
+    }
+
+    void RevealHistorySelection()
+    {
+        if (_chatHistScroll != null && _histSel < _histRows.Count)
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
             {
-                if (_histSel >= rows.Count || _chatHistScroll == null) return;
+                if (_chatHistList == null || _histSel >= _histRows.Count || _chatHistScroll == null) return;
                 double y;
-                try { y = rows[_histSel].TransformToAncestor(_chatHistList).Transform(new Point(0, 0)).Y; } catch { return; }
-                double h = rows[_histSel].ActualHeight, view = _chatHistScroll.ViewportHeight;
+                try { y = _histRows[_histSel].TransformToAncestor(_chatHistList).Transform(new Point(0, 0)).Y; } catch { return; }
+                double h = _histRows[_histSel].ActualHeight, view = _chatHistScroll.ViewportHeight;
                 if (y - 24 < _chatHistScroll.VerticalOffset) ChatScrollTo(y - 28, 180);
                 else if (y + h > _chatHistScroll.VerticalOffset + view) ChatScrollTo(y + h + 6 - view, 180);
             });
@@ -902,9 +933,12 @@ public partial class NotchWindow
             case Key.Up:
                 e.Handled = true;
                 if (_histItems.Count == 0) break;
+                int previous = _histSel;
                 _histSel = (_histSel + (e.Key == Key.Down ? 1 : -1) + _histItems.Count) % _histItems.Count;
                 _histArmed = null;
-                RenderHistory();
+                UpdateHistoryRow(previous);
+                if (_histSel != previous) UpdateHistoryRow(_histSel);
+                RevealHistorySelection();
                 break;
             case Key.Enter:
                 e.Handled = true;
@@ -914,7 +948,7 @@ public partial class NotchWindow
                 e.Handled = true;
                 if (_histSel >= _histItems.Count) break;
                 string id = _histItems[_histSel].Id;
-                if (_histArmed == id) DeleteChat(id); else { _histArmed = id; RenderHistory(); }
+                if (_histArmed == id) DeleteChat(id); else { _histArmed = id; UpdateHistoryRow(_histSel); }
                 break;
             case Key.N when Keyboard.Modifiers == ModifierKeys.Control:
                 e.Handled = true;

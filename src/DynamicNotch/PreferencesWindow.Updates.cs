@@ -52,6 +52,7 @@ public sealed partial class PreferencesWindow
         actions.Children.Add(check);
         actions.Children.Add(PillButton("\uE8A7", Loc.T("Release notes"),
             () => Launch(release?.Notes ?? PixoRelease.Releases + "/latest"), primary: false));
+        foreach (Button action in actions.Children) action.Margin = new Thickness(0, 0, 8, 4);
         panel.Children.Add(actions);
         _content.Children.Add(CardOf(panel, new Thickness(20)));
         if (available)

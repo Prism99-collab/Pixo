@@ -8,6 +8,51 @@
         Foreground="White" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
         TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale" SnapsToDevicePixels="True">
 
+    <Window.Resources>
+        <!-- The narrow device and reply lists still need a visible, draggable thumb. -->
+        <Style TargetType="ScrollBar">
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Vertical">
+                    <Setter Property="Width" Value="10" />
+                    <Setter Property="MinWidth" Value="10" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="Transparent">
+                                    <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                        <Track.DecreaseRepeatButton>
+                                            <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Opacity="0" Focusable="False" />
+                                        </Track.DecreaseRepeatButton>
+                                        <Track.IncreaseRepeatButton>
+                                            <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Opacity="0" Focusable="False" />
+                                        </Track.IncreaseRepeatButton>
+                                        <Track.Thumb>
+                                            <Thumb>
+                                                <Thumb.Template>
+                                                    <ControlTemplate TargetType="Thumb">
+                                                        <Grid Background="Transparent">
+                                                            <Border x:Name="Rail" Background="#65FFFFFF" Width="3" CornerRadius="2" Margin="0,1" />
+                                                        </Grid>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="Rail" Property="Background" Value="#D8FFFFFF" />
+                                                                <Setter TargetName="Rail" Property="Width" Value="5" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
     <Grid x:Name="Root">
         <!-- aura: an alert casts a faint glow of its colour just below the notch -->
         <Border x:Name="Aura" HorizontalAlignment="Center" VerticalAlignment="Top" IsHitTestVisible="False" Opacity="0" />
@@ -365,16 +410,16 @@
                                                     <Ellipse x:Name="DiscPin" Width="3.5" Height="3.5" />
                                                 </Grid>
                                                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                                    <TextBlock x:Name="TitleText" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="TitleText" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                                     <TextBlock x:Name="ArtistText" FontSize="12" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
-                                                    <Grid x:Name="ProgressRow" Margin="0,8,0,0">
+                                                    <Grid x:Name="ProgressRow" Margin="0,4,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto" />
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <TextBlock x:Name="ElapsedText" Typography.NumeralAlignment="Tabular" FontSize="11" Foreground="{StaticResource Dim}" VerticalAlignment="Center" />
-                                                        <c:PillSlider x:Name="ProgressSlider" Grid.Column="1" Height="14" TrackHeight="4" Margin="8,0" Look="Wave" />
+                                                        <c:PillSlider x:Name="ProgressSlider" Grid.Column="1" Height="20" TrackHeight="4" Margin="8,0" Look="Wave" />
                                                         <TextBlock x:Name="RemainText" Typography.NumeralAlignment="Tabular" Grid.Column="2" FontSize="11" Foreground="{StaticResource Dim}" VerticalAlignment="Center" />
                                                     </Grid>
                                                 </StackPanel>
@@ -390,10 +435,11 @@
                                                               StrokeLineJoin="Round" Stretch="Uniform" Width="17" />
                                                     </Button>
                                                     <Button x:Name="PlayBtn" Style="{StaticResource CircleButton}" Width="40" Height="40" Margin="2,0">
-                                                        <Grid>
-                                                            <Path x:Name="PlayIcon" Data="M7,4.5 L19.5,12 L7,19.5 Z" Fill="White" Stroke="White" StrokeThickness="1.6"
+                                                        <Grid Width="38" Height="38">
+                                                            <Ellipse Fill="#24FFFFFF" Stroke="#26FFFFFF" StrokeThickness="1" />
+                                                            <Path x:Name="PlayIcon" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M7,4.5 L19.5,12 L7,19.5 Z" Fill="White" Stroke="White" StrokeThickness="1.6"
                                                                   StrokeLineJoin="Round" Stretch="Uniform" Width="15" Margin="3,0,0,0" />
-                                                            <Path x:Name="PauseIcon" Data="M6,4 L10,4 L10,20 L6,20 Z M14,4 L18,4 L18,20 L14,20 Z" Fill="White" Stroke="White"
+                                                            <Path x:Name="PauseIcon" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M6,4 L10,4 L10,20 L6,20 Z M14,4 L18,4 L18,20 L14,20 Z" Fill="White" Stroke="White"
                                                                   StrokeThickness="1.4" StrokeLineJoin="Round" Stretch="Uniform" Width="14" Visibility="Collapsed" />
                                                         </Grid>
                                                     </Button>
@@ -456,7 +502,7 @@
                                                 </StackPanel>
                                             </Grid>
 
-                                            <UniformGrid x:Name="TogglesRow" Grid.Row="2" Columns="6">
+                                            <UniformGrid x:Name="TogglesRow" Grid.Row="2" Rows="1">
                                                 <c:QuickToggle x:Name="WifiTile" Glyph="&#xE701;" Label="Wi-Fi" ToolTip="Wi-Fi · right-click for settings" />
                                                 <c:QuickToggle x:Name="BtTile" Glyph="&#xE702;" Label="Bluetooth" ToolTip="Bluetooth · right-click for settings" />
                                                 <c:QuickToggle x:Name="AirTile" Glyph="&#xE709;" Label="Airplane" OnBrush="#FF9F0A" />
@@ -536,7 +582,7 @@
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock x:Name="BriGlyph" Text="&#xE706;" FontFamily="{StaticResource IconFont}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                     <c:PillSlider x:Name="BriSlider" Grid.Column="1" Height="24" TrackHeight="6" Margin="8,0" Look="Sun" />
-                                                    <TextBlock x:Name="BriText" Grid.Column="2" FontSize="11" Typography.NumeralAlignment="Tabular" Foreground="{StaticResource Dim}"
+                                                    <TextBlock x:Name="BriText" Grid.Column="2" FontSize="12" FontWeight="Medium" Typography.NumeralAlignment="Tabular" Foreground="{StaticResource Dim}"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Grid>
                                                 <!-- external monitor (DDC/CI); only shown when one answers -->
@@ -548,7 +594,7 @@
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock x:Name="ExtBriGlyph" Text="&#xE7F4;" FontFamily="{StaticResource IconFont}" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                     <c:PillSlider x:Name="ExtBriSlider" Grid.Column="1" Height="24" TrackHeight="6" Margin="8,0" Look="Sun" />
-                                                    <TextBlock x:Name="ExtBriText" Grid.Column="2" FontSize="11" Typography.NumeralAlignment="Tabular" Foreground="{StaticResource Dim}"
+                                                    <TextBlock x:Name="ExtBriText" Grid.Column="2" FontSize="12" FontWeight="Medium" Typography.NumeralAlignment="Tabular" Foreground="{StaticResource Dim}"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Grid>
                                             </StackPanel>
@@ -718,25 +764,26 @@
 
                                     <!-- ================= PAGE 4 · CLIPBOARD & FILES ================= -->
                                     <Grid Width="440" Height="216">
-                                        <Grid Margin="22,0">
+                                        <Grid Margin="12,0,12,4">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition />
-                                                <ColumnDefinition Width="12" />
+                                                <ColumnDefinition Width="14" />
                                                 <ColumnDefinition />
                                             </Grid.ColumnDefinitions>
+                                            <Border Grid.Column="1" Width="1" Background="#21FFFFFF" Margin="0,6,0,10" />
                                             <Grid>
                                                 <Grid.RowDefinitions>
-                                                    <RowDefinition Height="26" />
+                                                    <RowDefinition Height="32" />
                                                     <RowDefinition Height="*" />
                                                 </Grid.RowDefinitions>
-                                                <TextBlock x:Name="ClipTitle" Text="Clipboard" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="4,0" />
+                                                <TextBlock x:Name="ClipTitle" Text="Clipboard" FontSize="14" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="8,0,28,0" />
                                                 <Button x:Name="ClipClear" Style="{StaticResource CircleButton}" Width="24" Height="24" HorizontalAlignment="Right" ToolTip="Clear (pinned items stay)">
                                                     <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource Dim}" />
                                                 </Button>
                                                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden" PanningMode="VerticalOnly">
                                                     <ScrollViewer.OpacityMask>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                            <GradientStop Color="Black" Offset="0.85" />
+                                                            <GradientStop Color="Black" Offset="0.94" />
                                                             <GradientStop Color="Transparent" Offset="1" />
                                                         </LinearGradientBrush>
                                                     </ScrollViewer.OpacityMask>
@@ -747,13 +794,13 @@
                                             </Grid>
                                             <Grid Grid.Column="2">
                                                 <Grid.RowDefinitions>
-                                                    <RowDefinition Height="26" />
+                                                    <RowDefinition Height="32" />
                                                     <RowDefinition Height="*" />
                                                 </Grid.RowDefinitions>
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Button x:Name="ShelfTab" Style="{StaticResource Capsule}" Content="Shelf" Height="22" Padding="10,0" FontSize="11" Margin="0,0,4,0"
+                                                    <Button x:Name="ShelfTab" Style="{StaticResource Capsule}" Content="Shelf" MaxWidth="76" Height="24" Padding="7,0" FontSize="11.5" Margin="0,0,4,0"
                                                             ToolTip="Your shelf: drag files out into any app" />
-                                                    <Button x:Name="RecentTab" Style="{StaticResource Capsule}" Content="Recent" Height="22" Padding="10,0" FontSize="11" />
+                                                    <Button x:Name="RecentTab" Style="{StaticResource Capsule}" Content="Recent" MaxWidth="64" Height="24" Padding="7,0" FontSize="11.5" />
                                                 </StackPanel>
                                                 <Button x:Name="OpenDownloads" Style="{StaticResource CircleButton}" Width="24" Height="24" HorizontalAlignment="Right" ToolTip="Open Downloads">
                                                     <TextBlock Text="&#xE838;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource Dim}" />
@@ -764,13 +811,13 @@
                                                 <ScrollViewer x:Name="FilesScroll" Grid.Row="1" VerticalScrollBarVisibility="Hidden" PanningMode="VerticalOnly">
                                                     <ScrollViewer.OpacityMask>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                            <GradientStop Color="Black" Offset="0.85" />
+                                                            <GradientStop Color="Black" Offset="0.94" />
                                                             <GradientStop Color="Transparent" Offset="1" />
                                                         </LinearGradientBrush>
                                                     </ScrollViewer.OpacityMask>
                                                     <StackPanel x:Name="FilesList" Margin="0,0,0,12" />
                                                 </ScrollViewer>
-                                                <ScrollViewer x:Name="ShelfScroll" Grid.Row="1" VerticalScrollBarVisibility="Hidden" Visibility="Collapsed">
+                                                <ScrollViewer x:Name="ShelfScroll" PanningMode="VerticalOnly" Grid.Row="1" VerticalScrollBarVisibility="Hidden" Visibility="Collapsed">
                                                     <StackPanel x:Name="ShelfList" />
                                                 </ScrollViewer>
                                             </Grid>
@@ -782,7 +829,7 @@
 
                                     <!-- ================= PAGE 6 · SETTINGS: Display · Behaviour · Smart, one page ================= -->
                                     <Grid Width="440" Height="216">
-                                        <Grid Margin="22,0">
+                                        <Grid Margin="14,0,14,3">
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="30" />
                                                 <RowDefinition Height="*" />
@@ -797,9 +844,9 @@
                                                     <RowDefinition Height="36" />
                                                 </Grid.RowDefinitions>
                                                 <UniformGrid x:Name="SmartGrid" Columns="2" Rows="4" />
-                                                <Border Grid.Row="1" CornerRadius="12" Background="#17171A" Margin="0,2,0,4" Padding="12,0,6,0">
+                                                <Border Grid.Row="1" CornerRadius="10" Background="#12FFFFFF" Margin="0,2,0,4" Padding="12,0,6,0">
                                                     <Grid>
-                                                        <TextBlock x:Name="BreakLabel" Text="Break reminder every" FontSize="11.5" Foreground="{StaticResource Dim}" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="BreakLabel" Text="Break reminder every" FontSize="11.5" TextTrimming="CharacterEllipsis" Margin="0,0,192,0" Foreground="{StaticResource Dim}" VerticalAlignment="Center" />
                                                         <StackPanel x:Name="BreakChips" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                                     </Grid>
                                                 </Border>

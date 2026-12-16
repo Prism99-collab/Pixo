@@ -179,11 +179,12 @@ public partial class NotchWindow
     void ColorTiles()
     {
         bool wifiConnected = _radio.WifiOn && !string.IsNullOrEmpty(_radio.NetworkName);
-        WifiTile.OnBrush = Frozen(wifiConnected ? WifiBlue : Dim(WifiBlue));
+        WifiTile.OnBrush = wifiConnected ? Blue : IdleRadio;
         bool btDevice = _radio.BluetoothOn && _bt.Primary != null;
-        BtTile.OnBrush = Frozen(btDevice ? WifiBlue : Dim(WifiBlue));
+        BtTile.OnBrush = btDevice ? Blue : IdleRadio;
     }
 
+    static readonly Brush IdleRadio = Frozen(Dim(WifiBlue));
     static Color Dim(Color c) => Color.FromRgb((byte)(c.R * 0.45 + 0x26 * 0.55), (byte)(c.G * 0.45 + 0x26 * 0.55), (byte)(c.B * 0.45 + 0x2A * 0.55));
 
     /// <summary>The brightness icons glow with the level: dim when the screen is dim.</summary>

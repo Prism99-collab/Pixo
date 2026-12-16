@@ -23,7 +23,8 @@ public partial class NotchWindow
 
     bool _spAi;
     int _spTab; // 0 Search, 1 Ask AI, 2 Notes
-    const double SegW = 312;
+    const double SegW = 396;
+    readonly Border _spKeys = new() { Margin = new Thickness(0, 0, 10, 0) };
     Grid? _spRoot;
     Border? _spLit, _spBar;
     TextBlock? _spBarGlyph, _spBarHint, _spSegSearch, _spSegAi, _spSegNotes;
@@ -33,7 +34,7 @@ public partial class NotchWindow
     UIElement BuildSearchPage()
     {
         _spRoot = new Grid { Width = 440, Height = 216, Background = Brushes.Transparent };
-        var col = new Grid { Margin = new Thickness(26, 4, 26, 6) };
+        var col = new Grid { Margin = new Thickness(22, 4, 22, 6) };
         col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         col.RowDefinitions.Add(new RowDefinition());
@@ -53,7 +54,7 @@ public partial class NotchWindow
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(Glyph(glyph, 11, Brushes.White).Also(g => g.Margin = new Thickness(0, 0, 6, 0)));
-            var t = new TextBlock { Text = Loc.T(text), FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var t = new TextBlock { Text = Loc.T(text), MaxWidth = 104, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = Loc.T(text), FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(t);
             var hit = new Border { Background = Brushes.Transparent, Child = row, Cursor = Cursors.Hand };
             Grid.SetColumn(hit, tab);
@@ -78,12 +79,11 @@ public partial class NotchWindow
         barRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _spBarGlyph = Glyph("", 13, Brushes.White).Also(g => { g.Margin = new Thickness(14, 0, 10, 0); g.Opacity = 0.85; });
         barRow.Children.Add(_spBarGlyph);
-        _spBarHint = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)), TextTrimming = TextTrimming.CharacterEllipsis };
+        _spBarHint = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF)), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(_spBarHint, 1);
         barRow.Children.Add(_spBarHint);
-        var keys = Keycaps(Colors.White, "Alt", "Space").Also(k => k.Margin = new Thickness(0, 0, 10, 0));
-        Grid.SetColumn(keys, 2);
-        barRow.Children.Add(keys);
+        Grid.SetColumn(_spKeys, 2);
+        barRow.Children.Add(_spKeys);
         _spBar = new Border
         {
             Height = 36, CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), Child = barRow, Cursor = Cursors.IBeam,
@@ -101,7 +101,6 @@ public partial class NotchWindow
         Grid.SetRow(_spBody, 2);
         col.Children.Add(_spBody);
 
-        SearchPaint();
         _spTab = -1;
         SearchTab(_settings.SearchPageNotes ? 2 : _settings.SearchPageAi ? 1 : 0, animate: false);
         return _spRoot;
@@ -115,9 +114,10 @@ public partial class NotchWindow
         if (_spRoot == null) return;
         // the list of apps is read in the background the first time: the usual ones show up as soon as it's ready
         // (only when they changed: the same apps drawn again would blink under the pointer a moment after the page showed)
-        if (!_spIndexWired) { _spIndexWired = true; _index.Changed += () => Dispatcher.BeginInvoke(() => { if (_page == SearchPage && !_spAi && !_launcherOpen && UsualSig() != _spUsualSig) SearchFill(); }); }
+        if (!_spIndexWired) { _spIndexWired = true; _index.Changed += () => Dispatcher.BeginInvoke(() => { if (_page == SearchPage && _spTab == 0 && _settings.SearchFrequent && !_launcherOpen && UsualSig() != _spUsualSig) SearchFill(); }); }
         _index.Refresh();
         SearchPaint();
+        if (_spTab == 0 && _spUsualLook == (Skin.Key, _accent, Loc.Lang) && UsualSig() == _spUsualSig) return;
         SearchFill();
     }
 
@@ -138,7 +138,7 @@ public partial class NotchWindow
         if (_spLit == null || _spBarHint == null || _spBarGlyph == null || _spBar == null) return;
         double third = SegW / 3.0;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        if (animate && !Eco) _spLitShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(tab * third, TimeSpan.FromMilliseconds(380)) { EasingFunction = ease });
+        if (animate && !ReduceMotion) _spLitShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(tab * third, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
         else { _spLitShift.BeginAnimation(TranslateTransform.XProperty, null); _spLitShift.X = tab * third; }
         _spLit.Width = third - 4;
         _spLit.HorizontalAlignment = HorizontalAlignment.Left;
@@ -147,9 +147,8 @@ public partial class NotchWindow
         if (_spSegNotes != null) _spSegNotes.Opacity = tab == 2 ? 1 : 0.6;
         _spBar.Visibility = tab == 2 ? Visibility.Collapsed : Visibility.Visible; // the notes have the room to themselves
         _spBarGlyph.Text = ai ? "" : "";
-        _spBarHint.Text = Loc.T(ai ? "Ask anything…" : "Apps, files, settings, the web…");
         SearchPaint();
-        SearchFill(slideFrom: animate && changed && !Eco ? (tab > _lastSpTab ? 1 : -1) : 0);
+        SearchFill(slideFrom: animate && changed && !ReduceMotion ? (tab > _lastSpTab ? 1 : -1) : 0);
         _lastSpTab = tab;
     }
 
@@ -159,7 +158,21 @@ public partial class NotchWindow
     void SearchPaint()
     {
         if (_spLit == null || _spBar == null) return;
-        var acc = _cyber ? CyCyan : _accent == Colors.White ? Color.FromRgb(0x8E, 0x8C, 0xFF) : _accent;
+        if (_spSegSearch != null) _spSegSearch.ToolTip = _spSegSearch.Text = Loc.T("Search");
+        if (_spSegAi != null)
+        {
+            _spSegAi.Text = Loc.T("Search.AskShort", "Ask AI");
+            _spSegAi.ToolTip = Loc.T("Ask AI");
+        }
+        if (_spSegNotes != null) _spSegNotes.ToolTip = _spSegNotes.Text = Loc.T("Notes");
+        if (_spBarHint != null) _spBarHint.Text = Loc.T(_spTab == 1 ? "Ask anything…" : "Apps, files, settings, the web…");
+        var key = LauncherKeyTaken ? "" : LauncherKeyName;
+        if (!Equals(_spKeys.Tag, key))
+        {
+            _spKeys.Tag = key;
+            _spKeys.Child = key.Length > 0 ? Keycaps(Colors.White, key.Split('+')) : null;
+        }
+        var acc = BarAccent();
         _spLit.Background = _cyber ? Frozen(Color.FromArgb(0x30, acc.R, acc.G, acc.B)) : TabThumbQuiet;
         _spLit.BorderBrush = _cyber ? Frozen(Color.FromArgb(0x70, acc.R, acc.G, acc.B)) : Frozen(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         _spLit.BorderThickness = new Thickness(1);
@@ -171,16 +184,16 @@ public partial class NotchWindow
             track.BorderThickness = new Thickness(1);
             track.CornerRadius = new CornerRadius(_cyber ? 0 : 15);
         }
-        _spBar.Background = Frozen(_cyber ? Color.FromArgb(0xC0, 0x02, 0x06, 0x0C) : Color.FromArgb(0x38, 0x00, 0x00, 0x00));
+        _spBar.Background = Frozen(_cyber ? Color.FromArgb(0xC0, 0x02, 0x06, 0x0C) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         _spBar.BorderBrush = Frozen(Color.FromArgb(_spBar.IsMouseOver ? (byte)0x90 : (byte)0x48, acc.R, acc.G, acc.B));
-        _spBar.CornerRadius = new CornerRadius(_cyber ? 0 : 18);
+        _spBar.CornerRadius = new CornerRadius(_cyber ? 0 : 12);
         if (_spBarGlyph != null) _spBarGlyph.Foreground = Frozen(Lighten(acc, 0.35));
     }
 
     void SearchBarHover(bool on)
     {
         SearchPaint();
-        if (Eco || _spBar?.RenderTransform is not ScaleTransform st) return;
+        if (ReduceMotion || _spBar?.RenderTransform is not ScaleTransform st) return;
         var a = new DoubleAnimation(on ? 1.015 : 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         st.BeginAnimation(ScaleTransform.ScaleXProperty, a);
         st.BeginAnimation(ScaleTransform.ScaleYProperty, a);
@@ -222,16 +235,16 @@ public partial class NotchWindow
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         void To(double up, double size, double shine, double badge, int ms)
         {
-            var d = TimeSpan.FromMilliseconds(Eco ? 1 : ms);
+            var d = TimeSpan.FromMilliseconds(ReduceMotion ? 1 : ms);
             lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(up, d) { EasingFunction = ease });
             grow.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(size, d) { EasingFunction = ease });
             grow.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(size, d) { EasingFunction = ease });
             x.BeginAnimation(OpacityProperty, new DoubleAnimation(badge, d));
-            if (!Eco) glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty, new DoubleAnimation(shine, d));
+            if (!ReduceMotion) glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty, new DoubleAnimation(shine, d));
         }
         host.MouseEnter += (_, _) =>
         {
-            if (!Eco) icon.Effect = glow;
+            if (!ReduceMotion) icon.Effect = glow;
             x.IsHitTestVisible = true;
             To(-2, 1.08, 0.75, 1, 170);
             name.Foreground = Brushes.White;
@@ -242,7 +255,7 @@ public partial class NotchWindow
             To(0, 1, 0, 0, 220);
             name.Foreground = DimBrush;
         };
-        host.MouseLeftButtonDown += (_, _) => { if (!Eco) { grow.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(90))); grow.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(90))); } };
+        host.MouseLeftButtonDown += (_, _) => { if (!ReduceMotion) { grow.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(90))); grow.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(90))); } };
         host.MouseLeftButtonUp += (_, ev) =>
         {
             ev.Handled = true;
@@ -265,27 +278,29 @@ public partial class NotchWindow
         tile.IsHitTestVisible = false;
         var scale = new ScaleTransform(1, 1, tile.ActualWidth / 2, 20);
         tile.RenderTransform = scale;
-        var shrink = new DoubleAnimation(1, 0.6, TimeSpan.FromMilliseconds(Eco ? 1 : 170)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+        var shrink = new DoubleAnimation(1, 0.6, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 170)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 170));
-        fade.Completed += (_, _) => SearchFill();
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 170));
+        fade.Completed += (_, _) => { if (_spTab == 0) SearchFill(); };
         tile.BeginAnimation(OpacityProperty, fade);
     }
 
     string _spUsualSig = "";
+    (string, Color, string)? _spUsualLook;
 
     /// <summary>Which usual apps the page would show now, in order (to know whether drawing them again changes anything).</summary>
     string UsualSig() => _settings.SearchFrequent ? string.Join("|", _index.Favourites(6, _settings.SearchHiddenApps).Take(6).Select(e => e.Target)) : "";
 
     /// <summary>Under the bar: your usual apps (Search), or your latest chats and ideas for right now (Ask AI).</summary>
-    void SearchFill(int slideFrom = 0)
+    async void SearchFill(int slideFrom = 0)
     {
         if (_spBody == null) return;
+        _spUsualLook = _spTab == 0 ? (Skin.Key, _accent, Loc.Lang) : null;
         _spBody.Children.Clear();
         var stack = new StackPanel();
         _spBody.Children.Add(stack);
-        TextBlock Label(string t) => new() { Text = _cyber ? t.ToUpperInvariant() : t, FontSize = 10, Foreground = DimBrush, Margin = new Thickness(4, 0, 0, 4) };
+        TextBlock Label(string t) => new() { Text = _cyber ? t.ToUpperInvariant() : t, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = DimBrush, Height = 17, Margin = new Thickness(4, 0, 0, 0) };
 
         if (_spTab == 2) stack.Children.Add(NotesView()); // (NotchWindow.Notes)
         else if (!_spAi)
@@ -304,7 +319,10 @@ public partial class NotchWindow
         else if (!_settings.AiChat) stack.Children.Add(Hint(Loc.T("The AI chat is off: turn it on in Settings → AI chat.")));
         else
         {
-            var chats = _settings.AiHistory ? ChatStore.Recent(2) : new();
+            // Reading history can include large attachments. Discard results for a superseded tab.
+            var chats = _settings.AiHistory ? await Task.Run(() => ChatStore.Recent(2)) : new();
+            if (stack.Parent != _spBody || !_settings.AiChat) return;
+            if (!_settings.AiHistory) chats.Clear();
             if (chats.Count > 0)
             {
                 stack.Children.Add(Label(Loc.T("Pick up where you left off")));
@@ -313,30 +331,29 @@ public partial class NotchWindow
             var ideas = WelcomeIdeas().Take(3).ToList();
             if (ideas.Count > 0)
             {
-                stack.Children.Add(Label(Loc.T("Try")).Also(l => l.Margin = new Thickness(4, chats.Count > 0 ? 3 : 0, 0, 4)));
-                var wrap = new StackPanel { Orientation = Orientation.Horizontal, ClipToBounds = true }; // one row: what doesn't fit stays out
+                stack.Children.Add(Label(Loc.T("Try")).Also(l => l.Margin = new Thickness(4, chats.Count > 0 ? 2 : 0, 0, 0)));
+                var wrap = new UniformGrid { Columns = ideas.Count, Rows = 1, Margin = new Thickness(-2, 0, -2, 0) };
                 foreach (var idea in ideas) wrap.Children.Add(IdeaChip(idea));
                 stack.Children.Add(wrap);
             }
         }
 
         // in: slides from the side it came from, each part a beat after the one above
-        if (Eco) return;
+        if (ReduceMotion || slideFrom == 0) return;
         int i = 0;
         foreach (UIElement el in stack.Children)
         {
             el.Opacity = 0;
-            var begin = TimeSpan.FromMilliseconds(40 * i++);
-            el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240)) { BeginTime = begin });
+            var begin = TimeSpan.FromMilliseconds(16 * i++);
+            el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)) { BeginTime = begin });
         }
-        if (slideFrom != 0)
-            _spBodyShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(slideFrom * 24, 0, TimeSpan.FromMilliseconds(360)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        _spBodyShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(slideFrom * 12, 0, TimeSpan.FromMilliseconds(190)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     /// <summary>While the search or the chat is open, the page under it steps back (and comes back after).</summary>
     void LaunchVeil(bool on)
     {
-        var t = TimeSpan.FromMilliseconds(Eco ? 1 : on ? 160 : 280);
+        var t = TimeSpan.FromMilliseconds(ReduceMotion ? 1 : on ? 160 : 280);
         var parts = new List<UIElement> { Pager, Dots };
         if (PageTitle.Parent is UIElement header) parts.Add(header);
         if (_barLit != null) parts.Add(_barLit);
@@ -349,11 +366,11 @@ public partial class NotchWindow
     {
         double from = _launchRiseFrom;
         _launchRiseFrom = 0;
-        if (from < 4 || Eco) { _launchShift.BeginAnimation(TranslateTransform.YProperty, null); _launchShift.Y = 0; return; }
+        if (from < 4 || ReduceMotion) { _launchShift.BeginAnimation(TranslateTransform.YProperty, null); _launchShift.Y = 0; return; }
         _launchShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(460)) { EasingFunction = new Controls.SpringEase { Damping = 0.82 } });
     }
 
-    TextBlock Hint(string text) => new() { Text = text, FontSize = 11, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 4, 4, 0), LineHeight = 16 };
+    TextBlock Hint(string text) => new() { Text = text, FontSize = 12, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(26, 23, 26, 0), LineHeight = 18 };
 
     /// <summary>One of your chats: its title and when; a click opens it to carry on.</summary>
     FrameworkElement ChatRowFor(ChatStore.Info c)
@@ -371,7 +388,7 @@ public partial class NotchWindow
         row.Children.Add(when);
         var card = new Border
         {
-            Child = row, Height = 26, Margin = new Thickness(0, 0, 0, 3), CornerRadius = new CornerRadius(_cyber ? 0 : 9), Cursor = Cursors.Hand,
+            Child = row, Height = 26, ToolTip = c.Title, Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(_cyber ? 0 : 9), Cursor = Cursors.Hand,
             Background = Frozen(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)), BorderBrush = Frozen(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
         };
         card.MouseEnter += (_, _) => card.Background = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
@@ -395,9 +412,9 @@ public partial class NotchWindow
         var acc = _cyber ? CyCyan : _accent == Colors.White ? Color.FromRgb(0x8E, 0x8C, 0xFF) : _accent;
         var chip = new Border
         {
-            CornerRadius = new CornerRadius(_cyber ? 0 : 11), Padding = new Thickness(8, 3, 8, 4), Margin = new Thickness(0, 0, 6, 0), Cursor = Cursors.Hand,
+            CornerRadius = new CornerRadius(_cyber ? 0 : 11), Padding = new Thickness(6, 1, 6, 1), Height = 32, Margin = new Thickness(2, 0, 2, 0), Cursor = Cursors.Hand,
             Background = Frozen(Color.FromArgb(0x22, acc.R, acc.G, acc.B)), BorderBrush = Frozen(Color.FromArgb(0x48, acc.R, acc.G, acc.B)), BorderThickness = new Thickness(1),
-            Child = new TextBlock { Text = Loc.T(idea), FontSize = 10.5 },
+            Child = new TextBlock { Text = Loc.T(idea), ToolTip = Loc.T(idea), FontSize = 10.5, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 13, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         chip.MouseEnter += (_, _) => chip.Background = Frozen(Color.FromArgb(0x3A, acc.R, acc.G, acc.B));
         chip.MouseLeave += (_, _) => chip.Background = Frozen(Color.FromArgb(0x22, acc.R, acc.G, acc.B));

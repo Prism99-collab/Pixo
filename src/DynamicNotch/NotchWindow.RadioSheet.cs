@@ -124,7 +124,7 @@ public partial class NotchWindow
         head.Children.Add(words);
         _sheetSpin = new TextBlock
         {
-            Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center,
+            Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Width = 22, Height = 26, TextAlignment = TextAlignment.Center, Padding = new Thickness(0, 6, 0, 0), Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(), Cursor = Cursors.Hand,
             Background = Brushes.Transparent, ToolTip = "Look again",
         };
@@ -215,7 +215,7 @@ public partial class NotchWindow
         if (_radioSheet.Parent is Panel home)
             foreach (var el in home.Children.OfType<FrameworkElement>())
             {
-                if (el == _radioSheet || el == DevicesPanel || el.Visibility != Visibility.Visible || _sheetHid.Any(h => h.El == el)) continue;
+                if (el == _radioSheet || el == DevicesPanel || (el == _song && !_songPresented) || el.Visibility != Visibility.Visible || _sheetHid.Any(h => h.El == el)) continue;
                 _sheetHid.Add((el, el.Opacity, el.IsHitTestVisible));
                 el.IsHitTestVisible = false;
                 Fade(el, 0, 120);
@@ -261,14 +261,14 @@ public partial class NotchWindow
         foreach (var (el, opacity, hit) in _sheetHid)
             if (el != MediaRow && el != CallRow && el != TogglesRow && el != _song) { Fade(el, opacity, ms); el.IsHitTestVisible = hit; }
         _sheetHid.Clear();
-        bool song = _song is { Visibility: Visibility.Visible };
+        bool song = _songPresented;
         Fade(MediaRow, song ? 0 : 1, ms);
         Fade(CallRow, 1, ms);
         Fade(TogglesRow, 1, ms);
-        if (_song is { Visibility: Visibility.Visible }) Fade(_song, 1, ms);
+        if (song && _song != null) Fade(_song, 1, ms);
         MediaRow.IsHitTestVisible = !song;
         CallRow.IsHitTestVisible = TogglesRow.IsHitTestVisible = true;
-        if (_song != null) _song.IsHitTestVisible = true;
+        if (_song != null) _song.IsHitTestVisible = song;
     }
 
     void StyleSheet()
@@ -875,7 +875,7 @@ public partial class NotchWindow
     Border SheetRow(FrameworkElement content, bool lit)
     {
         var acc = SheetAccent;
-        var idle = lit ? Frozen(A(acc, 0x1A)) : Brushes.Transparent;
+        var idle = lit ? Frozen(A(acc, 0x24)) : Brushes.Transparent;
         var hot = Frozen(lit ? A(acc, 0x2A) : Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
         var row = new Border { Child = content, Height = 32, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(_cyber ? 0 : 9), Background = idle, Cursor = Cursors.Hand };
         if (_cyber && lit) { row.BorderBrush = Frozen(A(acc, 0x90)); row.BorderThickness = new Thickness(2, 0, 0, 0); }
@@ -888,7 +888,7 @@ public partial class NotchWindow
     {
         var t = new TextBlock
         {
-            Text = _cyber ? text.ToUpperInvariant() : text, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
+            Text = _cyber ? text.ToUpperInvariant() : text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = DimBrush,
             Margin = new Thickness(8, 6, 0, 4), FontFamily = ThemeText,
         };
         if (!spinning) return t;

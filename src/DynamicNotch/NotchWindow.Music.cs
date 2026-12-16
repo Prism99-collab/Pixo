@@ -73,6 +73,11 @@ public partial class NotchWindow
     Grid BuildMusicPage()
     {
         _muPage = new Grid { Width = PageWidth, Height = 216, ClipToBounds = true };
+        _muPage.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (_muSheet?.Visibility != Visibility.Visible || e.OriginalSource is not DependencyObject d) return;
+            if (!IsInside(d, _muSheet) && !IsInside(d, _muMore)) MuSheet(false);
+        };
         return _muPage; // (drawn the first time it's shown)
     }
 
@@ -88,6 +93,7 @@ public partial class NotchWindow
         if (_muBuiltFor != Skin.Key + "|" + _accent) BuildMusic();
         MusicSync();
         _muTick ??= MakeMusicTick();
+        _muTick.Interval = TimeSpan.FromMilliseconds(ReduceMotion ? 220 : 100);
         _muTick.Start();
         MusicTick();
     }
@@ -117,6 +123,7 @@ public partial class NotchWindow
         page.Children.Clear();
         _muLineEls.Clear();
         _muLine = -2;
+        _muLastSec = -1;
         _muArtKey = "\0"; // (so the first sync draws the cover, or its music note when nothing plays)
 
         // the cover as the page's background (an option): the art, a few pixels wide, stretched soft, darkened
@@ -140,7 +147,7 @@ public partial class NotchWindow
         _muBg.Children.Add(new Border { Background = new LinearGradientBrush(Color.FromArgb(0x70, 0, 0, 0), Color.FromArgb(0xD8, 0, 0, 0), 90) });
         page.Children.Add(_muBg);
 
-        var root = new Grid { Margin = new Thickness(14, 4, 14, 6) };
+        var root = new Grid { Margin = new Thickness(21, 3, 21, 6) };
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -238,7 +245,9 @@ public partial class NotchWindow
         // the Cover view's side: the song's names large, the album, the line being sung
         _muBigTitle = MuText("", 17, MuInk, FontWeights.SemiBold);
         _muBigTitle.TextWrapping = TextWrapping.Wrap;
-        _muBigTitle.MaxHeight = 46;
+        _muBigTitle.LineHeight = 22;
+        _muBigTitle.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _muBigTitle.MaxHeight = 44;
         _muBigTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         _muBigArtist = MuText("", 13, MuSoft);
         _muBigArtist.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -261,9 +270,9 @@ public partial class NotchWindow
 
         // ── the progress: the time, the bar (click, drag, wheel), what's left (or the length)
         var progress = new Grid { Margin = new Thickness(0, 6, 0, 0), Height = 16 };
-        progress.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        progress.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
         progress.ColumnDefinitions.Add(new ColumnDefinition());
-        progress.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        progress.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
         _muAt = MuText("0:00", 11, MuSoft);
         _muAt.VerticalAlignment = VerticalAlignment.Center;
         System.Windows.Documents.Typography.SetNumeralAlignment(_muAt, FontNumeralAlignment.Tabular);
@@ -311,7 +320,7 @@ public partial class NotchWindow
         _muVolG.HorizontalAlignment = HorizontalAlignment.Center;
         var volBtn = MuButton(_muVolG, 28, Loc.T("Mute this app · the wheel changes its volume"), MuMuteToggle);
         volBtn.PreviewMouseWheel += (_, e) => { e.Handled = true; MuSetVolume(Math.Clamp(_muVol.Value + (e.Delta > 0 ? 0.05 : -0.05), 0, 1), commit: true); };
-        _muVol = new PillSlider { Width = 74, Height = 18, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, FillBrush = Frozen(MuInk), Margin = new Thickness(2, 0, 0, 0) };
+        _muVol = new PillSlider { Width = 66, Height = 20, TrackHeight = 4, VerticalAlignment = VerticalAlignment.Center, FlowDirection = FlowDirection.LeftToRight, FillBrush = Frozen(MuInk), Margin = new Thickness(2, 0, 0, 0) };
         _muVol.ValueChanged += v => MuSetVolume(v, commit: false);
         _muVol.ToolTip = Loc.T("The volume of the app that's playing");
         _muVolRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Children = { volBtn, _muVol }, Margin = new Thickness(-7, 0, 0, 0) }; // (the speaker lines up with the time above it)
@@ -325,7 +334,6 @@ public partial class NotchWindow
         _muPlayGlyph.HorizontalAlignment = HorizontalAlignment.Center;
         _muPlay = MuButton(_muPlayGlyph, 34, Loc.T("Play or pause"), () => _ = _media.TogglePlayPauseAsync());
         _muPlay.Background = Frozen(MuInk);
-        _muPlay.Margin = new Thickness(6, 0, 6, 0);
         _muNext = MuButton(Glyph("", 14, Frozen(MuInk)), 32, Loc.T("Next"), () => _ = _media.NextAsync());
         _muRepeatG = Glyph("", 13, Frozen(MuSoft));
         _muRepeatOne = new TextBlock { Text = "1", FontSize = 7.5, FontWeight = FontWeights.Bold, Foreground = Frozen(MuAccent), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 5, 0), Visibility = Visibility.Collapsed };
@@ -344,7 +352,7 @@ public partial class NotchWindow
         _muMicG.HorizontalAlignment = HorizontalAlignment.Center;
         right.Children.Add(MuButton(_muMicG, 28, Loc.T("Lyrics on or off"), MuLyricsToggle));
         right.Children.Add(MuButton(_muViewG, 28, Loc.T("Lyrics, Stage or Cover"), () => MuSetView(MuView switch { "lyrics" => "stage", "stage" => "cover", _ => "lyrics" })));
-        right.Children.Add(MuButton(Glyph("", 13, Frozen(MuSoft)), 28, Loc.T("More"), () => MuSheet(_muSheet.Visibility != Visibility.Visible)));
+        right.Children.Add(_muMore = MuButton(Glyph("", 13, Frozen(MuSoft)), 28, Loc.T("More"), () => MuSheet(_muSheet.Visibility != Visibility.Visible)));
         foreach (FrameworkElement b in right.Children) b.Margin = new Thickness(2, 0, 2, 0);
         Grid.SetColumn(right, 2);
         controls.Children.Add(right);
@@ -354,14 +362,9 @@ public partial class NotchWindow
         // ── ⋯: everything else, in a sheet over the right side
         _muSheet = BuildMusicSheet();
         page.Children.Add(_muSheet);
-        page.PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            if (_muSheet.Visibility != Visibility.Visible || e.OriginalSource is not DependencyObject d) return;
-            if (!IsInside(d, _muSheet) && !(e.OriginalSource is FrameworkElement { ToolTip: string tip } && tip == Loc.T("More"))) MuSheet(false);
-        };
-
         MuApplyView(animate: false);
         if (_muLyrics != null) MuShowLyrics(_muLyrics);
+        else if (!_media.HasSession || _media.Title.Length == 0) MuNoteOnly(Loc.T("When music plays, its words show here, in time."));
     }
 
     static bool IsInside(DependencyObject d, DependencyObject root)
@@ -404,7 +407,7 @@ public partial class NotchWindow
 
     void MuPress(FrameworkElement el)
     {
-        if (Eco || el.RenderTransform is not ScaleTransform s) return;
+        if (ReduceMotion || el.RenderTransform is not ScaleTransform s) return;
         var a = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(260) };
         a.KeyFrames.Add(new EasingDoubleKeyFrame(0.88, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(70)), new CubicEase { EasingMode = EasingMode.EaseOut }));
         a.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(260)), new BackEase { Amplitude = 0.4, EasingMode = EasingMode.EaseOut }));
@@ -421,10 +424,13 @@ public partial class NotchWindow
         bool has = _media.HasSession && _media.Title.Length > 0;
         _muTitle.Text = has ? _media.Title : Loc.T("Nothing playing");
         _muTitle.ToolTip = has ? _media.Title : null; // (a long name is cut at the column's edge: all of it on hover)
+        _muBigTitle.ToolTip = _muTitle.ToolTip;
+        _muArtist.ToolTip = _muBigArtist.ToolTip = has ? _media.Artist : null;
         _muArtist.Text = has ? _media.Artist : ""; // (nothing playing: the lyrics side already says what shows here)
         _muBigTitle.Text = _muTitle.Text;
         _muBigArtist.Text = _muArtist.Text;
         _muBigAlbum.Text = has ? _media.Album : "";
+        _muBigAlbum.ToolTip = has ? _media.Album : null;
         _muBigAlbum.Visibility = _muBigAlbum.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _muStageTitle.Text = has ? $"{_media.Title} · {_media.Artist}".TrimEnd(' ', '·') : "";
         _muPlayGlyph.Text = _media.IsPlaying ? "" : "";
@@ -442,7 +448,7 @@ public partial class NotchWindow
         MuTintLyrics();
         _muProgress.IsInteractive = _media.CanSeek;
         _muProgress.Cursor = _media.CanSeek ? Cursors.Hand : Cursors.Arrow;
-        _muProgress.Live = _media.IsPlaying && MusicVisible && !Eco; // (the wave flows only while the song plays, on screen)
+        _muProgress.Live = _media.IsPlaying && MusicVisible && !ReduceMotion; // (the wave flows only while the song plays, on screen)
         MuSourceText();
         MuVolumeRefresh();
 
@@ -453,8 +459,8 @@ public partial class NotchWindow
             _muArtKey = artKey;
             _muCover.Source = _media.Art;
             _muCoverHost.Child = _media.Art != null ? _muCover : Glyph("", 26, Frozen(Color.FromArgb(0x66, MuInk.R, MuInk.G, MuInk.B))).Also(g => g.HorizontalAlignment = HorizontalAlignment.Center);
-            _muBgImg.Source = SoftArt(_media.Art, _settings.MusicBgBlur);
-            if (!Eco && _media.Art != null) _muCover.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(260)));
+            UpdateMusicBackdrop();
+            if (!ReduceMotion && _media.Art != null) _muCover.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(260)));
         }
         _muBg.Visibility = _settings.MusicCoverBg && _muBgImg.Source != null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -462,6 +468,8 @@ public partial class NotchWindow
         string key = has ? LyricsService.Key(_media.Title, _media.Artist, _media.Duration) : "";
         if (key != _muKey)
         {
+            _muAsk?.Cancel();
+            _muLastSec = -1;
             _muKey = key;
             _muLyrics = null;
             _muLine = -2;
@@ -469,7 +477,7 @@ public partial class NotchWindow
             MuNowChip(false);
             if (key.Length == 0) MuNoteOnly(Loc.T("When music plays, its words show here, in time."));
             else if (_settings.LyricsOnline) MuLoadLyrics();
-            else _muKey = ""; // (looked up when lyrics come back on)
+            else MuNoteOnly(""); // the toggle starts a fresh lookup when lyrics come back on
         }
     }
 
@@ -523,11 +531,39 @@ public partial class NotchWindow
     internal void PrefMusicBgChanged()
     {
         if (_muBgImg == null || _muBg == null) return;
-        _muBgImg.Source = SoftArt(_media.Art, _settings.MusicBgBlur);
+        UpdateMusicBackdrop(debounce: true);
         _muBgImg.Opacity = Math.Clamp(_settings.MusicBgClear, 10, 100) / 100.0;
         _muBg.BeginAnimation(OpacityProperty, null);
         _muBg.Opacity = 1;
         _muBg.Visibility = _settings.MusicCoverBg && _muBgImg.Source != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    int _muBgVersion;
+    BitmapSource? _muBlurSource;
+    int _muBlurRadius;
+    async void UpdateMusicBackdrop(bool debounce = false)
+    {
+        int version = ++_muBgVersion;
+        if (!_settings.MusicCoverBg || _media.Art is not BitmapSource art)
+        {
+            _muBlurSource = null;
+            _muBgImg.Source = null;
+            _muBg.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int blur = _settings.MusicBgBlur;
+        if (_muBgImg.Source != null && art == _muBlurSource && blur == _muBlurRadius) return;
+        if (art != _muBlurSource) _muBgImg.Source = null;
+        if (debounce) await Task.Delay(60);
+        if (version != _muBgVersion) return;
+        // MediaService freezes album art. A dispatcher-bound bitmap must stay on its owning thread.
+        var result = art.IsFrozen ? await Task.Run(() => SoftArt(art, blur)) : SoftArt(art, blur);
+        if (version != _muBgVersion || art != _media.Art || !_settings.MusicCoverBg) return;
+        _muBlurSource = art;
+        _muBlurRadius = blur;
+        _muBgImg.Source = result;
+        _muBg.Visibility = result == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>
@@ -543,7 +579,7 @@ public partial class NotchWindow
         {
             const int W = 96;
             int R = (int)Math.Round(Math.Clamp(blurPercent, 0, 100) / 100.0 * 7); // (each pass's reach, in pixels of the small picture)
-            int h = Math.Max(4, (int)Math.Round(W * (double)b.PixelHeight / b.PixelWidth));
+            int h = Math.Clamp((int)Math.Round(W * (double)b.PixelHeight / b.PixelWidth), 4, 384);
             // twice the size first, then each 2×2 averaged: a clean shrink however big the cover is
             var twice = new TransformedBitmap(b, new ScaleTransform(2.0 * W / b.PixelWidth, 2.0 * h / b.PixelHeight));
             var bgra = new FormatConvertedBitmap(twice, PixelFormats.Bgra32, null, 0);
@@ -633,7 +669,7 @@ public partial class NotchWindow
         }
         // looking around: the words come back to now after a few quiet seconds
         if (_muBrowsing && (DateTime.UtcNow - _muBrowseAt).TotalSeconds > 4) MuBrowseEnd();
-        if (_muLyrics?.Synced is not { Count: > 0 } lines) return;
+        if (!_settings.LyricsOnline || _muLyrics?.Synced is not { Count: > 0 } lines) return;
         int line = LyricsService.LineAt(lines, pos + TimeSpan.FromMilliseconds(_muOffset + 150)); // (a hair early: the eye reads ahead)
         if (line != _muLine)
         {
@@ -642,6 +678,7 @@ public partial class NotchWindow
             MuEmphasis(was, line);
             if (!_muBrowsing) MuFollow(line, animate: was != -2);
             _muBigLine.Text = line >= 0 ? lines[line].Text : "";
+            _muBigLine.ToolTip = _muBigLine.Text.Length > 0 ? _muBigLine.Text : null;
         }
     }
 
@@ -650,6 +687,7 @@ public partial class NotchWindow
     async void MuLoadLyrics()
     {
         _muAsk?.Cancel();
+        _muAsk?.Dispose();
         var ask = _muAsk = new CancellationTokenSource();
         string key = _muKey;
         _muOffset = 0;
@@ -659,7 +697,10 @@ public partial class NotchWindow
         {
             var (title, artist, album, dur, online) = (_media.Title, _media.Artist, _media.Album, _media.Duration, _settings.LyricsOnline);
             found = await LyricsService.GetAsync(title, artist, album, dur, online, ask.Token);
-            _muOffset = await Task.Run(() => LyricsService.OffsetMs(key));
+            if (ask.IsCancellationRequested || key != _muKey) return;
+            int offset = await Task.Run(() => LyricsService.OffsetMs(key));
+            if (ask.IsCancellationRequested || key != _muKey) return;
+            _muOffset = offset;
         }
         catch (OperationCanceledException) { return; }
         catch { }
@@ -678,10 +719,11 @@ public partial class NotchWindow
         if (_muLines == null) return;
         _muLines.Children.Clear();
         _muLineEls.Clear();
+        _muBigLine.ToolTip = null;
         _muNote.Text = text;
         _muNote.Visibility = Visibility.Visible;
         _muBigLine.Text = "";
-        if (!Eco) _muNote.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
+        if (!ReduceMotion) _muNote.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
     }
 
     void MuShowLyrics(LyricsService.Lyrics l)
@@ -690,6 +732,12 @@ public partial class NotchWindow
         _muLines.Children.Clear();
         _muLineEls.Clear();
         _muLine = -2;
+        if (MuView == "cover")
+        {
+            _muBigLine.Text = "";
+            MusicTick();
+            return;
+        }
         _muShift.BeginAnimation(TranslateTransform.YProperty, null);
         _muShift.Y = 0;
         if (l.Instrumental && l.Synced is not { Count: > 0 } && string.IsNullOrWhiteSpace(l.Plain)) { MuNoteOnly("♪  " + Loc.T("Instrumental")); return; }
@@ -714,7 +762,7 @@ public partial class NotchWindow
                     MuSeek(synced[at].At - TimeSpan.FromMilliseconds(_muOffset) + TimeSpan.FromMilliseconds(60));
                     FeelSound(Sfx.Cue.Tap);
                 };
-                t.MouseEnter += (_, _) => { if (at != _muLine) t.Opacity = 0.66; };
+                t.MouseEnter += (_, _) => { if (at != _muLine) { t.BeginAnimation(OpacityProperty, null); t.Opacity = 0.72; } };
                 t.MouseLeave += (_, _) => { if (at != _muLine) t.Opacity = MuRestOpacity(at); };
                 t.ToolTip = _media.CanSeek ? Loc.T("Click: the song goes here") : null;
                 _muLines.Children.Add(t);
@@ -723,7 +771,7 @@ public partial class NotchWindow
             _muLines.Children.Add(new Border { Height = 60 }); // (room after the last line, so it can come to the middle)
             _muLyricInk = null;
             MuTintLyrics();
-            if (!Eco) _muLines.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
+            if (!ReduceMotion) _muLines.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { _muLine = -2; MusicTick(); if (_muLine == -2 || _muLine == -1) MuFollow(-1, animate: false); });
             return;
         }
@@ -791,7 +839,7 @@ public partial class NotchWindow
             if (i < 0 || i >= _muLineEls.Count) return;
             var t = _muLineEls[i];
             var s = (ScaleTransform)t.RenderTransform;
-            if (Eco)
+            if (ReduceMotion)
             {
                 s.ScaleX = s.ScaleY = scale;
                 t.Opacity = opacity;
@@ -823,13 +871,13 @@ public partial class NotchWindow
         double y = -(top + el.ActualHeight / 2) + hostH * anchor;
         if (line < 0) y = hostH * anchor - el.ActualHeight / 2; // (before the first line: it waits at the anchor)
         y = Math.Round(y); // (resting between two pixels, the words would look soft)
-        if (!animate || Eco)
+        if (!animate || ReduceMotion)
         {
             _muShift.BeginAnimation(TranslateTransform.YProperty, null);
             _muShift.Y = y;
             return;
         }
-        _muShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, TimeSpan.FromMilliseconds(520)) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
+        _muShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, TimeSpan.FromMilliseconds(390)) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
     }
 
     void MuWheel(object sender, MouseWheelEventArgs e)
@@ -840,7 +888,7 @@ public partial class NotchWindow
         double cur = _muShift.Y;
         _muShift.BeginAnimation(TranslateTransform.YProperty, null);
         double y = Math.Clamp(cur + e.Delta * 0.45, Math.Min(0, hostH * 0.4 - total), hostH * 0.4);
-        if (Eco) _muShift.Y = y;
+        if (ReduceMotion) _muShift.Y = y;
         else { _muShift.Y = cur; _muShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }); }
         if (_muLyrics?.Synced is { Count: > 0 })
         {
@@ -862,7 +910,7 @@ public partial class NotchWindow
         if (_muNow == null) return;
         if (on && _muNow.Visibility == Visibility.Visible) return;
         if (on) _muNow.Visibility = Visibility.Visible;
-        var a = new DoubleAnimation(on ? 1 : 0, TimeSpan.FromMilliseconds(Eco ? 1 : 160));
+        var a = new DoubleAnimation(on ? 1 : 0, TimeSpan.FromMilliseconds(ReduceMotion ? 1 : 160));
         if (!on) a.Completed += (_, _) => { if (!_muBrowsing) _muNow.Visibility = Visibility.Collapsed; };
         _muNow.BeginAnimation(OpacityProperty, a);
     }
@@ -871,7 +919,7 @@ public partial class NotchWindow
 
     void MuSetView(string view)
     {
-        if (view != "cover" && !_settings.LyricsOnline) { _settings.MusicView = view; MuLyricsToggle(); return; } // (you asked for the words: they come back on)
+        if (view != "cover" && !_settings.LyricsOnline) { _settings.MusicView = view; MuLyricsToggle(); if (_muSheet.IsVisible) MuSheetRefresh(); return; } // (you asked for the words: they come back on)
         _settings.MusicView = view;
         _settings.Save();
         _muViewG.Text = MuViewGlyph(view);
@@ -889,33 +937,36 @@ public partial class NotchWindow
         _muLyricsHost.Visibility = cover ? Visibility.Collapsed : Visibility.Visible;
         _muCoverInfo.Visibility = cover ? Visibility.Visible : Visibility.Collapsed;
         _muBigLine.Visibility = _settings.LyricsOnline ? Visibility.Visible : Visibility.Collapsed; // (lyrics off: no words anywhere)
-        double side = cover ? 122 : 84;
+        double side = cover ? 126 : 85;
         _muCoverHost.Width = _muCoverHost.Height = side;
-        _muLeft.Width = cover ? 122 : 112;
+        _muLeft.Width = cover ? 126 : 112;
         _muTitle.Visibility = _muArtist.Visibility = cover ? Visibility.Collapsed : Visibility.Visible;
         _muStageTitle.Visibility = stage ? Visibility.Visible : Visibility.Collapsed;
         _muLyricsHost.Margin = new Thickness(stage ? 0 : 16, stage ? 16 : 0, 0, 0);
         if (_muViewG != null) _muViewG.Text = MuViewGlyph(v);
-        if (animate && !Eco) _muContent.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        if (animate && !ReduceMotion) _muContent.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     // ───────────── ⋯ the sheet ─────────────
 
     StackPanel _muSheetRows = null!;
 
+    Border _muMore = null!;
+
     Border BuildMusicSheet()
     {
         _muSheetRows = new StackPanel();
         var sheet = new Border
         {
-            Width = 236, Margin = new Thickness(0, 4, 10, 40), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Stretch,
-            CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 5, 12, 6),
-            Background = Frozen(Color.FromRgb(0x15, 0x15, 0x18)), // (solid: the bright words behind it must not show through) BorderBrush = Frozen(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
-            Child = new ScrollViewer { Content = _muSheetRows, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false },
+            Width = 312, Margin = new Thickness(0, 3, 18, 43), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Stretch,
+            CornerRadius = new CornerRadius(_cyber ? 0 : 14), Padding = new Thickness(12, 6, 7, 6),
+            Background = Frozen(Color.FromRgb(0x15, 0x15, 0x18)),
+            BorderBrush = Frozen(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
+            Child = new ScrollViewer { Content = _muSheetRows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false },
             Visibility = Visibility.Collapsed, Opacity = 0, RenderTransform = new TranslateTransform(),
-            Effect = Eco ? null : new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Direction = 270, Opacity = 0.45, Color = Colors.Black },
+            Effect = ReduceMotion ? null : new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Direction = 270, Opacity = 0.45, Color = Colors.Black },
         };
-        return sheet;
+        return Own(sheet); // Keep the backplate opaque over lyrics in translucent themes.
     }
 
     void MuSheet(bool open)
@@ -924,7 +975,7 @@ public partial class NotchWindow
         if (open) { MuSheetRefresh(); _muSheet.Visibility = Visibility.Visible; FeelSound(Sfx.Cue.Tap); }
         var shift = (TranslateTransform)_muSheet.RenderTransform;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var d = TimeSpan.FromMilliseconds(Eco ? 1 : open ? 220 : 150);
+        var d = TimeSpan.FromMilliseconds(ReduceMotion ? 1 : open ? 220 : 150);
         var fade = new DoubleAnimation(open ? 1 : 0, d) { EasingFunction = ease };
         if (!open) fade.Completed += (_, _) => { if (_muSheet.Opacity < 0.05) _muSheet.Visibility = Visibility.Collapsed; };
         _muSheet.BeginAnimation(OpacityProperty, fade);
@@ -940,10 +991,12 @@ public partial class NotchWindow
 
         Grid Row(string label, UIElement control)
         {
-            var g = new Grid { Height = 25 };
+            var g = new Grid { Height = 25, Margin = new Thickness(0, 0, 4, 0) };
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var t = MuText(label, 12, MuSoft);
+            var t = MuText(label, 11.5, MuSoft);
+            t.TextTrimming = TextTrimming.CharacterEllipsis;
+            t.ToolTip = label;
             t.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(t);
             Grid.SetColumn(control, 1);
@@ -958,9 +1011,9 @@ public partial class NotchWindow
                 bool on = key == now;
                 var b = new Border
                 {
-                    CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 2, 8, 3), Cursor = Cursors.Hand,
+                    CornerRadius = new CornerRadius(_cyber ? 0 : 6), Padding = new Thickness(8, 2, 8, 3), Cursor = Cursors.Hand,
                     Background = on ? Frozen(Color.FromArgb(0x2E, MuInk.R, MuInk.G, MuInk.B)) : Brushes.Transparent,
-                    Child = MuText(name, 11.5, on ? MuInk : MuSoft),
+                    Child = MuText(name, 11.5, on ? MuInk : MuSoft).Also(t => { t.MaxWidth = 48; t.ToolTip = name; t.TextTrimming = TextTrimming.CharacterEllipsis; }),
                 };
                 string k = key;
                 b.MouseLeftButtonUp += (_, e) => { e.Handled = true; pick(k); };
@@ -1019,9 +1072,10 @@ public partial class NotchWindow
         rows.Children.Add(Row(Loc.T("Cover as background"), Toggle(_settings.MusicCoverBg, () =>
         {
             _settings.MusicCoverBg = !_settings.MusicCoverBg;
+            UpdateMusicBackdrop();
             _settings.Save();
             _muBg.Visibility = _settings.MusicCoverBg && _muBgImg.Source != null ? Visibility.Visible : Visibility.Collapsed;
-            if (!Eco && _muBg.Visibility == Visibility.Visible) _muBg.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
+            if (!ReduceMotion && _muBg.Visibility == Visibility.Visible) _muBg.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
         })));
         string sleepText = _muSleepMode switch { "off" => Loc.T("Off"), "song" => Loc.T("End of song"), _ => string.Format(Loc.T("{0} min"), _muSleepMode) };
         var sleepChip = Chip("\uE708", sleepText, () => MuSleepSet(_muSleepMode switch { "off" => "15", "15" => "30", "30" => "60", "60" => "song", _ => "off" }));
@@ -1032,7 +1086,7 @@ public partial class NotchWindow
             .Also(r => r.ToolTip = _muSleepMode == "off" ? Loc.T("The music pauses by itself: after some minutes, or at the end of this song")
                 : _muSleepMode == "song" ? Loc.T("Pauses at the end of this song") : string.Format(Loc.T("Pauses in {0} min"), Math.Max(1, (int)Math.Ceiling((_muSleepAt - DateTime.UtcNow).TotalMinutes)))));
 
-        var acts = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
+        var acts = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
         string? lineNow = _muLyrics?.Synced is { Count: > 0 } s && _muLine >= 0 && _muLine < s.Count ? s[_muLine].Text : null;
         if (lineNow is { Length: > 0 }) acts.Children.Add(Chip("", Loc.T("Copy the line"), () => { MuCopy(lineNow, Loc.T("Line copied")); MuSheet(false); }));
         string all = _muLyrics?.Synced is { Count: > 0 } sy ? string.Join(Environment.NewLine, sy.Select(x => x.Text)) : _muLyrics?.Plain ?? "";
@@ -1055,7 +1109,7 @@ public partial class NotchWindow
         _settings.Save();
         _muMicG.Text = _settings.LyricsOnline ? "\uE720" : "\uEC54";
         _muMicG.Foreground = Frozen(_settings.LyricsOnline ? MuInk : MuSoft);
-        if (!_settings.LyricsOnline) _muAsk?.Cancel();
+        if (!_settings.LyricsOnline) { _muAsk?.Cancel(); _muLineEls.Clear(); _muLines.Children.Clear(); }
         else if (_muLyrics == null) { _muKey = ""; MusicSync(); } // (the words looked up now)
         MuApplyView(animate: true);
         if (_settings.LyricsOnline && _muLyrics != null) MuShowLyrics(_muLyrics);
@@ -1077,6 +1131,7 @@ public partial class NotchWindow
 
     void MuSetVolume(double v, bool commit)
     {
+        _muVolVersion++; // ignore a level read that started before the user moved the slider
         _audio.SetAppVolume((float)v);
         if (commit) _muVol.Value = v;
         _muVolG.Text = GlyphForLevel(v);
@@ -1092,7 +1147,7 @@ public partial class NotchWindow
     void MuSleepSet(string mode)
     {
         _muSleepMode = mode;
-        _muSleepSong = _muKey;
+        _muSleepSong = LyricsService.Key(_media.Title, _media.Artist, _media.Duration);
         _muSleepAt = mode is "15" or "30" or "60" ? DateTime.UtcNow.AddMinutes(int.Parse(mode)) : DateTime.MaxValue;
         if (mode == "off") _muSleep?.Stop();
         else
@@ -1121,6 +1176,7 @@ public partial class NotchWindow
         if (!due) return;
         _muSleep?.Stop();
         _muSleepMode = "off";
+        if (_muSheet?.IsVisible == true) MuSheetRefresh();
         if (_media.IsPlaying) _ = _media.TogglePlayPauseAsync();
         AppLog.Write("music: paused by the sleep timer");
     }
