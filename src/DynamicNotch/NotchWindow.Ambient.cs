@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using DynamicNotch.Controls;
 
 namespace DynamicNotch;
@@ -52,7 +53,7 @@ public partial class NotchWindow
         string key = ThemeKey;
         if (key == "neon") key = "neon" + _page; // Neon: each page its own
         if (key == "coffee") key = "coffee:" + (_look?.Coffee?.Key ?? "espresso"); // Coffee: one café per brew
-        bool on = _mode == Mode.Expanded && !Eco && !Unseen && !_hidden && RainDev != "off"; // (=off: for measuring)
+        bool on = _mode == Mode.Expanded && !(_cyber ? Eco : ReduceMotion) && !Unseen && !_hidden && RainDev != "off"; // (=off: for measuring)
         _ambientWant = on ? key : null;
         foreach (var (k, a) in _ambients)
         {
@@ -77,18 +78,47 @@ public partial class NotchWindow
     {
         var a = new Ambient(ExpandedSize.Width, ExpandedSize.Height);
         Color teal = C(0x2E, 0xE6, 0xD6), cyan = C(0x7C, 0xF5, 0xFF), ice = C(0xD8, 0xFB, 0xFF);
-        // the stars: two skies twinkling out of step, so it shimmers in waves
-        a.AddSheet(r => r.Next(5) == 0 ? Ambient.Twinkle(4 + r.NextDouble() * 2, ice) : Ambient.Speck(0.9 + r.NextDouble() * 1.1, r.Next(3) == 0 ? cyan : ice),
-            count: 34, speed: 0, opacity: 0.85, pulseLow: 0.15, pulseSeconds: 2.6);
-        a.AddSheet(r => r.Next(6) == 0 ? Ambient.Twinkle(3.5 + r.NextDouble() * 2, cyan) : Ambient.Speck(0.8 + r.NextDouble(), ice),
-            count: 28, speed: 0, opacity: 0.75, pulseLow: 0.1, pulseSeconds: 3.4, pulseDelay: 1.3);
-        // plankton: far (small, slow, dim) and near (bigger, faster, brighter), always rising
-        a.AddSheet(r => Ambient.Glow(3 + r.NextDouble() * 2.5, r.Next(3) == 0 ? cyan : teal),
-            count: 16, speed: -7, sway: 6, swaySeconds: 7, opacity: 0.6, pulseLow: 0.35, pulseSeconds: 4);
-        a.AddSheet(r => Ambient.Glow(5 + r.NextDouble() * 4, r.Next(2) == 0 ? cyan : teal),
-            count: 9, speed: -13, sway: 10, swaySeconds: 9, opacity: 0.85, pulseLow: 0.5, pulseSeconds: 3);
-        a.AddFlares(r => (Frozen(new RadialGradientBrush(Colors.White, Color.FromArgb(0x90, cyan.R, cyan.G, cyan.B))), 9 + r.NextDouble() * 6), everySeconds: 2.8);
+        // Two different currents. The long contour lines stay in the margins,
+        // with a much slower return drift than the near plankton.
+        Current(a, "M-70,230 C70,112 186,292 334,205 S516,110 560,190", teal, 19, 16);
+        Current(a, "M-90,77 C52,148 133,-13 266,48 S496,150 545,23", cyan, -15, 21);
+        a.AddSheet(r => Ambient.Speck(.8 + r.NextDouble(), ice), count: 22, speed: -3.5, sway: 8,
+            swaySeconds: 11, opacity: .55, pulseLow: .1, pulseSeconds: 4);
+        a.AddSheet(r => Ambient.Glow(3 + r.NextDouble() * 3, r.Next(2) == 0 ? cyan : teal),
+            count: 14, speed: -10, sway: 19, swaySeconds: 7, opacity: .62, pulseLow: .24, pulseSeconds: 3);
+        a.AddSheet(r => Ambient.Bubble(3 + r.NextDouble() * 4, cyan), count: 5, speed: -16, sway: 9, swaySeconds: 5, opacity: .5);
         return a;
+    }
+
+    // Each layer is one cached drawing. Only its translation animates.
+    static void Current(Ambient scene, string path, Color tint, double travel, double seconds)
+    {
+        var curve = Geometry.Parse(path);
+        curve.Freeze();
+        var drawing = new DrawingGroup();
+        for (int i = 0; i < 5; i++)
+        {
+            var band = new GeometryDrawing(null, new Pen(F(A(tint, (byte)(44 - 8 * i))), i == 0 ? 1.2 : .75), curve);
+            drawing.Children.Add(new DrawingGroup { Transform = new TranslateTransform(-3 * i, i * 6), Children = { band } });
+        }
+        drawing.Freeze();
+        var shift = new TranslateTransform();
+        var piece = new System.Windows.Controls.Border
+        {
+            Width = scene.Width + 80, Height = scene.Height, Margin = new Thickness(-40, 0, -40, 0),
+            RenderTransform = shift, IsHitTestVisible = false, CacheMode = new BitmapCache(),
+            Background = Frozen(new DrawingBrush(drawing)
+            {
+                ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(-40, 0, scene.Width + 80, scene.Height),
+                Stretch = Stretch.Fill,
+            }),
+        };
+        var glide = new DoubleAnimation(-travel, travel, TimeSpan.FromSeconds(seconds))
+        {
+            AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        scene.AddPiece(piece, [(shift, TranslateTransform.XProperty, glide)], fps: 18);
     }
 
     Ambient LiquidAmbient()
@@ -98,12 +128,18 @@ public partial class NotchWindow
         // the aurora, alive: big soft lights drifting sideways and breathing
         a.AddSheet(r => Ambient.Glow(110 + r.NextDouble() * 70, r.Next(2) == 0 ? Color.FromArgb(0xFF, mint.R, mint.G, mint.B) : violet),
             count: 3, speed: 0, sway: 34, swaySeconds: 13, opacity: 0.16, pulseLow: 0.06, pulseSeconds: 7);
-        // glass bubbles rising, two depths
-        a.AddSheet(r => Ambient.Bubble(3 + r.NextDouble() * 3, white), count: 12, speed: -11, sway: 7, swaySeconds: 6, opacity: 0.55);
-        a.AddSheet(r => Ambient.Bubble(6 + r.NextDouble() * 5, mint), count: 6, speed: -20, sway: 12, swaySeconds: 8, opacity: 0.7);
-        // a few motes of light caught in the glass
-        a.AddSheet(r => Ambient.Speck(1 + r.NextDouble(), white), count: 18, speed: 0, opacity: 0.6, pulseLow: 0.15, pulseSeconds: 3);
-        a.AddFlares(r => (Frozen(new RadialGradientBrush(Colors.White, Color.FromArgb(0x70, mint.R, mint.G, mint.B))), 8 + r.NextDouble() * 5), everySeconds: 4);
+        // The bevel carries a traveling reflection. Fine grain hangs in the glass.
+        var light = new LinearGradientBrush { StartPoint = new Point(0, .5), EndPoint = new Point(1, .5) };
+        light.GradientStops.Add(new GradientStop(A(mint, 0), 0));
+        light.GradientStops.Add(new GradientStop(A(mint, 0x21), .43));
+        light.GradientStops.Add(new GradientStop(A(white, 0x32), .46));
+        light.GradientStops.Add(new GradientStop(A(violet, 0x20), .58));
+        light.GradientStops.Add(new GradientStop(A(violet, 0), 1));
+        light.Freeze();
+        a.AddSweep(light, bandWidth: 105, angle: -22, crossSeconds: 4.5, everySeconds: 12);
+        a.AddSheet(r => Ambient.Twinkle(2.5 + r.NextDouble() * 2, white), count: 9, speed: 0, sway: 5, swaySeconds: 7,
+            opacity: .64, pulseLow: .04, pulseSeconds: 3.3);
+        a.AddFlares(r => (Frozen(new RadialGradientBrush(Colors.White, A(mint, 0x70))), 6 + r.NextDouble() * 4), everySeconds: 6);
         return a;
     }
 
@@ -167,8 +203,12 @@ public partial class NotchWindow
     Ambient OriginalAmbient()
     {
         var a = new Ambient(ExpandedSize.Width, ExpandedSize.Height);
-        // the classic stays clean: a few faint motes of light floating up, and that's all
-        a.AddSheet(r => Ambient.Glow(2 + r.NextDouble() * 2, Colors.White), count: 12, speed: -6, sway: 6, swaySeconds: 10, opacity: 0.28, pulseLow: 0.14, pulseSeconds: 5);
+        // The original keeps a dark field, with a single soft blue ribbon.
+        var blue = C(94, 151, 255);
+        Current(a, "M-90,170 C90,350 237,75 560,278", blue, 25, 13);
+        a.AddSheet(r => Ambient.Glow(125 + r.NextDouble() * 30, blue), count: 2, speed: 0,
+            sway: 32, swaySeconds: 12, opacity: .18, pulseLow: .07, pulseSeconds: 8);
+        a.AddSheet(r => Ambient.Glow(2 + r.NextDouble() * 2, Colors.White), count: 10, speed: -4, sway: 8, swaySeconds: 9, opacity: .36, pulseLow: .14, pulseSeconds: 6);
         return a;
     }
 }

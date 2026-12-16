@@ -20,7 +20,12 @@ public static class WeatherService
     public sealed record Now(double Temp, double Feels, int Humidity, double Wind, int Code, bool IsDay);
     public sealed record Hour(DateTime At, double Temp, int Code, int Rain, bool IsDay);
     public sealed record Day(DateTime Date, int Code, double Max, double Min, int Rain);
-    public sealed record Forecast(Now Current, List<Hour> Hours, List<Day> Days, DateTime FetchedUtc);
+    public sealed record Forecast(Now Current, List<Hour> Hours, List<Day> Days, DateTime FetchedUtc)
+    {
+        public List<Hour> HoursFor(DateTime? day) => day is DateTime date
+            ? Hours.Where(h => h.At.Date == date.Date).Take(24).ToList()
+            : Hours.Take(24).ToList();
+    }
 
     public sealed class State
     {
@@ -94,11 +99,11 @@ public static class WeatherService
             + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day"
             + "&hourly=temperature_2m,weather_code,precipitation_probability,is_day"
             + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-            + "&timezone=auto&forecast_days=7";
+            + "&timezone=auto&forecast_days=14";
         return Parse(await Http.GetStringAsync(url, ct));
     }
 
-    /// <summary>Open-Meteo's answer: now, the next 24 hours (from the current hour) and the 7 days.</summary>
+    /// <summary>Open-Meteo's answer: current conditions and two weeks in the selected city’s local time.</summary>
     public static Forecast Parse(string json)
     {
         var root = JsonNode.Parse(json)!;
@@ -113,18 +118,21 @@ public static class WeatherService
         var h = root["hourly"]!;
         var times = h["time"]!.AsArray();
         var hours = new List<Hour>();
-        for (int i = 0; i < times.Count && hours.Count < 24; i++)
+        for (int i = 0; i < times.Count && hours.Count < 14 * 24; i++)
         {
             var t = T(times[i]);
-            if (t < from) continue;
+            if (t < from || h["temperature_2m"]?[i] == null || h["weather_code"]?[i] == null) continue;
             hours.Add(new Hour(t, D(h["temperature_2m"]![i]), I(h["weather_code"]![i]), I(h["precipitation_probability"]?[i]), I(h["is_day"]?[i]) == 1));
         }
 
         var d = root["daily"]!;
         var dt = d["time"]!.AsArray();
         var days = new List<Day>();
-        for (int i = 0; i < dt.Count; i++)
+        for (int i = 0; i < dt.Count && i < 14; i++)
+        {
+            if (d["temperature_2m_max"]?[i] == null || d["temperature_2m_min"]?[i] == null || d["weather_code"]?[i] == null) break;
             days.Add(new Day(T(dt[i]), I(d["weather_code"]![i]), D(d["temperature_2m_max"]![i]), D(d["temperature_2m_min"]![i]), I(d["precipitation_probability_max"]?[i])));
+        }
         return new Forecast(now, hours, days, DateTime.UtcNow);
     }
 }

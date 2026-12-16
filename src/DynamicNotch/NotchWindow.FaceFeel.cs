@@ -248,8 +248,8 @@ public partial class NotchWindow
         bool want = _settings.NotchFace && _mode == Mode.Expanded && !_launcherOpen && LiveSwitch.Visibility != Visibility.Visible && _page != WorkPage;
         var vis = want ? Visibility.Visible : Visibility.Collapsed;
         bool appearing = want && _headFace.Visibility != vis;
-        if (_headFace.Visibility != vis) _headFace.Visibility = vis;
-        double x = PageTitle.ActualWidth > 0 && PageTitle.Visibility == Visibility.Visible ? -(PageTitle.ActualWidth / 2 + 13) : 0;
+        if (_headFace.Visibility != vis) { _headFace.Visibility = vis; FitTitle(); }
+        double x = PageTitle.ActualWidth > 0 && PageTitle.Visibility == Visibility.Visible ? PageTitle.Margin.Left / 2 - (PageTitle.ActualWidth / 2 + (_cyber ? 13 : 15)) : 0;
         // it slides beside a new name (a jump when it first shows, or in Eco)
         if (Math.Abs(_headFaceAt.X - x) > .5) _headFaceAt.X = appearing || Eco || !_feelLook.IsEnabled ? x : _headFaceAt.X + (x - _headFaceAt.X) * 0.4;
         else if (_headFaceAt.X != x) _headFaceAt.X = x;

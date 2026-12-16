@@ -237,7 +237,10 @@ public partial class NotchWindow
     /// <summary>The ✦ chips under a note: Tidy up, Summarize, Make a list. They slide in and out.</summary>
     FrameworkElement AiChips(Note n, Func<FrameworkElement?> chipsHost)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2), Visibility = Visibility.Collapsed, RenderTransform = new TranslateTransform() };
+        Panel row = _cyber ? new StackPanel { Orientation = Orientation.Horizontal } : new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Columns = 3 };
+        row.Margin = new Thickness(0, 2, 0, 2);
+        row.Visibility = Visibility.Collapsed;
+        row.RenderTransform = new TranslateTransform();
         foreach (var (kind, label) in new[] { ("tidy", "Tidy up"), ("sum", "Summarize"), ("list", "Make a list") })
             row.Children.Add(AiChip(n, kind, Loc.T(label)));
         return row;
@@ -252,6 +255,14 @@ public partial class NotchWindow
             CornerRadius = new CornerRadius(_cyber ? 0 : 9), Padding = new Thickness(8, 2, 8, 3), Margin = new Thickness(0, 0, 4, 0), Cursor = Cursors.Hand,
             Background = Frozen(A(acc, 0x2C)), BorderBrush = Frozen(A(acc, 0x66)), BorderThickness = new Thickness(1), Child = text,
         };
+        if (!_cyber)
+        {
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            text.TextTrimming = TextTrimming.CharacterEllipsis;
+            chip.ToolTip = label;
+            chip.Padding = new Thickness(2, 3, 2, 3);
+            chip.CornerRadius = SurfaceRadius(6);
+        }
         chip.MouseEnter += (_, _) => chip.Background = Frozen(A(acc, 0x48));
         chip.MouseLeave += (_, _) => chip.Background = Frozen(A(acc, 0x2C));
         chip.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;

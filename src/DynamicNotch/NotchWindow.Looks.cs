@@ -52,6 +52,32 @@ public partial class NotchWindow
         ["mono"] = "Mono", ["original"] = "Original", ["minimal"] = "Minimal", ["neon"] = "Neon", ["liquid"] = "Prism", ["crystal"] = "Crystal", ["abyss"] = "Abyss", ["g6"] = "Dusk", ["coffee"] = "Coffee",
     };
 
+    // Semantic surfaces for page interiors. The user's chosen colour still drives emphasis.
+    Color SectionTint => Lighten(BarAccent(), .34);
+    CornerRadius SurfaceRadius(double size) => new(_cyber ? 0 : ThemeKey switch
+    {
+        "minimal" => Math.Min(5, size), "crystal" => Math.Min(7, size),
+        "liquid" or "abyss" => size + 2, "original" => Math.Max(4, size - 2), _ => size,
+    });
+
+    Brush SurfaceFill(byte alpha = 0x19)
+    {
+        var tint = SectionTint;
+        var highlight = A(Mix(tint, TextTone, .38), alpha);
+        var shadow = A(tint, (byte)(alpha / 2));
+        return ThemeKey switch
+        {
+            "minimal" => Frozen(A(TextTone, alpha)),
+            "mono" when CustomAccent == null => VGrad((A(TextTone, alpha), 0), (A(TextTone, (byte)(alpha * .5)), 1)),
+            "crystal" => Frozen(new LinearGradientBrush(highlight, shadow, 38)),
+            "liquid" => VGrad((A(TextTone, (byte)(alpha + 16)), 0), (highlight, .14), (shadow, 1)),
+            "coffee" => VGrad((A(tint, alpha), 0), (A(Colors.Black, 0x30), 1)),
+            "g6" => Frozen(new LinearGradientBrush(highlight, A(Color.FromRgb(255,157,90), (byte)(alpha / 2)), 18)),
+            "abyss" => VGrad((A(Colors.Black, 0x48), 0), (A(tint, alpha), 1)),
+            _ => VGrad((highlight, 0), (shadow, 1)),
+        };
+    }
+
     Look? _look;
     Grid? _lookUnder, _lookOver;
     Border? _aurora, _floor, _sheen, _glint, _prism, _caustic;
@@ -91,11 +117,11 @@ public partial class NotchWindow
         // dense enough that what's behind can't be read through it (Windows gives no blur to a window like this)
         // nearly solid: without a blur behind it, anything more see-through lets text show through. The glass is in
         // the light instead: the sheen, the rim, the caustic, the glint, the aurora
-        Top = Color.FromArgb(0xFA, 0x08, 0x0B, 0x13), Mid = Color.FromArgb(0xF6, 0x10, 0x17, 0x25), Bottom = Color.FromArgb(0xF2, 0x1A, 0x25, 0x3A),
+        Top = C(10, 18, 35), Mid = C(19, 34, 58), Bottom = C(21, 38, 62),
         RimColor = Colors.White, RimIdle = 0.34,
-        Tint = Color.FromRgb(0x5F, 0xE3, 0xCF), Clock = Colors.White, Fps = Colors.White,
+        Accent = C(117, 232, 232), Tint = C(88, 156, 221), TintAlways = true, Clock = Colors.White, Fps = Colors.White,
         TileC = Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), DimC = Color.FromArgb(0xDA, 0xFF, 0xFF, 0xFF),
-        LookTile = F(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+        LookTile = VGrad((Color.FromArgb(0x35, 0xE0, 0xFF, 0xFF), 0), (Color.FromArgb(0x14, 0x98, 0xAD, 0xFF), 1)),
         LookEdge = VGrad((Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF), 0), (Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF), 0.55), (Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF), 1)),
         LookSheen = VGrad((Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), 0), (Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1)),
         LookLabel = F(Color.FromArgb(0xE8, 0xFF, 0xFF, 0xFF)),
@@ -125,12 +151,12 @@ public partial class NotchWindow
     static Look AbyssLook() => new()
     {
         Key = "abyss", Name = "Abyss",
-        Top = Colors.Black, Mid = Color.FromRgb(0x02, 0x0B, 0x1A), Bottom = Color.FromRgb(0x04, 0x1E, 0x38),
+        Top = C(1, 7, 16), Mid = C(3, 29, 43), Bottom = C(1, 12, 26),
         RimColor = Color.FromRgb(0x2E, 0xE6, 0xD6), RimIdle = 0.26,
         Accent = Color.FromRgb(0x2E, 0xE6, 0xD6), Tint = Color.FromRgb(0x1A, 0xA6, 0xB8), TintAlways = true,
         Clock = Color.FromRgb(0x9C, 0xF8, 0xFF), Fps = Color.FromRgb(0x7C, 0xF5, 0xFF),
         TileC = Color.FromRgb(0x08, 0x1E, 0x33), DimC = Color.FromArgb(0xDE, 0xBC, 0xD8, 0xF0),
-        LookTile = F(Color.FromRgb(0x0A, 0x22, 0x3A)),
+        LookTile = VGrad((C(4, 18, 31), 0), (C(8, 51, 65), 1)),
         LookEdge = VGrad((Color.FromArgb(0x70, 0x7C, 0xF5, 0xFF), 0), (Color.FromArgb(0x14, 0x2E, 0xE6, 0xD6), 0.6), (Color.FromArgb(0x48, 0x2E, 0xE6, 0xD6), 1)),
         LookSheen = VGrad((Color.FromArgb(0x1C, 0x7C, 0xF5, 0xFF), 0), (Color.FromArgb(0x00, 0x7C, 0xF5, 0xFF), 1)),
         LookLabel = F(Color.FromArgb(0xE8, 0x9C, 0xE4, 0xF2)),
@@ -141,7 +167,17 @@ public partial class NotchWindow
 
     Brush LookBody(Look l, Color? custom)
     {
-        if (custom is not { } c) return VGrad((l.Top, 0), (l.Mid, 0.5), (l.Bottom, 1));
+        if (custom is not { } c)
+        {
+            if (l.Key == "mono") return VGrad((Colors.Black, 0), (Colors.Black, .86), (C(12,12,13), 1));
+            if (l.Key == "minimal") return VGrad((l.Top, 0), (l.Mid, .25), (l.Bottom, 1));
+            var body = new LinearGradientBrush { StartPoint = new Point(.5, 0), EndPoint = new Point(.5, 1) };
+            body.GradientStops.Add(new GradientStop(l.Top, 0));
+            body.GradientStops.Add(new GradientStop(l.Mid, l.Key == "abyss" ? .32 : .54));
+            body.GradientStops.Add(new GradientStop(l.Bottom, 1));
+            body.Freeze();
+            return body;
+        }
         // your panel colour, as the same glass: same see-through profile, your hue
         Color Tinted(Color a, double k) => Color.FromArgb(a.A, (byte)(c.R * k), (byte)(c.G * k), (byte)(c.B * k));
         return VGrad((l.Top, 0), (Tinted(l.Mid, 0.55), 0.5), (Tinted(l.Bottom, 1), 1));
@@ -207,6 +243,15 @@ public partial class NotchWindow
             return;
         }
         _look = look;
+        // Compact switches and action buttons follow each material independently of the
+        // outer shell radius, which remains controlled by the user's notch settings.
+        double radius = look.Key switch
+        {
+            "minimal" => 5, "crystal" => 7, "coffee" => 11, "mono" => 20,
+            "liquid" => 17, "abyss" => 19, "g6" => 13, _ => 14,
+        };
+        Resources["LookDiscRadius"] = radius;
+        Resources["LookButtonRadius"] = new CornerRadius(Math.Min(14, radius));
         Resources["LookTile"] = look.LookTile;
         Resources["LookEdge"] = look.LookEdge;
         Resources["LookSheen"] = look.LookSheen;
@@ -234,7 +279,9 @@ public partial class NotchWindow
         _aurora!.Visibility = look.Aurora ? Visibility.Visible : Visibility.Collapsed;
         _floor!.Visibility = look.Particles || look.Sunset || look.Geode || look.Coffee != null ? Visibility.Visible : Visibility.Collapsed;
         _plankton!.Visibility = look.Particles ? Visibility.Visible : Visibility.Collapsed;
-        _prism!.Visibility = look.Prism ? Visibility.Visible : Visibility.Collapsed;
+        _prism!.Visibility = look.Prism || look.Aurora ? Visibility.Visible : Visibility.Collapsed;
+        _prism.BorderBrush = look.Geode ? GemRim() : Frozen(new LinearGradientBrush(C(123,239,224), C(176,157,255), 15));
+        _prism.Opacity = look.Geode ? .88 : .52;
         _glint!.Visibility = look.Glint ? Visibility.Visible : Visibility.Collapsed;
         _sheen!.Visibility = look.Glint || look.Sunset ? Visibility.Visible : Visibility.Collapsed;
         _caustic!.Visibility = look.Glint && !look.Sunset && look.Coffee == null ? Visibility.Visible : Visibility.Collapsed; // Dusk has its sunset line instead, Coffee its crema
@@ -358,7 +405,7 @@ public partial class NotchWindow
     /// <summary>The prism rim follows the notch's rounded corners.</summary>
     void LookRadius(double r)
     {
-        if (_prism != null) _prism.CornerRadius = new CornerRadius(0, 0, r, r);
+        if (_prism != null) _prism.CornerRadius = Pill.CornerRadius;
     }
 
     /// <summary>The theme just arrived: the glass fills with light.</summary>
@@ -372,7 +419,7 @@ public partial class NotchWindow
     /// <summary>A drop of liquid settling: a short squash and stretch from the top edge, in step with the shape's spring.</summary>
     void Jelly(double strength = 1)
     {
-        if (_look?.Jelly != true || Eco || _mode == Mode.Game) return;
+        if (_look?.Jelly != true || ReduceMotion || _mode == Mode.Game) return;
         var a = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(430) };
         a.KeyFrames.Add(new EasingDoubleKeyFrame(1 + 0.035 * strength, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(100)), new SineEase { EasingMode = EasingMode.EaseOut }));
         a.KeyFrames.Add(new EasingDoubleKeyFrame(1 - 0.015 * strength, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(230)), new SineEase { EasingMode = EasingMode.EaseInOut }));
@@ -396,9 +443,9 @@ public partial class NotchWindow
         if (to is Mode.Expanded or Mode.Osd || from == Mode.Expanded) Jelly(to == Mode.Expanded ? 1 : 0.6);
         if (_look.Particles && to is Mode.Expanded or Mode.Osd) Bloom();
         if (_look.Sunset) DuskPalms(to == Mode.Expanded);
-        if (_look.Sunset && to == Mode.Expanded && !Eco && _duskSky != null)
+        if (_look.Sunset && to == Mode.Expanded && !ReduceMotion && _duskSky != null)
             _duskSky.BeginAnimation(OpacityProperty, new DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(620)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        if (_look.Aurora && to == Mode.Expanded && !Eco)
+        if (_look.Aurora && to == Mode.Expanded && !ReduceMotion)
             _aurora!.BeginAnimation(OpacityProperty, new DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(560)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
@@ -408,7 +455,7 @@ public partial class NotchWindow
     /// </summary>
     void LookGlint(int cursorX, int cursorY)
     {
-        if (_look?.Glint != true || _glint == null || Eco || _mode == Mode.Game || _hidden) return;
+        if (_look?.Glint != true || _glint == null || ReduceMotion || _mode == Mode.Game || _hidden) return;
         if (cursorY - _mon.Top > 360 * _scale) return;
         double w = Pill.ActualWidth;
         if (w <= 0) return;
@@ -426,7 +473,7 @@ public partial class NotchWindow
     /// <summary>A few glowing particles drift up and fade: the deep sea breathing. Short, and only now and then.</summary>
     void Bloom()
     {
-        if (_look?.Particles != true || _plankton == null || Eco || _hidden || _mode is Mode.Game or Mode.Slim) return;
+        if (_look?.Particles != true || _plankton == null || ReduceMotion || _hidden || _mode is Mode.Game or Mode.Slim) return;
         double w = Pill.ActualWidth, h = Pill.ActualHeight;
         if (w < 40 || h < 12) return;
         foreach (var dot in _plankton.Children.OfType<Ellipse>())
@@ -440,7 +487,11 @@ public partial class NotchWindow
             glow.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromPercent(1), new SineEase()));
             Timeline.SetDesiredFrameRate(glow, 30);
             dot.BeginAnimation(OpacityProperty, glow);
-            var rise = new DoubleAnimation(0, -(6 + _cyRand.NextDouble() * 8), life) { BeginTime = delay, FillBehavior = FillBehavior.Stop };
+            var drift = (TranslateTransform)dot.RenderTransform;
+            var across = new DoubleAnimation(0, _cyRand.NextDouble() * 18 - 9, life) { BeginTime = delay, FillBehavior = FillBehavior.Stop, EasingFunction = new SineEase() };
+            Timeline.SetDesiredFrameRate(across, 24);
+            drift.BeginAnimation(TranslateTransform.XProperty, across);
+            var rise = new DoubleAnimation(0, -Math.Min(h * .48, 22 + _cyRand.NextDouble() * 26), life) { BeginTime = delay, FillBehavior = FillBehavior.Stop };
             Timeline.SetDesiredFrameRate(rise, 30);
             ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, rise);
         }

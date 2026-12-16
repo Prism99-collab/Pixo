@@ -133,7 +133,8 @@ public partial class NotchWindow
             CornerRadius = new CornerRadius(_cyber ? 0 : 8), Padding = new Thickness(6, 1, 6, 2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
             BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Child = text, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(),
         };
-        string When() => at.Date == DateTime.Today ? at.ToString("t") : at.Date == DateTime.Today.AddDays(1) ? Loc.T("Tomorrow") + " " + at.ToString("t") : at.ToString("ddd t");
+        if (!_cyber) { chip.MaxWidth = 128; text.TextTrimming = TextTrimming.CharacterEllipsis; chip.CornerRadius = SurfaceRadius(6); }
+        string When() => at.Date == DateTime.Today ? at.ToString("t") : at.Date == DateTime.Today.AddDays(1) ? Loc.T("Tomorrow") + " " + at.ToString("t") : at.ToString("ddd") + " " + at.ToString("t");
         void Paint()
         {
             bool on = IsSet();

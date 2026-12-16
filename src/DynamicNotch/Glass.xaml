@@ -52,7 +52,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="11" Padding="10,0">
+                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{DynamicResource LookButtonRadius}" Padding="10,0">
                         <ContentPresenter VerticalAlignment="Center" />
                     </Border>
                     <ControlTemplate.Triggers>
@@ -81,11 +81,11 @@
                             <Grid.RenderTransform>
                                 <ScaleTransform />
                             </Grid.RenderTransform>
-                            <Rectangle RadiusX="14" RadiusY="14" Fill="{DynamicResource LookTile}" />
-                            <Rectangle RadiusX="14" RadiusY="14" x:Name="On" Fill="{TemplateBinding OnBrush}" Opacity="0" />
-                            <Rectangle RadiusX="14" RadiusY="14" Fill="{DynamicResource LookSheen}" Margin="3,2,3,20" IsHitTestVisible="False" />
-                            <Rectangle RadiusX="14" RadiusY="14" Stroke="{DynamicResource LookEdge}" StrokeThickness="1" />
-                            <Rectangle RadiusX="14" RadiusY="14" x:Name="Hover" Fill="White" Opacity="0" />
+                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Fill="{DynamicResource LookTile}" />
+                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" x:Name="On" Fill="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Fill="{DynamicResource LookSheen}" Margin="3,2,3,20" IsHitTestVisible="False" />
+                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Stroke="{DynamicResource LookEdge}" StrokeThickness="1" />
+                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" x:Name="Hover" Fill="White" Opacity="0" />
                             <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="17"
                                        Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
@@ -127,13 +127,13 @@
                                 <TranslateTransform />
                             </Grid.RenderTransform>
                             <!-- the lip under the key -->
-                            <Border CornerRadius="13" Margin="0,3,0,0" Background="#59000000" />
+                            <Border CornerRadius="{DynamicResource LookButtonRadius}" Margin="0,3,0,0" Background="#59000000" />
                             <Grid x:Name="Face" Margin="0,0,0,3">
-                                <Border CornerRadius="13" Background="{DynamicResource LookTile}" />
-                                <Border CornerRadius="12,12,8,8" Background="{DynamicResource LookSheen}" Margin="2,1,2,20" IsHitTestVisible="False" />
-                                <Border x:Name="On" CornerRadius="13" Background="{TemplateBinding OnBrush}" Opacity="0" />
-                                <Border CornerRadius="13" BorderBrush="{DynamicResource LookEdge}" BorderThickness="1" />
-                                <Border x:Name="Hover" CornerRadius="13" Background="White" Opacity="0" />
+                                <Border CornerRadius="{DynamicResource LookButtonRadius}" Background="{DynamicResource LookTile}" />
+                                <Border CornerRadius="{DynamicResource LookButtonRadius}" Background="{DynamicResource LookSheen}" Margin="2,1,2,20" IsHitTestVisible="False" />
+                                <Border x:Name="On" CornerRadius="{DynamicResource LookButtonRadius}" Background="{TemplateBinding OnBrush}" Opacity="0" />
+                                <Border CornerRadius="{DynamicResource LookButtonRadius}" BorderBrush="{DynamicResource LookEdge}" BorderThickness="1" />
+                                <Border x:Name="Hover" CornerRadius="{DynamicResource LookButtonRadius}" Background="White" Opacity="0" />
                                 <TextBlock x:Name="Icon" Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="16"
                                            Foreground="#E6FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
@@ -248,10 +248,10 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid x:Name="Root" RenderTransformOrigin="0.5,0.5">
-                        <Border CornerRadius="13" Background="{TemplateBinding Background}" />
-                        <Border CornerRadius="12,12,6,6" Background="{DynamicResource LookSheen}" Margin="2,1,2,10" IsHitTestVisible="False" />
-                        <Border CornerRadius="13" BorderBrush="{DynamicResource LookEdge}" BorderThickness="1" />
-                        <Border x:Name="Hover" CornerRadius="13" Background="White" Opacity="0" />
+                        <Border CornerRadius="{DynamicResource LookButtonRadius}" Background="{TemplateBinding Background}" />
+                        <Border CornerRadius="{DynamicResource LookButtonRadius}" Background="{DynamicResource LookSheen}" Margin="2,1,2,10" IsHitTestVisible="False" />
+                        <Border CornerRadius="{DynamicResource LookButtonRadius}" BorderBrush="{DynamicResource LookEdge}" BorderThickness="1" />
+                        <Border x:Name="Hover" CornerRadius="{DynamicResource LookButtonRadius}" Background="White" Opacity="0" />
                         <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
                     <ControlTemplate.Triggers>

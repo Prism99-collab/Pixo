@@ -41,10 +41,10 @@ public partial class NotchWindow
     {
         Key = "mono", Name = "Mono",
         Top = Colors.Black, Mid = Colors.Black, Bottom = Colors.Black,
-        RimColor = Colors.White, RimIdle = 0.09,
+        RimColor = Colors.White, RimIdle = 0.17, Accent = C(224, 228, 233),
         Clock = MonoInk, Fps = MonoInk,
         TileC = MonoStep, DimC = MonoSoft,
-        LookTile = F(MonoStep), LookEdge = F(MonoLine), LookSheen = F(Colors.Transparent), LookLabel = F(MonoSoft),
+        LookTile = VGrad((C(36,36,38), 0), (C(18,18,19), 1)), LookEdge = F(A(Colors.White, 0x30)), LookSheen = F(Colors.Transparent), LookLabel = F(MonoSoft),
         LookSwitchOff = F(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)), LookSwitchOn = F(MonoInk), LookKnobOn = F(Colors.Black),
         Map = MonoMap, Quiet = true,
         Signature = Colors.White,
@@ -77,17 +77,17 @@ public partial class NotchWindow
     static Look MinimalLook() => new()
     {
         Key = "minimal", Name = "Minimal",
-        Top = Color.FromArgb(0xFE, 0x0B, 0x0B, 0x0C), Mid = Color.FromArgb(0xFC, 0x0F, 0x0F, 0x10), Bottom = Color.FromArgb(0xFA, 0x12, 0x12, 0x13),
-        RimColor = MinInk, RimIdle = 0.07,
+        Top = C(12, 16, 15), Mid = C(21, 26, 24), Bottom = C(25, 31, 29),
+        RimColor = C(190,213,186), RimIdle = 0.13, Accent = C(175, 207, 174),
         Clock = MinInk, Fps = MinInk,
         TileC = MinStep, DimC = MinSoft,
-        LookTile = F(MinStep),
-        LookEdge = F(MinLine),
+        LookTile = F(C(42, 52, 46)),
+        LookEdge = F(A(C(178, 220, 184), 0x24)),
         LookSheen = F(Colors.Transparent),
         LookLabel = F(MinSoft),
         LookSwitchOff = F(Color.FromArgb(0x24, 0xEC, 0xEB, 0xE8)), LookSwitchOn = F(MinInk), LookKnobOn = F(Color.FromRgb(0x0E, 0x0E, 0x0F)), // (on dark: the "on" is the off-white, the knob dark on it)
         Map = MinimalMap, Quiet = true,
-        Signature = Color.FromRgb(0xD6, 0xD5, 0xD2),
+        Signature = C(175,207,174),
     };
 
     /// <summary>The search and the chat in Minimal: a solid graphite sheet, a hairline, the selection a step lighter.</summary>

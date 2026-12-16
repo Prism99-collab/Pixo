@@ -9,6 +9,62 @@ using DynamicNotch.Services;
 int failed = 0, passed = 0;
 void Check(bool ok, string what) { if (ok) passed++; else { failed++; Console.WriteLine("FAIL " + what); } }
 
+// No external app, clipboard or live recipient involved.
+{
+    Check(ChatGuard.SameName("@Zoë", "zoë") && ChatGuard.SameName("Alex, Sam", "Alex,Sam"), "chat: normalized full names");
+    Check(!ChatGuard.SameName("Sam Lee", "Sam Li") && !ChatGuard.SameName("Ann", "Anna") && !ChatGuard.SameName("…", "…"), "chat: similar and truncated names");
+    Check(!ChatGuard.SameName("#support", "@support") && !ChatGuard.SameName("", ""), "chat: channel and DM are distinct");
+    Check(ChatGuard.DiscordTitle("(2) @alex - Discord", "alex"), "chat: exact DM with unread count");
+    Check(!ChatGuard.DiscordTitle("Alex, Bea - Discord", "Alex") && !ChatGuard.DiscordTitle("Friends - Discord", "Friends"), "chat: group or home is not a DM");
+    Check(ChatGuard.DiscordTitle("#general | Project - Discord", "#general (Project)"), "chat: channel and server");
+    Check(!ChatGuard.DiscordTitle("#general | Project - Discord", "#general (Other)") && !ChatGuard.DiscordTitle("#general | Project - Discord", "#general"), "chat: missing or different server");
+    Check(ChatGuard.ComposerMatches("Message #general", "#general (Work)") && !ChatGuard.ComposerMatches("Message @alex", "@alexander") && !ChatGuard.ComposerMatches("Reply to Mark", "Mary"), "chat: conflicting composer stops a send");
+    Check(ChatGuard.MatchesDraft("مرحبا\r\n🙂", "مرحبا\n🙂") && !ChatGuard.MatchesDraft("older draft", "") && !ChatGuard.MatchesDraft(null, ""), "chat: multiline Unicode and occupied composer");
+    Check(!ChatGuard.Confirmed(1, 1, "") && !ChatGuard.Confirmed(0, 1, "still here") && ChatGuard.Confirmed(1, 2, ""), "chat: require new visible message and cleared draft");
+    Check(ChatGuard.SendRequested("Please send Alex a message") && ChatGuard.SendRequested("envoie à Marie") && !ChatGuard.SendRequested("Please draft a message") && !ChatGuard.SendRequested("don't send it") && !ChatGuard.SendRequested("What was his message?"), "chat: explicit send request");
+}
+{
+    Check(CpuMeter.ValidCounter(0, 0) && CpuMeter.ValidCounter(1, 7.5) && !CpuMeter.ValidCounter(2, 7) && !CpuMeter.ValidCounter(0, double.NaN), "hardware: new and valid samples only");
+    var meter = new SystemMonitor();
+    Check(meter.Traffic(100, 200, 1000, true) == (0d,0d) && meter.Traffic(500, 400, 1400, true) == (1000d,500d), "network: 400 ms interval");
+    Check(meter.Traffic(500,400,1800,true) == (0d,0d) && meter.Traffic(10,30,2200,true) == (0d,0d), "network: idle and reset");
+    meter.Traffic(12,44,2600,false);
+    Check(meter.Traffic(5500000,2300000,3000,true) == (0d,0d) && meter.Traffic(6000000,5000000,11000,true) == (0d,0d), "network: reconnect and resume do not spike");
+    Check(meter.TrackPing("a", 10, 1000) == (10,null) && meter.TrackPing("a", 30, 3000) == (20,20), "ping: even median and jitter");
+    Check(meter.TrackPing("b", 50, 4200) == (50,null) && meter.TrackPing("b", null, 6000) == (null,null), "ping: switching networks and timeout");
+    Check(meter.TrackPing("b", 70, 8000) == (70,null) && meter.TrackPing("b", 10, 33000) == (10,null), "ping: expired samples");
+}
+
+// Keep the second week available for inspection, even after the first day has started.
+{
+    var startDay = new DateTime(2026, 12, 16);
+    var forecastDays = Enumerable.Range(0, 14).ToArray();
+    var forecastHours = Enumerable.Range(0, 336).ToArray();
+    var rawForecast = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        current = new { time = "2026-12-16T11:40", temperature_2m = 18, weather_code = 1, is_day = 1 },
+        daily = new
+        {
+            time = forecastDays.Select(i => startDay.AddDays(i).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
+            temperature_2m_min = forecastDays, temperature_2m_max = forecastDays.Select(i => i + 10),
+            weather_code = forecastDays.Select(i => i == 7 ? 61 : 0), precipitation_probability_max = forecastDays.Select(i => i * 5),
+        },
+        hourly = new
+        {
+            time = forecastHours.Select(i => startDay.AddHours(i).ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture)),
+            temperature_2m = forecastHours.Select(i => i % 24), weather_code = forecastHours.Select(_ => 1),
+            is_day = forecastHours.Select(i => i % 24 is > 6 and < 19 ? 1 : 0),
+        },
+    });
+    var forecast = WeatherService.Parse(rawForecast);
+    Check(forecast.Days.Count == 14 && forecast.Days[7].Rain == 35 && forecast.Days[7].Code == 61, "weather: second week includes rain");
+    Check(forecast.Hours.First().At == startDay.AddHours(11), "weather: first hourly value follows the chosen city's clock");
+    Check(forecast.HoursFor(startDay.AddDays(13)) is { Count: 24 } lastDay && lastDay[0].At == startDay.AddDays(13) && lastDay[^1].At.Hour == 23, "weather: last day has a full timeline");
+    var missing = JsonNode.Parse(rawForecast)!;
+    missing["daily"]!["temperature_2m_min"]![12] = null;
+    Check(WeatherService.Parse(missing.ToJsonString()).Days.Count == 12, "weather: absent lows are not zero degrees");
+}
+
 // Currency output can be grouped for display. Editable amounts must round-trip even in comma-decimal locales.
 Check(Converter.Money(1250) == "1,250", "currency grouping");
 foreach (var amount in new double[] { 0, 1250, 1250.25, -14500, 9000000, 0.005, 1e18 })
@@ -284,6 +340,15 @@ Check(WorkLog.Recent(20).Count == 0 && WorkLog.Projects().Count == projectsBefor
 WorkLog.Seen(@"C:\x\WINWORD.EXE", "Word", "Pricing report.docx - Word", 5, DateTime.Now.AddSeconds(1));
 Check(WorkLog.Recent(20).Count == 1 && WorkLog.Recent(20)[0].Name == "Pricing report.docx", "work: after clearing, what you use again comes back to Recent");
 
+var designProject = WorkLog.NewProject("Design");
+var soundProject = WorkLog.NewProject("Sound");
+designProject.Note = "Review layout";
+soundProject.Note = "Check mix";
+WorkLog.Merge(designProject, soundProject);
+WorkLog.Save();
+WorkLog.UseFolder(workDir);
+Check(WorkLog.Projects().Single(p => p.Id == designProject.Id).Kept?.Note == "Review layout\nCheck mix", "projects: both notes survive a merge and reload");
+
 NotifHistory.UseFolder(workDir);
 NotifHistory.Add(DateTime.Now.AddMinutes(-31), "Snipping Tool", "Screenshot copied", "Select here to mark up and share");
 NotifHistory.Mute("Snipping Tool", true);
@@ -492,7 +557,8 @@ Check(PhoneLink.WebLink("file:///C:/Windows/System32/calc.exe") == null && Phone
      "hourly":{"time":[{{{hourly}}}],"temperature_2m":[{{{temps}}}],"weather_code":[{{{codes}}}],"precipitation_probability":[{{{codes}}}],"is_day":[{{{codes}}}]},
      "daily":{"time":["2026-11-28","2026-11-29"],"weather_code":[2,61],"temperature_2m_max":[21.0,17.5],"temperature_2m_min":[12.0,9.5],"precipitation_probability_max":[5,80]}}
     """);
-    Check(wx.Hours.Count == 24 && wx.Hours[0].At.Hour == 14 && wx.Hours[^1].At == new DateTime(2026, 11, 29, 13, 0, 0), $"the 24 hours start at the current hour (got {wx.Hours.Count}, from {wx.Hours.FirstOrDefault()?.At:HH:mm})");
+    var nextHours = wx.HoursFor(null);
+    Check(nextHours.Count == 24 && nextHours[0].At.Hour == 14 && nextHours[^1].At == new DateTime(2026, 11, 29, 13, 0, 0), $"the 24 hours start at the current hour (got {nextHours.Count}, from {nextHours.FirstOrDefault()?.At:HH:mm})");
     Check(wx.Days.Count == 2 && wx.Days[1].Rain == 80 && wx.Current.Humidity == 70 && wx.Current.IsDay, "the week and now are read from the forecast");
 }
 

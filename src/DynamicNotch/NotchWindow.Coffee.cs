@@ -84,7 +84,7 @@ public partial class NotchWindow
         RimColor = b.Crema, RimIdle = 0.3,
         Accent = b.Accent, Tint = b.Tint, TintAlways = true, Clock = b.Foam, Fps = b.Foam,
         TileC = Color.FromArgb(0xEC, 0x33, 0x22, 0x17), DimC = Color.FromArgb(0xD4, b.Foam.R, b.Foam.G, b.Foam.B),
-        LookTile = F(Color.FromArgb(0xEC, 0x33, 0x22, 0x17)),
+        LookTile = VGrad((Mix(b.Mid, b.Crema, .24), 0), (Mix(b.Mid, b.Crema, .07), 1)),
         LookEdge = VGrad((Color.FromArgb(0x4C, b.Foam.R, b.Foam.G, b.Foam.B), 0), (Color.FromArgb(0x14, b.Crema.R, b.Crema.G, b.Crema.B), 0.55), (Color.FromArgb(0x6E, b.Crema.R, b.Crema.G, b.Crema.B), 1)),
         LookSheen = VGrad((Color.FromArgb(0x14, b.Foam.R, b.Foam.G, b.Foam.B), 0), (Color.FromArgb(0x00, b.Foam.R, b.Foam.G, b.Foam.B), 1)),
         LookLabel = F(Color.FromArgb(0xEC, b.Foam.R, b.Foam.G, b.Foam.B)),
@@ -191,11 +191,11 @@ public partial class NotchWindow
         a.AddSheet(r => Ambient.Glow(110 + r.NextDouble() * 60, r.Next(2) == 0 ? b.Crema : b.Tint),
             count: 2, speed: 0, sway: 22, swaySeconds: 15, opacity: 0.16, pulseLow: 0.08, pulseSeconds: 6);
         // a few beans drifting down, turning slowly, far behind
-        a.AddSheet(r => Bean(7 + r.NextDouble() * 4, r.NextDouble() * 180), count: 5, speed: 5, sway: 10, swaySeconds: 11, opacity: 0.2);
+        a.AddSheet(r => Bean(7 + r.NextDouble() * 4, r.NextDouble() * 180), count: 4, speed: 3.6, sway: 18, swaySeconds: 9, opacity: 0.22);
         // the crema's tiny bubbles, rising slowly
-        a.AddSheet(r => Ambient.Speck(1 + r.NextDouble() * 1.2, r.Next(3) == 0 ? b.Crema : b.Foam), count: 22, speed: -4, sway: 4, swaySeconds: 7, opacity: 0.4, pulseLow: 0.18, pulseSeconds: 3.5);
+        a.AddSheet(r => Ambient.Speck(1 + r.NextDouble() * 1.2, r.Next(3) == 0 ? b.Crema : b.Foam), count: 12, speed: -6, sway: 8, swaySeconds: 5, opacity: 0.36, pulseLow: 0.18, pulseSeconds: 3.5);
         // steam: now and then a few curls rise from the cup and thin out
-        a.AddEvents((layer, r) => Steam(layer, r, b), minSeconds: 4.5, maxSeconds: 8, fps: 30);
+        a.AddEvents((layer, r) => Steam(layer, r, b), minSeconds: 3.2, maxSeconds: 6.2, fps: 24);
         // a grain of sugar catching the light
         a.AddFlares(r => (Frozen(new RadialGradientBrush(Colors.White, Color.FromArgb(0x80, b.Foam.R, b.Foam.G, b.Foam.B))), 6 + r.NextDouble() * 4), everySeconds: 6);
         return a;

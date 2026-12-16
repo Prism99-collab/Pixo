@@ -29,6 +29,16 @@ public partial class NotchWindow
     bool _noteAsking;
 
     Grid? _noteTitleRow;
+    Grid? _noteProgress;
+
+    void UpdateNoteProgress(Note note)
+    {
+        if (_noteProgress == null) return;
+        var (done, total) = Checks(note.Body);
+        _noteProgress.ColumnDefinitions[0].Width = new GridLength(total > 0 ? done : 0, GridUnitType.Star);
+        _noteProgress.ColumnDefinitions[1].Width = new GridLength(total > 0 ? total - done : 1, GridUnitType.Star);
+        _noteProgress.ToolTip = total > 0 ? $"{done}/{total} {Loc.T("done")}" : null;
+    }
 
     /// <summary>The reminder chip by the title, as the note's words stand now (the title makes room for it).</summary>
     void RefreshReminderChip(Note n)
@@ -36,7 +46,8 @@ public partial class NotchWindow
         if (_noteTitleRow == null || _noteTitle == null) return;
         foreach (var old in _noteTitleRow.Children.OfType<Border>().Where(b => b.Tag is "remind").ToList()) _noteTitleRow.Children.Remove(old);
         var chip = ReminderChip(n);
-        _noteTitle.Margin = new Thickness(0, 0, chip != null ? 84 : 0, 0);
+        chip?.Measure(new Size(128, 22));
+        _noteTitle.Margin = new Thickness(0, 0, chip != null ? (_cyber ? 84 : Math.Min(128, chip.DesiredSize.Width) + 6) : 0, 0);
         if (chip == null) return;
         chip.Tag = "remind";
         _noteTitleRow.Children.Add(chip);
@@ -73,7 +84,7 @@ public partial class NotchWindow
         }
         if (_noteOpen == null || Notes.All(n => n.Id != _noteOpen)) _noteOpen = Ordered(Notes).First().Id;
 
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(134) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_cyber ? 134 : 139) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
@@ -87,10 +98,17 @@ public partial class NotchWindow
         if (UndoDeleteLink() is FrameworkElement undo) { undo.Tag = "undo"; _noteCount.Visibility = Visibility.Collapsed; head.Children.Add(undo); }
         var plus = IconButton("", Loc.T("New note"), NewNote, 10, NoteAcc);
         plus.HorizontalAlignment = HorizontalAlignment.Right;
+        if (!_cyber)
+        {
+            _noteCount.FontWeight = FontWeights.SemiBold;
+            _noteCount.Foreground = Frozen(A(TextTone, 0xC8));
+            plus.Foreground = Frozen(SectionTint);
+            plus.FontSize = 12;
+        }
         head.Children.Add(plus);
         left.Children.Add(head);
         _noteList = new StackPanel();
-        var scroll = new ScrollViewer { Content = _noteList, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        var scroll = new ScrollViewer { Content = _noteList, VerticalScrollBarVisibility = _cyber ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
         Grid.SetRow(scroll, 1);
         left.Children.Add(scroll);
         root.Children.Add(left);
@@ -118,6 +136,12 @@ public partial class NotchWindow
             Background = Frozen(A(acc, 0x38)), BorderBrush = Frozen(A(acc, 0x80)), BorderThickness = new Thickness(1),
             Child = new TextBlock { Text = "+  " + Loc.T("New note"), FontSize = 11.5, FontWeight = FontWeights.SemiBold, FontFamily = NoteFont, Foreground = Brushes.White },
         };
+        if (!_cyber)
+        {
+            btn.CornerRadius = SurfaceRadius(10);
+            btn.Padding = new Thickness(18, 7, 18, 7);
+            btn.BorderBrush = Frozen(A(SectionTint, 0x76));
+        }
         btn.MouseEnter += (_, _) => btn.Background = Frozen(A(acc, 0x55));
         btn.MouseLeave += (_, _) => btn.Background = Frozen(A(acc, 0x38));
         btn.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
@@ -151,8 +175,24 @@ public partial class NotchWindow
         void Paint(bool hover)
         {
             bool isOpen = n.Id == _noteOpen;
+            if (!_cyber)
+            {
+                card.Background = isOpen ? SurfaceFill(0x34) : hover ? Frozen(A(TextTone, 0x12)) : Brushes.Transparent;
+                card.BorderBrush = isOpen ? Frozen(SectionTint) : Brushes.Transparent;
+                title.Foreground = Frozen(isOpen ? TextTone : A(TextTone, 0xDB));
+                return;
+            }
             card.Background = Frozen(isOpen ? A(acc, 0x30) : hover ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x26, 0x00, 0x00, 0x00));
             card.BorderBrush = Frozen(isOpen ? A(acc, 0x70) : Color.FromArgb(hover ? (byte)0x1C : (byte)0x0C, 0xFF, 0xFF, 0xFF));
+        }
+        if (!_cyber)
+        {
+            card.CornerRadius = SurfaceRadius(8);
+            card.BorderThickness = new Thickness(2, 0, 0, 0);
+            card.Padding = new Thickness(7, 5, 5, 5);
+            card.Margin = new Thickness(0, 0, 2, 3);
+            title.FontSize = 11.75;
+            snippet.Margin = new Thickness(0, 2, 0, 0);
         }
         Paint(false);
         card.Tag = (Action<bool>)Paint;
@@ -220,7 +260,13 @@ public partial class NotchWindow
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         card.Child = g;
 
-        _noteTitle = NoteBox(n.Title, Loc.T("Title"), 13, FontWeights.SemiBold, multi: false);
+        if (!_cyber)
+        {
+            card.Background = SurfaceFill(0x22);
+            card.BorderBrush = Frozen(A(SectionTint, 0x3A));
+            card.CornerRadius = SurfaceRadius(13);
+        }
+        _noteTitle = NoteBox(n.Title, Loc.T("Title"), _cyber ? 13 : 14, FontWeights.SemiBold, multi: false);
         _noteTitleRow = new Grid();
         _noteTitleRow.Children.Add(Ghosted(_noteTitle));
         g.Children.Add(_noteTitleRow);
@@ -232,7 +278,18 @@ public partial class NotchWindow
         lg.Freeze();
         line.Background = lg;
         Grid.SetRow(line, 1);
-        g.Children.Add(line);
+        _noteProgress = null;
+        if (_cyber) g.Children.Add(line);
+        else
+        {
+            _noteProgress = new Grid { Height = 2, Margin = new Thickness(2, 5, 4, 5), Background = Frozen(A(TextTone, 0x1D)) };
+            _noteProgress.ColumnDefinitions.Add(new ColumnDefinition());
+            _noteProgress.ColumnDefinitions.Add(new ColumnDefinition());
+            _noteProgress.Children.Add(new Border { Background = Frozen(SectionTint), CornerRadius = new CornerRadius(1) });
+            Grid.SetRow(_noteProgress, 1);
+            g.Children.Add(_noteProgress);
+            UpdateNoteProgress(n);
+        }
         _noteBody = NoteBox(n.Body, Loc.T("Start writing…"), 11.5, FontWeights.Normal, multi: true);
         var body = SmartBody(_noteBody); // its links, emails and numbers can be clicked while you're not typing (NotchWindow.NotesSmart)
         Grid.SetRow(body, 2);
@@ -276,15 +333,31 @@ public partial class NotchWindow
         TextBlock? del = null;
         del = IconButton("", Loc.T("Delete"), () => AskDelete(n, del!), 9.5); // the first click asks, the second deletes
         tools.Children.Add(del);
+        if (!_cyber)
+        {
+            foreach (TextBlock action in tools.Children)
+            {
+                action.FontSize = 11;
+                action.MinWidth = 23;
+                action.TextAlignment = TextAlignment.Center;
+            }
+            _noteWhen.Foreground = Frozen(A(TextTone, 0xB8));
+        }
         Grid.SetColumn(tools, 1);
         foot.Children.Add(tools);
         Grid.SetRow(foot, 4);
-        g.Children.Add(foot);
+        if (_cyber) g.Children.Add(foot);
+        else
+        {
+            var tray = new Border { BorderBrush = Frozen(A(TextTone, 0x1B)), BorderThickness = new Thickness(0, 1, 0, 0), Child = foot };
+            Grid.SetRow(tray, 4);
+            g.Children.Add(tray);
+        }
         _noteEditor.Children.Add(card);
         _noteFilling = false;
         UpdateNoteWhen();
 
-        if (animate && !Eco)
+        if (animate && !ReduceMotion)
         {
             var shift = new TranslateTransform();
             card.RenderTransform = shift;
@@ -338,6 +411,7 @@ public partial class NotchWindow
         n.Body = _noteBody.Text;
         n.Updated = DateTime.Now;
         if (_noteRows.TryGetValue(n.Id, out var row)) { row.Title.Text = TitleOf(n); row.Snippet.Text = SnippetOf(n); }
+        UpdateNoteProgress(n);
         UpdateNoteWhen();
         MaybeAutoTitle(n);
         _noteSave ??= NewNoteSave();
@@ -378,8 +452,15 @@ public partial class NotchWindow
         if (_noteWhen == null) return;
         var n = Notes.FirstOrDefault(x => x.Id == _noteOpen);
         if (n == null) return;
-        int words = n.Body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        int words = 0;
+        bool inWord = false;
+        foreach (char c in n.Body)
+        {
+            if (char.IsWhiteSpace(c)) inWord = false;
+            else if (!inWord) { inWord = true; words++; }
+        }
         _noteWhen.Text = Services.NotesStore.Unreadable ? Loc.T("Not saved: notes.json couldn't be read (it's kept as it is)") : (n.Updated > DateTime.Now.AddSeconds(-20) ? Loc.T("Saved") : Loc.T("Edited") + " " + Ago(n.Updated)) + (words > 0 ? $"  ·  {words} {Loc.T(words == 1 ? "word" : "words")}" : "");
+        _noteWhen.ToolTip = _noteWhen.Text;
     }
 
     void UpdateNoteCount()

@@ -33,6 +33,7 @@ public partial class NotchWindow
         PageTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         if (PageTitle.Parent is Grid header) header.SizeChanged += (_, _) => FitTitle();
         BatteryPanel.SizeChanged += (_, _) => FitTitle();
+        if (ClockText.Parent is FrameworkElement clock) clock.SizeChanged += (_, _) => FitTitle();
 
         // a tiny face beside the page's name: it glances the way you swipe, winks when you turn something on
         if (PageTitle.Parent is Grid head)
@@ -103,10 +104,14 @@ public partial class NotchWindow
     void FitTitle()
     {
         if (PageTitle.Parent is not Grid header || header.ActualWidth <= 0) return;
-        double left = header.Children.OfType<StackPanel>().FirstOrDefault() is { IsVisible: true } l ? l.ActualWidth : 0;
+        double left = ClockText.Parent is FrameworkElement { IsVisible: true } l ? l.ActualWidth : 0;
         double right = BatteryPanel.IsVisible ? BatteryPanel.ActualWidth : 0;
-        double room = 2 * (header.ActualWidth / 2 - Math.Max(left, right) - 10);
-        PageTitle.MaxWidth = Math.Max(48, room);
+        // Keep the title centred with the face and reserve the actual width of both sides.
+        bool face = !_cyber && _headFace?.Visibility == Visibility.Visible && _page != 0;
+        double extra = face ? 22 : 0;
+        double room = header.ActualWidth - 2 * Math.Max(left, right) - (_cyber ? 20 : 12) - extra;
+        PageTitle.Margin = new Thickness(extra, 0, 0, 0);
+        PageTitle.MaxWidth = Math.Max(_cyber ? 48 : 0, room);
     }
 
     /// <summary>A page changed: the buttons fold or open, the name refits.</summary>

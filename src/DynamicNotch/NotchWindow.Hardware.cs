@@ -11,12 +11,12 @@ namespace DynamicNotch;
 
 /// <summary>
 /// The Hardware page (the System page's place, second after Tools in the old order): your PC on one sheet, every
-/// reading in a row, each second.
+/// reading updated on its own schedule.
 ///  • left, one row per part: CPU (a bar for every core, the clock, the heat, the load), memory (a bar, used of total;
 ///    resting on it shows the cache and the commit), GPU (its name, heat, load), network (down, up, this PC's local
 ///    address), battery (charging, time left, health, the draw) and the connection's ping;
 ///  • right, the apps doing the most, by CPU or by memory (click one, then click again to end it), and the drives.
-/// Readings come off the UI thread once a second (two on battery saver) and only while the page is on screen; rows are
+/// Readings come off the UI thread only while the page is on screen. The rows are
 /// made once and only their numbers and bars change, so nothing on the page is rebuilt while it runs.
 /// </summary>
 public partial class NotchWindow
@@ -40,10 +40,20 @@ public partial class NotchWindow
     string? _hwBuiltFor;
     readonly DispatcherTimer _hwTimer = new(DispatcherPriority.Background);
     readonly HardwareInfo _hw = new();
+    // These meters own the intervals between samples. AI and strain reads must not reset them.
+    readonly SystemMonitor _hwMeter = new();
+    readonly HwPoll _hwTraffic = new();
+    long _hwMeasuredAt;
     readonly AppLoad _appLoad = new();
     StrainService? _hwStrain;
     bool _hwBusy, _hwByMemory;
-    int _hwTick;
+    int _hwGeneration;
+    sealed class HwPoll
+    {
+        public bool Running;
+        public long Due;
+    }
+    readonly HwPoll _hwSensors = new(), _hwDetails = new(), _hwPrograms = new(), _hwPower = new(), _hwNetwork = new();
     HwRow? _hwCpu, _hwRam, _hwGpu, _hwNet, _hwBat, _hwPing;
     StackPanel? _hwApps, _hwDrives;
     Border? _hwCpuTab, _hwMemTab;
@@ -81,24 +91,46 @@ public partial class NotchWindow
 
     void OnHardwareShown()
     {
-        if (_hwBuiltFor != Skin.Key + "|" + _accent) RebuildHardwarePage();
+        if (_hwBuiltFor != Skin.Key + "|" + _accent + "|" + Loc.Lang) RebuildHardwarePage();
         else HwRenderApps(); // clear any previous confirmation before accepting a click
-        _hwTimer.Interval = TimeSpan.FromSeconds(Eco ? 2 : 1);
+        if (!_hwTimer.IsEnabled)
+        {
+            _hwSensors.Due = _hwDetails.Due = _hwPrograms.Due = _hwPower.Due = _hwNetwork.Due = _hwTraffic.Due = 0;
+            if (Environment.TickCount64 - _hwMeasuredAt > 5000)
+            {
+                _hwSnap = null;
+                _hwRead = null;
+                _hwConn = null;
+                _hwLive = null;
+                HwRenderDrives([]);
+                _hwAppList.Clear();
+                HwRenderApps();
+                foreach (var row in new[] { _hwCpu, _hwGpu, _hwRam, _hwNet, _hwPing, _hwBat })
+                {
+                    if (row == null) continue;
+                    row.Side.Text = row.Detail.Text = "";
+                    row.Root.ToolTip = null;
+                    HwSet(row, "–", "", HwSoft, null);
+                }
+            }
+        }
+        _hwTimer.Interval = TimeSpan.FromMilliseconds(Eco ? 2000 : 400);
         _hwTimer.Start();
         _ = SampleHardwareAsync();
     }
 
     void HardwareHidden()
     {
+        if (_hwTimer.IsEnabled) _hwGeneration++;
         _hwTimer.Stop();
         _hwArmed = null;
-        if (_hwStrain != null && !_hwBusy) { _hwStrain.Dispose(); _hwStrain = null; } // (its per-app GPU query stops with the page)
+        if (_hwStrain != null && !_hwSensors.Running) { _hwStrain.Dispose(); _hwStrain = null; } // (its per-app GPU query stops with the page)
     }
 
     Border HwCard(UIElement child, Thickness pad) => new()
     {
-        Child = child, Padding = pad, CornerRadius = new CornerRadius(_cyber ? 0 : 12), BorderThickness = new Thickness(1),
-        Background = Frozen(_cyber ? Color.FromArgb(0xA6, 0x02, 0x08, 0x0C) : A(HwInk, 0x08)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : HwLine),
+        Child = child, Padding = pad, CornerRadius = SurfaceRadius(12), BorderThickness = new Thickness(1),
+        Background = Frozen(_cyber ? Color.FromArgb(0xA6, 0x02, 0x08, 0x0C) : A(HwInk, 0x0C)), BorderBrush = Frozen(_cyber ? A(CyCyan, 0x50) : A(HwInk, 0x14)),
     };
 
     TextBlock HwText(string text, double size, Color c, bool mono = false, FontWeight? weight = null)
@@ -115,10 +147,10 @@ public partial class NotchWindow
     void RebuildHardwarePage()
     {
         if (_hwPage == null) return;
-        _hwBuiltFor = Skin.Key + "|" + _accent;
+        _hwBuiltFor = Skin.Key + "|" + _accent + "|" + Loc.Lang;
         _hwPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(12, 3, 12, 7) };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(262) });
+        var root = new Grid { Margin = new Thickness(12, 3, 12, 7), UseLayoutRounding = !_cyber };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_cyber ? 262 : 264) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
@@ -213,13 +245,13 @@ public partial class NotchWindow
         top.Children.Add(fit);
         var side = HwText("", 9.5, HwSoft, mono: true);
         side.MaxWidth = 40;
-        side.Margin = new Thickness(2, 0, 0, 0);
+        side.Margin = new Thickness(_cyber ? 2 : 4, 0, 0, 0);
         Grid.SetColumn(side, 1);
         top.Children.Add(side);
         // Reserve the reading first. Drop the decorative glyph before shrinking a label.
         top.SizeChanged += (_, _) => FitHeader();
         side.SizeChanged += (_, _) => FitHeader();
-        void FitHeader() => mark.Visibility = top.ActualWidth - side.ActualWidth >= 46 ? Visibility.Visible : Visibility.Collapsed;
+        void FitHeader() => mark.Visibility = _cyber && top.ActualWidth - side.ActualWidth >= 46 ? Visibility.Visible : Visibility.Collapsed;
         g.Children.Add(top);
         var num = new System.Windows.Documents.Run("–") { FontSize = _cyber ? 18 : 21 };
         var unit = new System.Windows.Documents.Run("") { FontSize = 10.5, Foreground = Frozen(HwSoft) };
@@ -243,9 +275,18 @@ public partial class NotchWindow
         Grid.SetRowSpan(graph, 4);
         g.Children.Insert(0, graph);
         var root = HwCard(g, new Thickness(7, 7, 7, 0));
+        if (!_cyber)
+        {
+            graph.Height = 24;
+            root.Background = SurfaceFill(0x18);
+            mark.Visibility = Visibility.Collapsed;
+            title.Foreground = HwB(A(HwInk, 0xC8));
+            value.Margin = new Thickness(0, 3, 0, 0);
+            detail.Foreground = HwB(A(HwInk, 0xB8));
+        }
         root.ClipToBounds = true;
         // the graph runs to the tile's edges: the tile's own rounded shape cuts it
-        root.SizeChanged += (_, e) => root.Clip = _cyber ? null : new RectangleGeometry(new Rect(e.NewSize), 12, 12);
+        root.SizeChanged += (_, e) => root.Clip = _cyber ? null : new RectangleGeometry(new Rect(e.NewSize), root.CornerRadius.TopLeft, root.CornerRadius.TopLeft);
         var row = new HwRow { Root = root, Detail = detail, Value = value, Side = side, Num = num, Unit = unit, Line = line, Slide = slide, Graph = graph, Ink = HwAcc };
         graph.SizeChanged += (_, _) => HwDrawGraph(row, slide: false);
         return row;
@@ -254,9 +295,12 @@ public partial class NotchWindow
     /// <summary>A reading for a tile: its number and unit, its colour, and one more point on its graph (0–Floor or more).</summary>
     void HwSet(HwRow r, string num, string unit, Color ink, double? point)
     {
-        if (r.Num.Text != num) r.Num.Text = num;
+        if (r.Num.Text != num || r.Unit.Text != unit)
+        {
+            r.Num.Text = num;
+            r.Num.FontSize = num.Length >= 4 && unit.Length > 1 ? 15 : _cyber ? 18 : 21;
+        }
         if (r.Unit.Text != unit) r.Unit.Text = unit;
-        r.Num.FontSize = num.Length >= 4 && unit.Length > 1 ? 15 : _cyber ? 18 : 21;
         if (r != _hwNet) r.Detail.ToolTip = r.Detail.Text;
         r.Value.Foreground = HwB(ink == HwSoft ? HwSoft : HwInk);
         r.Ink = ink == HwInk || ink == HwSoft ? HwAcc : ink; // (the graph keeps the accent until a part runs hot)
@@ -272,7 +316,7 @@ public partial class NotchWindow
         HwDrawGraph(r, slide: true);
     }
 
-    /// <summary>The graph shows the last dozen seconds: short enough that it visibly glides as it runs.</summary>
+    /// <summary>The graph shows the last dozen readings: short enough that it visibly glides as it runs.</summary>
     const int HwSpan = 12;
 
     /// <summary>
@@ -317,7 +361,7 @@ public partial class NotchWindow
         // the graph rolls on without a stop or a jump: the new line is one step further left, so it starts where the
         // old one had got to (plus that step) and glides on to its place; a reading that comes a bit early or late
         // only changes the pace a little (it used to start over from 0 each time, a hitch every second)
-        if (slide && !Eco)
+        if (slide && !ReduceMotion)
         {
             double from = Math.Clamp(r.Slide.X + step, -step, step);
             var ms = Math.Max(250, _hwTimer.Interval.TotalMilliseconds * 1.05);
@@ -365,53 +409,81 @@ public partial class NotchWindow
 
     // ───────────── reading ─────────────
 
+    // Each slow source can have at most one request in flight. None delays the
+    // system counters, and late completions cannot paint over a reopened page.
     async Task SampleHardwareAsync()
     {
         if (_page != 1 || _mode != Mode.Expanded) { HardwareHidden(); return; }
+        var interval = TimeSpan.FromMilliseconds(Eco ? 2000 : 400);
+        if (_hwTimer.Interval != interval) _hwTimer.Interval = interval;
+        int generation = _hwGeneration;
+        long now = Environment.TickCount64;
+        bool Current() => generation == _hwGeneration && _hwTimer.IsEnabled && _page == 1 && _mode == Mode.Expanded;
+        async Task Poll<T>(HwPoll slot, int period, Func<Task<T>> read, Action<T> paint)
+        {
+            if (slot.Running || now < slot.Due) return;
+            slot.Running = true;
+            slot.Due = now + period;
+            try
+            {
+                var data = await read();
+                if (Current()) paint(data);
+            }
+            catch (Exception ex) { AppLog.Write("hardware: " + ex.Message); }
+            finally
+            {
+                slot.Running = false;
+                if (slot == _hwSensors && !_hwTimer.IsEnabled) HardwareHidden();
+            }
+        }
+
+        _hwStrain ??= new StrainService();
+        var strain = _hwStrain;
+        bool programs = !_hwPrograms.Running && now >= _hwPrograms.Due;
+        var byProcess = strain.GpuByProcess; // capture the last completed set before another sample begins
+        _ = Poll(_hwSensors, 750, () => Task.Run(() => strain.Sample(perApp: programs)), reading =>
+        {
+            _hwRead = reading;
+            RenderHardware(fast: false);
+        });
+        _ = Poll(_hwDetails, 1800, () => Task.Run(() => { _ = _hw.Names; return _hw.Sample(); }), live =>
+        {
+            bool resize = (_hwLive?.Drives.Count > 2) != (live.Drives.Count > 2);
+            _hwLive = live;
+            HwRenderDrives(live.Drives);
+            if (resize) HwRenderApps();
+        });
+        _ = Poll(_hwPower, 3000, _monitor.BatteryAsync, battery => { _hwBattery = battery; HwRenderBattery(); });
+        _ = Poll(_hwTraffic, 0, () => Task.Run(_hwMeter.ReadNetwork), rates => HwRenderTraffic(rates.Down, rates.Up));
+        _ = Poll(_hwNetwork, 3000, _monitor.ConnectionAsync, connection => { _hwConn = connection; HwRenderPing(); });
+        if (programs)
+        {
+            _ = Poll(_hwPrograms, 1150, () => Task.Run(() =>
+            {
+                var list = _appLoad.Sample(byProcess);
+                foreach (var a in list.OrderByDescending(x => x.Cpu).Take(6).Concat(list.OrderByDescending(x => x.MemoryMb).Take(6)))
+                {
+                    if (a.Path == null || _hwIcons.ContainsKey(a.Path)) continue;
+                    ImageSource? ic = null;
+                    try { ic = IconHelper.ForPath(a.Path); if (ic is { CanFreeze: true, IsFrozen: false }) ic.Freeze(); } catch { }
+                    _hwIcons[a.Path] = ic is { IsFrozen: true } ? ic : null;
+                }
+                return list;
+            }), apps => { _hwAppList = apps; HwRenderApps(); });
+        }
         if (_hwBusy) return;
         _hwBusy = true;
         try
         {
-            int tick = _hwTick++;
-            _hwStrain ??= new StrainService();
-            var strain = _hwStrain;
-            bool appsTick = tick % 2 == 0;
-            var readTask = Task.Run(() => { try { return (StrainService.Reading?)strain.Sample(perApp: appsTick); } catch { return null; } });
-            var liveTask = Task.Run(() => { try { _ = _hw.Names; return (HardwareInfo.Live?)_hw.Sample(); } catch { return null; } });
-            var snapTask = _monitor.SampleAsync();
-            Task<List<AppLoad.App>>? appsTask = appsTick ? readTask.ContinueWith(_ =>
-            {
-                List<AppLoad.App> list;
-                try { list = _appLoad.Sample(strain.GpuByProcess); } catch { return new List<AppLoad.App>(); }
-                // the icons of the apps that could show, read here (a shell icon takes up to 100 ms: never on the UI thread)
-                foreach (var a in list.OrderByDescending(x => x.Cpu).Take(6).Concat(list.OrderByDescending(x => x.MemoryMb).Take(6)))
-                    if (a.Path != null && !_hwIcons.ContainsKey(a.Path))
-                    {
-                        ImageSource? ic = null;
-                        try { ic = IconHelper.ForPath(a.Path); if (ic is { CanFreeze: true, IsFrozen: false }) ic.Freeze(); } catch { }
-                        _hwIcons[a.Path] = ic is { IsFrozen: true } ? ic : null;
-                    }
-                return list;
-            }, TaskScheduler.Default) : null;
-            Task<BatteryDetails>? batTask = tick % 3 == 0 ? _monitor.BatteryAsync() : null;
-            Task<ConnectionDetails>? connTask = tick % 5 == 0 ? _monitor.ConnectionAsync() : null;
-            if (await snapTask is { } s) _hwSnap = s;
-            if (await readTask is { } r) _hwRead = r;
-            if (await liveTask is { } l) _hwLive = l;
-            if (appsTask != null) _hwAppList = await appsTask;
-            if (batTask != null) _hwBattery = await batTask;
-            if (_page != 1 || _mode != Mode.Expanded) return;
-            RenderHardware();
-            if (appsTask != null) HwRenderApps();
-            if (connTask != null) { _hwConn = await connTask; if (_page == 1 && _mode == Mode.Expanded) HwRenderPing(); }
+            var snapshot = await Task.Run(_hwMeter.Vitals);
+            if (!Current()) return;
+            bool priming = _hwMeasuredAt == 0 || now - _hwMeasuredAt > 5000;
+            _hwMeasuredAt = now;
+            _hwSnap = snapshot;
+            RenderHardware(sensors: false, priming: priming);
         }
-        catch (Exception ex) { AppLog.Write("hardware page: " + ex.Message); }
-        finally
-        {
-            _hwBusy = false;
-            // A page change during the sample stopped the timer while the GPU query was busy.
-            if (_page != 1 || _mode != Mode.Expanded) HardwareHidden();
-        }
+        catch (Exception ex) { AppLog.Write("hardware counters: " + ex.Message); }
+        finally { _hwBusy = false; }
     }
 
     // ───────────── painting (in place: only numbers and bars change) ─────────────
@@ -429,7 +501,7 @@ public partial class NotchWindow
     /// <summary>A temperature as shown: °C, or °F if chosen in Settings → Pages (the heat colours still read °C).</summary>
     string HwDeg(double c) => $"{(_settings.TempUnit == "f" ? c * 9 / 5 + 32 : c):0}°";
 
-    void RenderHardware()
+    void RenderHardware(bool fast = true, bool sensors = true, bool priming = false)
     {
         if (_hwCpu == null || _hwRam == null || _hwGpu == null || _hwNet == null || _hwBat == null) return;
         var s = _hwSnap;
@@ -437,15 +509,16 @@ public partial class NotchWindow
         var l = _hwLive;
         // First device discovery runs in SampleHardwareAsync, never during layout.
         var chip = _hw.CachedNames;
-        if (chip == null) return;
+        // CPU and memory can be drawn while the model names are still being discovered.
         string ghz = l?.Ghz is { } g ? $"{g:0.0} GHz" : "";
         _hwCpu.Side.Text = r?.CpuTemp is { } ct ? HwDeg(ct) : "";
         _hwCpu.Side.Foreground = HwB(HwHeat(r?.CpuTemp, 80, 92));
-        _hwCpu.Detail.Text = ghz.Length > 0 ? ghz : chip.Cores > 0 ? $"{chip.Cores} " + Loc.T("cores") : "";
-        _hwCpu.Root.ToolTip = $"{chip.Cpu}\n{chip.Cores} " + Loc.T("cores") + $", {chip.Threads} " + Loc.T("threads") + (ghz.Length > 0 ? " · " + ghz : "");
-        if (s != null) HwSet(_hwCpu, $"{s.Cpu * 100:0}", "%", HwLevel(s.Cpu), s.Cpu);
+        _hwCpu.Detail.Text = ghz.Length > 0 ? ghz : chip?.Cores > 0 ? $"{chip.Cores} " + Loc.T("cores") : "";
+        if (chip != null) _hwCpu.Root.ToolTip = $"{chip.Cpu}\n{chip.Cores} " + Loc.T("cores") + $", {chip.Threads} " + Loc.T("threads") + (ghz.Length > 0 ? " · " + ghz : "");
+        if (fast && priming) HwSet(_hwCpu, "–", "", HwSoft, null);
+        else if (fast && s != null) HwSet(_hwCpu, $"{s.Cpu * 100:0}", "%", HwLevel(s.Cpu), s.Cpu);
 
-        if (s != null)
+        if (fast && s != null)
         {
             double used = s.MemUsed / 1073741824.0, total = s.MemTotal / 1073741824.0;
             _hwRam.Detail.Text = string.Format(Loc.T("{0:0.0} of {1:0} GB"), used, total);
@@ -453,28 +526,31 @@ public partial class NotchWindow
             if (l != null) _hwRam.Root.ToolTip = string.Format(Loc.T("Cache {0:0.0} GB · commit {1:0.0} of {2:0.0} GB"), l.CacheGb, l.CommitGb, l.CommitLimitGb);
         }
 
-        bool gpuKnown = r?.GpuKnown != false && _hwStrain?.GpuAvailable != false;
+        bool gpuKnown = r?.GpuKnown != false;
         _hwGpu.Root.Opacity = gpuKnown ? 1 : 0.45;
         _hwGpu.Side.Text = gpuKnown && r?.GpuTemp is { } gt ? HwDeg(gt) : "";
         _hwGpu.Side.Foreground = HwB(HwHeat(r?.GpuTemp, 78, 88));
-        _hwGpu.Detail.Text = gpuKnown ? chip.GpuShort ?? "" : Loc.T("Not readable");
-        _hwGpu.Root.ToolTip = chip.Gpu;
-        if (!gpuKnown) HwSet(_hwGpu, "–", "", HwSoft, null);
-        else if (r != null) HwSet(_hwGpu, $"{r.Gpu:0}", "%", HwLevel(r.Gpu / 100), r.Gpu / 100);
+        _hwGpu.Detail.Text = gpuKnown ? chip?.GpuShort ?? "" : Loc.T("Not readable");
+        _hwGpu.Root.ToolTip = chip?.Gpu;
+        if (sensors && !gpuKnown) HwSet(_hwGpu, "–", "", HwSoft, null);
+        else if (sensors && r != null) HwSet(_hwGpu, $"{r.Gpu:0}", "%", HwLevel(r.Gpu / 100), r.Gpu / 100);
 
-        if (s != null)
-        {
-            string down = SystemMonitor.Bytes(s.DownBps), up = SystemMonitor.Bytes(s.UpBps);
-            _hwNet.Detail.ToolTip = $"↓ {down}/s   ↑ {up}/s";
-            static string Compact(string speed) => speed.Replace(" ", "").Replace("KB", "K").Replace("MB", "M").Replace("GB", "G");
-            _hwNet.Detail.Text = $"↓{Compact(down)} ↑{Compact(up)}";
-            var (n, u) = HwSplit(SystemMonitor.Bytes(s.DownBps + s.UpBps));
-            HwSet(_hwNet, n, " " + u + "/s", HwInk, s.DownBps + s.UpBps);
-        }
+        // The network counter paints on its own schedule.
         _hwNet.Root.ToolTip = l?.LocalIp != null ? Loc.T("Click to copy this PC's address") : null; // never the address itself: it would show in a stream
 
-        HwRenderBattery();
-        if (_hwDrives != null && l != null) HwRenderDrives(l.Drives);
+        if (fast && sensors) HwRenderBattery();
+        if (fast && sensors && _hwDrives != null && l != null) HwRenderDrives(l.Drives);
+    }
+
+    void HwRenderTraffic(double rx, double tx)
+    {
+        if (_hwNet == null) return;
+        string down = SystemMonitor.Bytes(rx), up = SystemMonitor.Bytes(tx);
+        _hwNet.Detail.ToolTip = $"↓ {down}/s   ↑ {up}/s";
+        static string Compact(string speed) => speed.Replace(" ", "").Replace("KB", "K").Replace("MB", "M").Replace("GB", "G");
+        _hwNet.Detail.Text = $"↓{Compact(down)} ↑{Compact(up)}";
+        var (n, u) = HwSplit(SystemMonitor.Bytes(rx + tx));
+        HwSet(_hwNet, n, " " + u + "/s", HwInk, rx + tx);
     }
 
     /// <summary>"808 KB" → ("808", "KB"): the number big, its unit small.</summary>
@@ -499,6 +575,7 @@ public partial class NotchWindow
         }
         var parts = new List<string>();
         if (b?.Full == true || (_power.PluggedIn && _power.Percent >= 100)) parts.Add(Loc.T("Full"));
+        else if (_power.PluggedIn && b?.Charging == false) parts.Add(Loc.T("Plugged in"));
         else if (_power.PluggedIn) parts.Add(b?.TimeToFull is { } tf ? string.Format(Loc.T("Full in {0}"), SystemMonitor.Duration(tf)) : Loc.T("Charging"));
         else if (b?.TimeLeft is { } tl) parts.Add(string.Format(Loc.T("{0} left"), SystemMonitor.Duration(tl)));
         // the draw beside the name, the health in the tooltip (the tile has one line for what matters now)
@@ -514,11 +591,11 @@ public partial class NotchWindow
         if (_hwPing == null) return;
         var c = _hwConn;
         if (c == null) return;
-        if (!c.Online) { _hwPing.Side.Text = ""; _hwPing.Root.ToolTip = null; _hwPing.Detail.Text = Loc.T("Offline"); HwSet(_hwPing, "–", "", HwHot, null); return; }
-        _hwPing.Detail.Text = c.Captive ? Loc.T("sign-in needed") : c.Name;
+        if (!c.Online || c.Captive) { _hwPing.Side.Text = ""; _hwPing.Root.ToolTip = null; _hwPing.Detail.Text = c.Captive ? Loc.T("sign-in needed") : Loc.T("Offline"); HwSet(_hwPing, "–", "", HwHot, null); return; }
+        _hwPing.Detail.Text = c.Name;
         _hwPing.Side.Text = c.JitterMs is { } j ? $"±{j}" : "";
         _hwPing.Root.ToolTip = c.JitterMs is { } jt ? $"{c.Name} · " + string.Format(Loc.T("jitter {0} ms"), jt) : c.Name;
-        long? ms = c.TypicalMs ?? c.PingMs;
+        long? ms = c.PingMs;
         HwSet(_hwPing, ms is { } m ? $"{m}" : "–", ms != null ? " ms" : "", ms is > 150 ? HwHot : ms is > 80 ? HwWarm : HwInk, ms);
     }
 
@@ -575,10 +652,20 @@ public partial class NotchWindow
                 string key = a.Name;
                 g.MouseEnter += (_, _) => g.Background = HwB(A(HwInk, 0x0C));
                 g.MouseLeave += (_, _) => g.Background = armed ? HwB(A(HwHot, 0x18)) : Brushes.Transparent;
-                g.MouseLeftButtonUp += (_, e) =>
+                g.MouseLeftButtonUp += async (_, e) =>
                 {
                     e.Handled = true;
-                    if (armed && _hwArmed == key && (DateTime.UtcNow - _hwArmedAt).TotalSeconds <= 4) { _hwArmed = null; bool ok = AppLoad.End(key); AppLog.Write($"hardware page: ended an app ({(ok ? "ok" : "refused")})"); if (ok) _hwAppList.RemoveAll(x => x.Name == key); }
+                    if (armed && _hwArmed == key && (DateTime.UtcNow - _hwArmedAt).TotalSeconds <= 4)
+                    {
+                        _hwArmed = null;
+                        HwRenderApps();
+                        int generation = _hwGeneration;
+                        bool ok = await Task.Run(() => AppLoad.End(key, a.Path));
+                        AppLog.Write($"hardware page: end app ({(ok ? "ok" : "refused")})");
+                        if (_hwGeneration != generation) return;
+                        if (ok) _hwAppList.RemoveAll(x => x.Name == key && x.Path == a.Path);
+                        _hwPrograms.Due = 0;
+                    }
                     else { _hwArmed = key; _hwArmedAt = DateTime.UtcNow; FeelSound(Services.Sfx.Cue.Tap); }
                     HwRenderApps();
                 };

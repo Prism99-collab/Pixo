@@ -109,7 +109,7 @@ public sealed class StrainService : IDisposable
             for (int i = 0; i < count; i++)
             {
                 var v = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM>(buf + i * item);
-                if (v.Status != 0) continue;
+                if (!CpuMeter.ValidCounter(v.Status, v.Value)) continue;
                 double c = v.Value - 273.15; // Kelvin
                 if (c > best && c < 125) best = c;
             }

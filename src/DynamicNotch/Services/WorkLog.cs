@@ -464,6 +464,7 @@ public static class WorkLog
             into.Keys.UnionWith(other.Keys);
             into.Excluded.ExceptWith(other.Keys);
             if (into.Note.Length == 0) into.Note = other.Note;
+            else if (other.Note.Length > 0 && other.Note != into.Note) into.Note += "\n" + other.Note;
             _metas.Remove(other);
         }
     }

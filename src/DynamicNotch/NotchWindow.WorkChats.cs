@@ -137,16 +137,29 @@ public partial class NotchWindow
             Child = new TextBlock { Text = t.App.Length > 0 ? t.App[..1].ToUpperInvariant() : "?", FontSize = 7, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         });
         head.Children.Add(avatar);
+        if (!_cyber)
+        {
+            avatar.Width = avatar.Height = 30;
+            avatar.Margin = new Thickness(0, 0, 10, 0);
+            var portrait = (Border)avatar.Children[0];
+            portrait.CornerRadius = SurfaceRadius(11);
+            portrait.Background = Frozen(A(c, 0x40));
+            portrait.BorderThickness = new Thickness(1);
+            portrait.BorderBrush = Frozen(A(c, 0x70));
+            ((TextBlock)portrait.Child).Foreground = Frozen(Lighten(c, .58));
+        }
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         names.Children.Add(WorkText(t.Who + (t.Group != null ? "  ·  " + t.Group : ""), 12.5, _cyber ? CyYellow : Colors.White, bold: true, wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
         if (!open) names.Children.Add(WorkText(n.Body, 11.5, A(TextTone, 0xC0), wrap: false).Also(x => x.TextTrimming = TextTrimming.CharacterEllipsis));
+        if (!_cyber && open)
+            names.Children.Add(WorkText(t.App, 10, Lighten(c, .48), wrap: false));
         Grid.SetColumn(names, 1);
         head.Children.Add(names);
         var side = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 1, 0, 0) };
         if (n.At > _chatsSeenAt.AddMinutes(-0.1) && !open || t.Items.Count > 1 && !open)
             side.Children.Add(new Border { CornerRadius = new CornerRadius(_cyber ? 0 : 6), Padding = new Thickness(4, 0, 4, 1), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
                 Background = Frozen(A(WorkAcc, 0xB0)), Child = WorkText("×" + t.Items.Count, 10, _cyber ? Colors.Black : Colors.White, bold: true, wrap: false) });
-        side.Children.Add(WorkText($"{t.App} · {WorkAgo(n.At)}", 10.5, A(TextTone, 0xAD), wrap: false).Also(text => { text.MaxWidth = 104; text.ToolTip = t.App; }));
+        side.Children.Add(WorkText(!_cyber && open ? WorkAgo(n.At) : $"{t.App} · {WorkAgo(n.At)}", 10.5, A(TextTone, 0xAD), wrap: false).Also(text => { text.MaxWidth = 104; text.ToolTip = t.App; }));
         side.Children.Add(IconButton("\uE711", "Clear this conversation", () =>
         {
             _settings.ChatsCleared[t.Key] = t.Latest.At;
@@ -164,12 +177,24 @@ public partial class NotchWindow
         {
             // the last few messages, oldest first, then the reply area (ideas + the bar)
             // the last three, two lines each at most (the card stays short: its reply bar is always in view)
-            var said = new StackPanel { Margin = new Thickness(34, 4, 0, 0) };
+            var said = new StackPanel { Margin = _cyber ? new Thickness(34, 4, 0, 0) : new Thickness(0, 6, 0, 3) };
             foreach (var e in t.Items.Take(3).Reverse())
+            {
+                if (!_cyber)
+                {
+                    var line = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
+                    if (t.Items.Count > 1)
+                        line.Children.Add(WorkText($"{e.At:HH:mm}", 10, A(TextTone, 0x99), wrap: false).Also(x => { x.Width = 40; x.Margin = new Thickness(0, 2, 0, 0); }));
+                    string message = e.Body.Length > 0 ? e.Body : "(no text)";
+                    line.Children.Add(WorkText(message, 11.5, A(TextTone, 0xEA)).Also(x => { x.MaxHeight = 31; x.ToolTip = message; }));
+                    said.Children.Add(line);
+                    continue;
+                }
                 said.Children.Add(WorkText((t.Items.Count > 1 ? $"{e.At:HH:mm}  " : "") + (e.Body.Length > 0 ? e.Body : "(no text)"), 11, A(TextTone, 0xD8)).Also(x => { x.Margin = new Thickness(0, 1, 0, 1); x.MaxHeight = 30; x.TextTrimming = TextTrimming.CharacterEllipsis; }));
+            }
             card.Children.Add(said);
             var reply = ReplyArea(n, "chat|" + t.Key + "|" + n.Id, string.Join("\n", t.Items.Take(6).Reverse().Select(e => e.Body)));
-            reply.Margin = new Thickness(34, 2, 0, 0);
+            reply.Margin = _cyber ? new Thickness(34, 2, 0, 0) : new Thickness(0, 2, 0, 0);
             _chatsBox = FindBox(reply);
             card.Children.Add(reply);
             // (open the app: its letter on the avatar is a link)

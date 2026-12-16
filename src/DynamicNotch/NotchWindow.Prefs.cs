@@ -190,19 +190,6 @@ public partial class NotchWindow
     /// <summary>A page's name for the header: a short form where the language's full one is long.</summary>
     static string HeaderName(int page) => Loc.T("title:" + PageNames[page], PageNames[page]);
 
-    /// <summary>
-    /// The header's page name gets the room between the clock and date on the left and the icons on the right (it is
-    /// centred, with the little face just left of it): longer than that, it is cut short instead of running over the date.
-    /// </summary>
-    void FitPageTitle()
-    {
-        if (ClockText.Parent is not FrameworkElement left || PageTitle.Parent is not FrameworkElement line || line.ActualWidth <= 0) return;
-        double mid = line.ActualWidth / 2;
-        double room = Math.Min(mid - left.ActualWidth - 6 - 26, line.ActualWidth - BatteryPanel.ActualWidth - 6 - mid);
-        double max = Math.Max(40, Math.Floor(room * 2));
-        if (Math.Abs(PageTitle.MaxWidth - max) > 0.5) PageTitle.MaxWidth = max;
-    }
-
     /// <summary>The Tools page's tiles in the language (their English kept, so a switch back works).</summary>
     void LocTiles()
     {

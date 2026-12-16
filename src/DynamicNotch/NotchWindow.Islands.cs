@@ -16,24 +16,40 @@ namespace DynamicNotch;
 public partial class NotchWindow
 {
     /// <summary>The island's rim: bright along its bottom, fading up the sides, like the notch's.</summary>
-    static void IslandRim(Border rim, Color c, double strength = 0.75)
+    void IslandRim(Border rim, Color c, double strength = 0.75)
     {
         if (_pillColor is { } mine) c = mine; // your pills colour (Colors page)
         else if (_skinOn) c = _skinMap(c);
+        if (!_cyber && _pillColor == null)
+        {
+            // Keep activity colours identifiable under each material.
+            c = Mix(c, _look?.RimColor ?? C(129,173,255), .24);
+            if (MinimalOn) strength *= .64;
+        }
         PlateColor(rim, c); // the cyber plate's frame wears it too
         var g = new LinearGradientBrush { StartPoint = new Point(0.5, 0), EndPoint = new Point(0.5, 1) };
         g.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 0));
         g.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(255 * strength * 0.45), c.R, c.G, c.B), 0.45));
         g.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(255 * strength), c.R, c.G, c.B), 1));
         g.Freeze();
-        rim.BorderBrush = g;
+        if (!_cyber && !MinimalOn)
+        {
+            var edge = new LinearGradientBrush { StartPoint = new Point(0, .1), EndPoint = new Point(1, .85) };
+            edge.GradientStops.Add(new GradientStop(A(c, 0x38), 0));
+            edge.GradientStops.Add(new GradientStop(A(Lighten(c, .36), (byte)(255 * strength)), .48));
+            edge.GradientStops.Add(new GradientStop(A(c, 0x58), 1));
+            edge.Freeze();
+            rim.BorderBrush = edge;
+        }
+        else rim.BorderBrush = g;
     }
 
     /// <summary>A soft glow of the island's colour just below it.</summary>
-    static void IslandAura(Border aura, Color c)
+    void IslandAura(Border aura, Color c)
     {
         if (_pillColor is { } mine) c = mine;
         else if (_skinOn) c = _skinMap(c);
+        if (MinimalOn && _pillColor == null) { aura.Background = Brushes.Transparent; return; }
         var g = new RadialGradientBrush
         {
             Center = new Point(0.5, 0), GradientOrigin = new Point(0.5, 0), RadiusX = 0.5, RadiusY = 1,

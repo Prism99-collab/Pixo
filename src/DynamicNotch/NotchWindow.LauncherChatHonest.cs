@@ -19,10 +19,7 @@ namespace DynamicNotch;
 public partial class NotchWindow
 {
     static readonly Regex ChatApps = new(@"discord|whatsapp|teams|slack|telegram|messenger|signal|skype|instagram|wechat|viber|\bline\b|outlook|gmail|mail\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex SendIntent = new(@"\b(send|sent|message|msg|dm|text|tell|say|write|reply|answer|post|ping|envoie|envoyer|envoi|écris|ecris|dis[- ]lui|dis|réponds|reponds|b3at|sift|seft|kteb|ktb|goul|gol|qol|ab3at|siftlo|b3atlo)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    /// <summary>Did the message being answered ask to send something to someone?</summary>
-    bool UserAskedToSend => SendIntent.IsMatch(_chatLastUser);
+    bool UserAskedToSend => ChatGuard.SendRequested(_chatLastUser);
 
     /// <summary>Typing or clicking happened since the last look at the screen (so "done" isn't checked yet).</summary>
     bool _actUnchecked;
@@ -32,100 +29,35 @@ public partial class NotchWindow
     static readonly Regex MessageBoxName = new(@"^(message\b|type a message|write a message|send a message|enter a message|new message|reply|écrire|ecrire|écris|tapez|taper un message|saisi(r|ssez) un message|envoyer un message|rédiger|escribe|escribir un mensaje|mensaje|nachricht|scrivi|messaggio)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SearchBoxName = new(@"^(search|rechercher|recherche|buscar|suchen|cerca|pesquisar|find|search or start)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    readonly HashSet<(string App, string To, string Text)> _sentThisTurn = new();
+
     async Task<string> SendMessage(string app, string to, string text, CancellationToken cancel)
     {
         if (!UserAskedToSend) return "Error: the user didn't ask to send a message. Never write to people unless asked.";
         text = text.Trim();
         to = to.Trim();
         if (text.Length == 0) return "Error: what should the message say?";
-        string a = app.Trim().ToLowerInvariant();
-        var hwnd = FindUiWindow(a);
-        if (hwnd == IntPtr.Zero) return $"Error: {app} isn't open. Open it (open), wait a few seconds, then send_message again.";
-        _uiHwnd = hwnd;
-        _uiSeen.Clear();
-        if (!await Front(hwnd)) return "Error: couldn't bring it to the front, so nothing was sent.";
-
-        bool quickSwitch = Regex.IsMatch(a, "discord|slack|teams");
-        if (to.Length > 0)
+        string key = ChatAppKey(app);
+        if (to.Length == 0)
         {
-            if (quickSwitch)
-            {
-                // Discord, Slack, Teams: Ctrl+K jumps to a person or a channel
-                PressCombo("ctrl+k");
-                await Task.Delay(450, cancel);
-                TypeText(to);
-                await Task.Delay(1000, cancel);
-                PressCombo("enter");
-                await Task.Delay(1200, cancel);
-            }
-            else
-            {
-                // WhatsApp, Telegram, Messenger…: the search box, then the person in the list
-                var box = await Limited(() => FindKind(hwnd, SearchBoxName, editable: true), null);
-                if (box == null) return $"Error: couldn't find the search box to open the chat with {to}. Use use_app look, then click the search box.";
-                await Limited(() => { try { box.SetFocus(); } catch { Press(box, "edit"); } return true; }, false);
-                await Task.Delay(200, cancel);
-                PressCombo("ctrl+a");
-                TypeText(to);
-                await Task.Delay(1600, cancel);
-                var person = await Limited(() => FindPerson(hwnd, to), null);
-                if (person == null) return $"Error: no chat called “{to}” showed up in the search. Nothing was sent.";
-                await Limited(() => Press(person, "list item"), "");
-                await Task.Delay(1300, cancel);
-            }
+            var window = FindUiWindow(key);
+            if (window == IntPtr.Zero || PlaceFromTitle(Interop.Native.WindowTitle(window), key) is not { } place)
+                return "Error: I couldn't identify the open conversation. Ask for the recipient before sending.";
+            to = place;
         }
-        if (!StillFront(hwnd)) return "Error: the app lost the front, so nothing was sent.";
-
-        // where the message is written
-        var input = await Limited(() => FindKind(hwnd, MessageBoxName, editable: true), null);
-        if (input != null) await Limited(() => { try { input.SetFocus(); } catch { Press(input, "edit"); } return true; }, false);
-        else if (!quickSwitch) return "Error: couldn't find where to type the message. Nothing was sent.";
-        await Task.Delay(200, cancel);
-        if (!StillFront(hwnd)) return "Error: the app lost the front, so nothing was sent.";
-        TypeText(text);
-        await Task.Delay(250, cancel);
-        PressCombo("enter");
-        await Task.Delay(1300, cancel);
-
-        // checked: is it in the conversation now?
-        bool seen = await Limited(() => MessageVisible(hwnd, text), false);
-        _actUnchecked = false;
-        return seen
-            ? $"Done: sent{(to.Length > 0 ? " to " + to : "")}: “{text}” (it's in the chat now)."
-            : $"Typed and sent with Enter{(to.Length > 0 ? " to " + to : "")}, but the message couldn't be seen in the chat afterwards. Tell the user it isn't confirmed and to check.";
-    }
-
-    /// <summary>A box (search, message) by its name, the last one on the page (the message box is at the bottom).</summary>
-    static AutomationElement? FindKind(IntPtr hwnd, Regex name, bool editable)
-    {
-        AutomationElement? found = null;
-        foreach (var (el, kind, n) in Elements(hwnd))
-            if ((!editable || kind is "edit" or "document" or "combo box") && name.IsMatch(n)) found = el;
-        return found;
-    }
-
-    /// <summary>The person's line in a list of chats (not the search box with their name in it).</summary>
-    static AutomationElement? FindPerson(IntPtr hwnd, string who)
-    {
-        string w = who.ToLowerInvariant();
-        (AutomationElement El, int Rank)? best = null;
-        foreach (var (el, kind, n) in Elements(hwnd))
+        var message = (key, to.ToUpperInvariant(), text);
+        if (!_sentThisTurn.Add(message)) return "Already attempted this message. Do not repeat it. Check the chat.";
+        var result = await DispatchAsync(() => SendToChatAsync(app, to, text, cancel, assistant: true));
+        if (result is SendResult.Busy or SendResult.Failed) _sentThisTurn.Remove(message);
+        _actUnchecked = result != SendResult.Sent;
+        return result switch
         {
-            if (kind is "edit" or "document" or "combo box") continue;
-            if (!n.Contains(w, StringComparison.OrdinalIgnoreCase)) continue;
-            int rank = kind switch { "list item" => 0, "hyperlink" => 1, "button" => 2, "tree item" => 2, _ => 3 } + (n.StartsWith(who, StringComparison.OrdinalIgnoreCase) ? 0 : 1);
-            if (best == null || rank < best.Value.Rank) best = (el, rank);
-        }
-        return best?.El;
-    }
-
-    static bool MessageVisible(IntPtr hwnd, string text)
-    {
-        string probe = Regex.Replace(text, @"\s+", " ").Trim();
-        if (probe.Length > 24) probe = probe[..24];
-        foreach (var (_, kind, n) in Elements(hwnd))
-            if (kind is not ("edit" or "combo box") && Regex.Replace(n, @"\s+", " ").Contains(probe, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+            SendResult.Sent => $"The new message appeared in the conversation with {to}.",
+            SendResult.Unconfirmed => "Enter was submitted but the message could not be confirmed. Do not retry. Ask the user to check the chat.",
+            SendResult.Typed => "Draft only. Check the composer before sending. Do not retry.",
+            SendResult.Busy => "A message is already in progress. Do not retry.",
+            _ => "Error: unable to verify the recipient and empty message box. Nothing was submitted. Do not use another tool to send."
+        };
     }
 
     // ───────────────────────────── the screen, as a picture ─────────────────────────────

@@ -142,7 +142,8 @@ public partial class NotchWindow
         if (_look != null) { Pill.Background = LookBody(_look, mine); return; } // glass stays glass, in your colour
         if (mine is not { } c)
         {
-            Pill.Background = _cyber && _cyberBody != null ? _cyberBody : _pillBgBefore ?? Pill.Background;
+            Pill.Background = _cyber && _cyberBody != null ? _cyberBody :
+                ThemeKey == "original" ? VGrad((Colors.Black, 0), (C(9, 13, 24), .52), (C(14, 22, 42), 1)) : _pillBgBefore ?? Pill.Background;
             return;
         }
         var g = new LinearGradientBrush { StartPoint = new Point(0.5, 0), EndPoint = new Point(0.5, 1) };
@@ -607,6 +608,8 @@ public partial class NotchWindow
         // the swatch: glides to a new colour, follows a drag exactly
         // Skin transitions can replace a border's brush. Always leave the
         // actual picked colour as the base value when a glide is interrupted.
+        // Applying a theme can freeze brushes harvested from an existing page.
+        if (_orbFill.IsFrozen) _orbFill = _orbFill.CloneCurrentValue();
         var previous = _orbFill.Color;
         _orbFill.BeginAnimation(SolidColorBrush.ColorProperty, null);
         _orbFill.Color = c;

@@ -216,7 +216,7 @@ public partial class NotchWindow
         }
     }
 
-    string ReadyText() => MicTestLive ? Loc.T("Tap the mic: you'll hear yourself as you speak") : Loc.T("Tap the mic, say a few words, pause: you'll hear it back");
+    string ReadyText() => !_cyber && !MicTestLive ? Loc.T("Tap the mic, speak, then pause for replay") : MicTestLive ? Loc.T("Tap the mic: you'll hear yourself as you speak") : Loc.T("Tap the mic, say a few words, pause: you'll hear it back");
 
     void UpdateIdleCalls()
     {
@@ -229,6 +229,7 @@ public partial class NotchWindow
             ? string.Format(Loc.T("Last call: {0} · {1} · {2}"), last.Name, Duration(last.Seconds), Ago(last.Start.ToLocalTime()))
             : Loc.T("Calls from Discord, Teams, Zoom, WhatsApp, Meet… show up here");
         _iSub.ToolTip = _iSub.Text;
+        if (last == null && !_cyber) _iSub.Text = Loc.T("Incoming calls appear here");
         var c = muted ? MutedColor : LiveColor;
         _iMicDot!.Fill = Frozen(c);
         _iMicState!.Text = muted ? Loc.T("Mic muted") : Loc.T("Mic on");

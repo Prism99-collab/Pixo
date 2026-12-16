@@ -82,8 +82,6 @@ public partial class NotchWindow : Window
         InitializeComponent();
         if (Composed) AllowsTransparency = false; // (drawn straight by the graphics card: see OnSourceInitialized)
         LocTiles();
-        foreach (var fe in new[] { ClockText.Parent as FrameworkElement, BatteryPanel, PageTitle.Parent as FrameworkElement })
-            if (fe != null) fe.SizeChanged += (_, _) => FitPageTitle();
         Localized(ClipTitle, "Clipboard");
         Localized(ClipEmpty, ClipEmpty.Text);
 

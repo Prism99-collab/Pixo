@@ -1049,6 +1049,7 @@ public partial class NotchWindow
         if (session.Title.Length == 0) session.Title = TitleOf(text);
         session.Model = ChatModel;
         _chatLastUser = text;
+        _sentThisTurn.Clear();
         // "what's on my screen?": a real picture of it goes with the question
         if (ScreenAsk.IsMatch(text) && _chatPictures.Count == 0 && _settings.AiTools && await CaptureScreen() is { } screenShot) _chatPictures.Add(screenShot);
         // the same question again right after itself (a retry): kept once
@@ -1557,6 +1558,12 @@ public partial class NotchWindow
             BorderBrush = _cyber ? CyYellowBrush : null, BorderThickness = new Thickness(0, 0, _cyber ? 2 : 0, 0),
         };
         if (_cyber) NeonCorner(bubble, 0, 7);
+        else
+        {
+            bubble.Background = SurfaceFill(0x50);
+            bubble.BorderThickness = new Thickness(1);
+            bubble.BorderBrush = Frozen(A(SectionTint, 0x42));
+        }
         var column = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
         if (_cyber)
             column.Children.Add(new TextBlock
@@ -1651,6 +1658,13 @@ public partial class NotchWindow
             Padding = new Thickness(10, 0, 0, 0),
         };
         var root = new Grid { Margin = new Thickness(0, 16, 18, 2), Background = Brushes.Transparent };
+        if (!_cyber)
+        {
+            rail.Background = SurfaceFill(0x14);
+            rail.Padding = new Thickness(12, 8, 11, 8);
+            rail.BorderThickness = new Thickness(2, 0, 0, 0);
+            rail.CornerRadius = SurfaceRadius(10);
+        }
         root.Children.Add(rail);
         if (!Eco)
         {

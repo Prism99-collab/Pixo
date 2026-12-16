@@ -32,10 +32,10 @@ public partial class NotchWindow
         string title = WindowTitle(hwnd);
         // a chat app: nothing is written (or sent with Enter) unless the user asked to send something
         bool chat = ChatApps.IsMatch(app + " " + title);
-        if (chat && !UserAskedToSend && (action is "type" or "write" || action is "keys" or "key" or "shortcut" && Regex.IsMatch(text + target, @"enter|return", RegexOptions.IgnoreCase)))
-            return "Error: the user didn't ask to send a message, so nothing is typed in a chat app. Don't write to people unless asked.";
-        if (chat && action is "type" or "write" && UserAskedToSend)
-            return "Error: to send a message use send_message (it opens the chat, types in the message box, sends, and checks it arrived).";
+        if (chat && (action is "type" or "write" || action is "keys" or "key" or "shortcut" && Regex.IsMatch(text + target, @"enter|return", RegexOptions.IgnoreCase)))
+            return UserAskedToSend
+                ? "Error: use send_message for messages. It verifies the recipient and the draft."
+                : "Error: the user didn't ask to send a message. Don't write to people unless asked.";
 
         switch (action)
         {

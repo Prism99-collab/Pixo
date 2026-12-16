@@ -48,7 +48,7 @@ public partial class NotchWindow
         // the open panel's glow: a deep rose (the sun is low; a bright coral all over glared)
         Accent = DuskPink, Tint = Color.FromRgb(0xB8, 0x2E, 0x6A), Clock = DuskPeach, Fps = DuskTeal,
         TileC = Color.FromArgb(0xEC, 0x2B, 0x17, 0x38), DimC = Color.FromArgb(0xE0, 0xFF, 0xE3, 0xEC),
-        LookTile = F(Color.FromArgb(0xEC, 0x2B, 0x17, 0x38)),
+        LookTile = VGrad((C(81, 39, 75), 0), (C(40, 21, 49), 1)),
         LookEdge = VGrad((Color.FromArgb(0x50, 0xFF, 0xB0, 0xD0), 0), (Color.FromArgb(0x16, 0xFF, 0x4F, 0x9A), 0.55), (Color.FromArgb(0x78, 0xFF, 0x9A, 0x3C), 1)),
         LookSheen = VGrad((Color.FromArgb(0x12, 0xFF, 0xD9, 0xC0), 0), (Color.FromArgb(0x00, 0xFF, 0xD9, 0xC0), 1)),
         LookLabel = F(Color.FromArgb(0xE8, 0xFF, 0xE8, 0xEF)),
@@ -191,13 +191,13 @@ public partial class NotchWindow
         AddDuskLife(a);  // the sea, birds, a car on the coast road (NotchWindow.DuskLife)
         Color[] warm = { DuskPink, DuskOrange, DuskCoral, DuskOrchid };
         // the sky's lights: a few large, very soft orbs drifting slowly sideways; with music they breathe with it
-        a.AddSheet(r => Ambient.Glow(70 + r.NextDouble() * 50, warm[r.Next(warm.Length)]), count: 4, speed: 0, sway: 28, swaySeconds: 17,
+        a.AddSheet(r => Ambient.Glow(70 + r.NextDouble() * 50, warm[r.Next(warm.Length)]), count: 3, speed: 0, sway: 48, swaySeconds: 21,
             opacity: 0.3, pulseLow: 0.18, pulseSeconds: 8, reacts: true);
         // embers: fine and few, rising slowly, swaying, never busy
-        a.AddSheet(r => Ambient.Glow(2.2 + r.NextDouble() * 1.8, r.Next(3) == 0 ? DuskGold : DuskPeach), count: 12, speed: -7, sway: 9, swaySeconds: 9,
+        a.AddSheet(r => Ambient.Glow(2.2 + r.NextDouble() * 1.8, r.Next(3) == 0 ? DuskGold : DuskPeach), count: 9, speed: -4, sway: 27, swaySeconds: 8,
             opacity: 0.6, pulseLow: 0.3, pulseSeconds: 4);
         // a far, slower layer for depth
-        a.AddSheet(r => Ambient.Glow(1.6 + r.NextDouble(), DuskCoral), count: 10, speed: -3.5, sway: 5, swaySeconds: 12, opacity: 0.4, pulseLow: 0.2, pulseSeconds: 5, pulseDelay: 2);
+        a.AddSheet(r => Ambient.Glow(1.6 + r.NextDouble(), DuskCoral), count: 7, speed: -2.5, sway: 14, swaySeconds: 14, opacity: 0.4, pulseLow: 0.2, pulseSeconds: 5, pulseDelay: 2);
         a.AddFlares(r => (Frozen(new RadialGradientBrush(Color.FromRgb(0xFF, 0xF0, 0xE0), Color.FromArgb(0x70, DuskOrange.R, DuskOrange.G, DuskOrange.B))), 7 + r.NextDouble() * 4), everySeconds: 5.5);
         return a;
     }

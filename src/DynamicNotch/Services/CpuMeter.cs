@@ -15,6 +15,9 @@ public sealed class CpuMeter : IDisposable
     bool _tried;
     long _idle, _kernel, _user;
 
+    // PDH_CSTATUS_VALID_DATA and PDH_CSTATUS_NEW_DATA both carry usable values.
+    public static bool ValidCounter(uint status, double value) => status is 0 or 1 && double.IsFinite(value);
+
     /// <summary>0–100.</summary>
     public double Read()
     {
@@ -32,7 +35,7 @@ public sealed class CpuMeter : IDisposable
             return classic;
         }
         if (_query != IntPtr.Zero && PdhCollectQueryData(_query) == 0
-            && PdhGetFormattedCounterValue(_counter, PDH_FMT_DOUBLE, IntPtr.Zero, out var v) == 0 && v.CStatus == 0 && double.IsFinite(v.Value))
+            && PdhGetFormattedCounterValue(_counter, PDH_FMT_DOUBLE, IntPtr.Zero, out var v) == 0 && ValidCounter(v.CStatus, v.Value))
             return Math.Clamp(v.Value, 0, 100);
         return classic;
     }

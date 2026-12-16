@@ -25,6 +25,7 @@ public partial class NotchWindow
     int _spTab; // 0 Search, 1 Ask AI, 2 Notes
     const double SegW = 396;
     readonly Border _spKeys = new() { Margin = new Thickness(0, 0, 10, 0) };
+    Border? _askArrow;
     Grid? _spRoot;
     Border? _spLit, _spBar;
     TextBlock? _spBarGlyph, _spBarHint, _spSegSearch, _spSegAi, _spSegNotes;
@@ -84,6 +85,15 @@ public partial class NotchWindow
         barRow.Children.Add(_spBarHint);
         Grid.SetColumn(_spKeys, 2);
         barRow.Children.Add(_spKeys);
+        _askArrow = new Border
+        {
+            Height = 24, Width = 24, CornerRadius = new CornerRadius(12), Margin = new Thickness(0, 0, 7, 0),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Child = Glyph("\uE72A", 11, Brushes.White).Also(g => g.HorizontalAlignment = HorizontalAlignment.Center),
+            Visibility = Visibility.Collapsed, IsHitTestVisible = false,
+        };
+        Grid.SetColumn(_askArrow, 2);
+        barRow.Children.Add(_askArrow);
         _spBar = new Border
         {
             Height = 36, CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), Child = barRow, Cursor = Cursors.IBeam,
@@ -173,21 +183,35 @@ public partial class NotchWindow
             _spKeys.Child = key.Length > 0 ? Keycaps(Colors.White, key.Split('+')) : null;
         }
         var acc = BarAccent();
-        _spLit.Background = _cyber ? Frozen(Color.FromArgb(0x30, acc.R, acc.G, acc.B)) : TabThumbQuiet;
+        _spLit.Background = _cyber ? Frozen(Color.FromArgb(0x30, acc.R, acc.G, acc.B)) : SurfaceFill(0x58);
         _spLit.BorderBrush = _cyber ? Frozen(Color.FromArgb(0x70, acc.R, acc.G, acc.B)) : Frozen(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         _spLit.BorderThickness = new Thickness(1);
-        _spLit.CornerRadius = new CornerRadius(_cyber ? 0 : 13);
+        _spLit.CornerRadius = SurfaceRadius(13);
         if (_spLit.Parent is Grid seg && seg.Children.OfType<Border>().FirstOrDefault(b => Equals(b.Tag, "track")) is { } track)
         {
             track.Background = Frozen(Color.FromArgb(0x24, 0x00, 0x00, 0x00));
             track.BorderBrush = Frozen(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
             track.BorderThickness = new Thickness(1);
-            track.CornerRadius = new CornerRadius(_cyber ? 0 : 15);
+            track.CornerRadius = SurfaceRadius(15);
         }
         _spBar.Background = Frozen(_cyber ? Color.FromArgb(0xC0, 0x02, 0x06, 0x0C) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         _spBar.BorderBrush = Frozen(Color.FromArgb(_spBar.IsMouseOver ? (byte)0x90 : (byte)0x48, acc.R, acc.G, acc.B));
         _spBar.CornerRadius = new CornerRadius(_cyber ? 0 : 12);
-        if (_spBarGlyph != null) _spBarGlyph.Foreground = Frozen(Lighten(acc, 0.35));
+        bool compose = !_cyber && _spAi;
+        _spBar.Height = compose ? 40 : 36;
+        _spKeys.Margin = new Thickness(0, 0, compose ? 40 : 10, 0);
+        if (_askArrow != null)
+        {
+            _askArrow.Visibility = compose ? Visibility.Visible : Visibility.Collapsed;
+            _askArrow.Background = Frozen(A(SectionTint, 0x54));
+        }
+        if (compose)
+        {
+            _spBar.Background = SurfaceFill(0x36);
+            _spBar.BorderBrush = Frozen(A(SectionTint, _spBar.IsMouseOver ? (byte)0xD8 : (byte)0x70));
+            _spBar.CornerRadius = SurfaceRadius(15);
+        }
+        if (_spBarGlyph != null) _spBarGlyph.Foreground = Frozen(compose ? SectionTint : Lighten(acc, 0.35));
     }
 
     void SearchBarHover(bool on)
@@ -323,18 +347,22 @@ public partial class NotchWindow
             var chats = _settings.AiHistory ? await Task.Run(() => ChatStore.Recent(2)) : new();
             if (stack.Parent != _spBody || !_settings.AiChat) return;
             if (!_settings.AiHistory) chats.Clear();
-            if (chats.Count > 0)
+            if (!_cyber) stack.Children.Add(AskOverview(chats));
+            else
             {
-                stack.Children.Add(Label(Loc.T("Pick up where you left off")));
-                foreach (var c in chats) stack.Children.Add(ChatRowFor(c));
-            }
-            var ideas = WelcomeIdeas().Take(3).ToList();
-            if (ideas.Count > 0)
-            {
-                stack.Children.Add(Label(Loc.T("Try")).Also(l => l.Margin = new Thickness(4, chats.Count > 0 ? 2 : 0, 0, 0)));
-                var wrap = new UniformGrid { Columns = ideas.Count, Rows = 1, Margin = new Thickness(-2, 0, -2, 0) };
-                foreach (var idea in ideas) wrap.Children.Add(IdeaChip(idea));
-                stack.Children.Add(wrap);
+                if (chats.Count > 0)
+                {
+                    stack.Children.Add(Label(Loc.T("Pick up where you left off")));
+                    foreach (var c in chats) stack.Children.Add(ChatRowFor(c));
+                }
+                var ideas = WelcomeIdeas().Take(3).ToList();
+                if (ideas.Count > 0)
+                {
+                    stack.Children.Add(Label(Loc.T("Try")).Also(l => l.Margin = new Thickness(4, chats.Count > 0 ? 2 : 0, 0, 0)));
+                    var wrap = new UniformGrid { Columns = ideas.Count, Rows = 1, Margin = new Thickness(-2, 0, -2, 0) };
+                    foreach (var idea in ideas) wrap.Children.Add(IdeaChip(idea));
+                    stack.Children.Add(wrap);
+                }
             }
         }
 
@@ -372,6 +400,32 @@ public partial class NotchWindow
 
     TextBlock Hint(string text) => new() { Text = text, FontSize = 12, Foreground = DimBrush, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Margin = new Thickness(26, 23, 26, 0), LineHeight = 18 };
 
+    // 122 logical pixels beneath the composer. Keep three prompts in reach even with history off.
+    Grid AskOverview(IReadOnlyList<ChatStore.Info> chats)
+    {
+        var grid = new Grid { Height = 122 };
+        var ideas = new StackPanel();
+        TextBlock Head(string key) => new()
+        {
+            Text = Loc.T(key), Height = 19, Margin = new Thickness(3, 0, 0, 0), FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold, Foreground = Frozen(A(TextTone, 0xBB)), TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        if (chats.Count > 0)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(211) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var recent = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            recent.Children.Add(Head("Pick up where you left off"));
+            foreach (var c in chats) recent.Children.Add(ChatRowFor(c));
+            grid.Children.Add(recent);
+            Grid.SetColumn(ideas, 1);
+        }
+        ideas.Children.Add(Head("Try"));
+        foreach (string idea in WelcomeIdeas().Take(3)) ideas.Children.Add(IdeaChip(idea));
+        grid.Children.Add(ideas);
+        return grid;
+    }
+
     /// <summary>One of your chats: its title and when; a click opens it to carry on.</summary>
     FrameworkElement ChatRowFor(ChatStore.Info c)
     {
@@ -393,6 +447,28 @@ public partial class NotchWindow
         };
         card.MouseEnter += (_, _) => card.Background = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
         card.MouseLeave += (_, _) => card.Background = Frozen(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF));
+        if (!_cyber)
+        {
+            var (icon, tone) = ChatTopicLook(c.Title);
+            var content = new DockPanel { Margin = new Thickness(9, 0, 9, 0) };
+            content.Children.Add(new Border
+            {
+                Child = Glyph(icon, 12, Frozen(Lighten(tone, .3))).Also(g => g.HorizontalAlignment = HorizontalAlignment.Center),
+                Width = 26, Height = 26, Background = Frozen(A(tone, 0x28)), CornerRadius = SurfaceRadius(9), Margin = new Thickness(0, 0, 9, 0),
+            });
+            row.Children.Remove(title);
+            row.Children.Remove(when);
+            title.FontWeight = FontWeights.SemiBold;
+            when.Margin = new Thickness(0, 1, 0, 0);
+            when.FontSize = 10;
+            content.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, when } });
+            card.Child = content;
+            card.Height = 48;
+            card.CornerRadius = SurfaceRadius(12);
+            card.Margin = new Thickness(0, 0, 0, 4);
+            card.Background = SurfaceFill();
+            card.MouseLeave += (_, _) => card.Background = SurfaceFill();
+        }
         string id = c.Id;
         card.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
         card.MouseLeftButtonUp += (_, e) =>
@@ -416,8 +492,30 @@ public partial class NotchWindow
             Background = Frozen(Color.FromArgb(0x22, acc.R, acc.G, acc.B)), BorderBrush = Frozen(Color.FromArgb(0x48, acc.R, acc.G, acc.B)), BorderThickness = new Thickness(1),
             Child = new TextBlock { Text = Loc.T(idea), ToolTip = Loc.T(idea), FontSize = 10.5, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, LineHeight = 13, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
+        if (!_cyber)
+        {
+            var (icon, tone) = IdeaLook(idea);
+            var line = new DockPanel();
+            line.Children.Add(Glyph(icon, 12, Frozen(Lighten(tone, .35))).Also(x => x.Margin = new Thickness(2, 0, 9, 0)));
+            var arrow = Glyph("\uE8A7", 9, DimBrush);
+            DockPanel.SetDock(arrow, Dock.Right);
+            line.Children.Add(arrow);
+            var prompt = (TextBlock)chip.Child;
+            chip.Child = null;
+            prompt.TextAlignment = TextAlignment.Left;
+            prompt.FontSize = 11;
+            prompt.Margin = new Thickness(0, 0, 5, 0);
+            line.Children.Add(prompt);
+            chip.Child = line;
+            chip.Height = 34;
+            chip.Margin = new Thickness(0);
+            chip.Background = Brushes.Transparent;
+            chip.BorderThickness = new Thickness(0, 0, 0, 1);
+            chip.BorderBrush = Frozen(A(TextTone, 0x20));
+            chip.CornerRadius = new CornerRadius(0);
+        }
         chip.MouseEnter += (_, _) => chip.Background = Frozen(Color.FromArgb(0x3A, acc.R, acc.G, acc.B));
-        chip.MouseLeave += (_, _) => chip.Background = Frozen(Color.FromArgb(0x22, acc.R, acc.G, acc.B));
+        chip.MouseLeave += (_, _) => chip.Background = _cyber ? Frozen(Color.FromArgb(0x22, acc.R, acc.G, acc.B)) : Brushes.Transparent;
         chip.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
         chip.MouseLeftButtonUp += (_, e) => { e.Handled = true; SearchGo(Loc.T(idea), ask: true); };
         return chip;

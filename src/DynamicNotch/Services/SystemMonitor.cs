@@ -28,10 +28,13 @@ public sealed class SystemMonitor
     readonly CpuMeter _cpu = new();
     long _rx, _tx;
     double? _downEma, _upEma;
-    DateTime _netAt;
+    long _netAt;
     double? _wattsEma;
+    BatteryStatus? _batteryStatus;
+    long _powerAt;
+    readonly object _powerGate = new();
     NetworkInterface[]? _nics;
-    DateTime _nicsAt;
+    long _nicsAt;
     int _busy;
 
     public Task<SystemSnapshot?> SampleAsync() => Interlocked.Exchange(ref _busy, 1) == 1
@@ -43,14 +46,21 @@ public sealed class SystemMonitor
             finally { Interlocked.Exchange(ref _busy, 0); }
         });
 
-    SystemSnapshot Sample()
+    internal SystemSnapshot Vitals()
     {
         double cpu = _cpu.Read() / 100; // the same number as Task Manager, the FPS pill and the strain watch
 
         var m = new MEMORYSTATUSEX { dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MEMORYSTATUSEX>() };
-        GlobalMemoryStatusEx(ref m);
+        if (!GlobalMemoryStatusEx(ref m) || m.ullTotalPhys == 0 || m.ullAvailPhys > m.ullTotalPhys) throw new InvalidOperationException("Memory counters unavailable");
         ulong used = m.ullTotalPhys - m.ullAvailPhys;
 
+        return new SystemSnapshot(cpu, used / (double)m.ullTotalPhys, used, m.ullTotalPhys, 0, 0, 0, 0,
+            TimeSpan.FromMilliseconds(Environment.TickCount64));
+    }
+
+    SystemSnapshot Sample()
+    {
+        var snapshot = Vitals();
         double disk = 0;
         long free = 0;
         try
@@ -61,13 +71,22 @@ public sealed class SystemMonitor
         }
         catch { }
 
-        var now = DateTime.UtcNow;
+        var (down, up) = ReadNetwork();
+        return snapshot with { Disk = disk, DiskFree = free, DownBps = down, UpBps = up };
+    }
+
+    internal (double Down, double Up) ReadNetwork()
+    {
+        var now = Environment.TickCount64;
         // enumerating adapters is the slow part; refresh that list only every 30 s
-        if (_nics == null || (now - _nicsAt).TotalSeconds > 30)
+        if (_nics == null || now - _nicsAt > 30000 || now - _netAt > 5000)
         {
             // the adapters the traffic really leaves through: up, and with a gateway. A VPN or a Hyper-V / WSL switch
             // carries the same bytes as the card under it; counting both would double the speed shown
-            var live = NetworkInterface.GetAllNetworkInterfaces()
+            NetworkInterface[] adapters;
+            try { adapters = NetworkInterface.GetAllNetworkInterfaces(); }
+            catch { adapters = []; }
+            var live = adapters
                 .Where(ni => ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
                 .ToArray();
             var routed = live.Where(HasGateway).ToArray();
@@ -78,26 +97,34 @@ public sealed class SystemMonitor
             _nicsAt = now;
         }
         long rx = 0, tx = 0;
+        bool valid = _nics.Length > 0;
         foreach (var ni in _nics)
         {
-            try { var s = ni.GetIPStatistics(); rx += s.BytesReceived; tx += s.BytesSent; } catch { }
+            try { var s = ni.GetIPStatistics(); rx += s.BytesReceived; tx += s.BytesSent; }
+            catch { valid = false; break; }
         }
-        double secs = (now - _netAt).TotalSeconds;
-        double down = 0, up = 0;
-        if (_netAt != default && secs > 0.2 && rx >= _rx && tx >= _tx) // an adapter that just left would make it negative
-        {
-            down = (rx - _rx) / secs;
-            up = (tx - _tx) / secs;
-            // a light average (half the new reading): steady numbers that still follow a download within seconds
-            _downEma = _downEma is { } d0 && secs < 10 ? d0 * 0.5 + down * 0.5 : down;
-            _upEma = _upEma is { } u0 && secs < 10 ? u0 * 0.5 + up * 0.5 : up;
-            down = _downEma.Value;
-            up = _upEma.Value;
-        }
-        _rx = rx; _tx = tx; _netAt = now;
+        var (down, up) = Traffic(rx, tx, now, valid);
+        if (!valid) _nics = null;
 
-        return new SystemSnapshot(cpu, m.dwMemoryLoad / 100.0, used, m.ullTotalPhys, disk, free, down, up,
-            TimeSpan.FromMilliseconds(Environment.TickCount64));
+        return (down, up);
+    }
+
+    // Never count a changed adapter, counter reset, or a sleeping PC as a bandwidth burst.
+    internal (double Down, double Up) Traffic(long rx, long tx, long now, bool valid)
+    {
+        long elapsed = now - _netAt;
+        if (!valid || _netAt == 0 || elapsed > 5000 || elapsed <= 0 || rx < _rx || tx < _tx)
+        {
+            _rx = rx; _tx = tx; _netAt = valid ? now : 0;
+            _downEma = _upEma = null;
+            return (0, 0);
+        }
+        if (elapsed < 150) return (_downEma ?? 0, _upEma ?? 0);
+        double down = (rx - _rx) * 1000.0 / elapsed, up = (tx - _tx) * 1000.0 / elapsed;
+        _rx = rx; _tx = tx; _netAt = now;
+        _downEma = down == 0 ? 0 : _downEma is > 0 ? _downEma.Value * .25 + down * .75 : down;
+        _upEma = up == 0 ? 0 : _upEma is > 0 ? _upEma.Value * .25 + up * .75 : up;
+        return (_downEma.Value, _upEma.Value);
     }
 
     static bool HasGateway(NetworkInterface ni)
@@ -121,23 +148,34 @@ public sealed class SystemMonitor
 
             // the instantaneous rate jumps around; smooth it so the estimate doesn't flicker
             double? watts = rateMw is { } mw && mw != 0 ? Math.Abs(mw) / 1000.0 : null;
-            if (watts is { } w) _wattsEma = _wattsEma is { } e ? e * 0.7 + w * 0.3 : w;
+            double? draw;
+            lock (_powerGate)
+            {
+                long at = Environment.TickCount64;
+                if (_batteryStatus != r.Status || at - _powerAt > 15000 || watts == null) _wattsEma = null;
+                _batteryStatus = r.Status;
+                _powerAt = at;
+                if (watts is { } w) _wattsEma = _wattsEma is { } e ? e * 0.7 + w * 0.3 : w;
+                draw = _wattsEma;
+            }
 
             TimeSpan? left = null, toFull = null;
-            if (!charging && !idle && remaining is { } rem && _wattsEma is { } ew && ew > 0.3)
+            if (!charging && !idle && remaining is { } rem && draw is { } ew && ew > 0.3)
                 left = TimeSpan.FromHours(rem / 1000.0 / ew);
             else if (!charging && GetSystemPowerStatus(out var ps) && ps.BatteryLifeTime > 0)
                 left = TimeSpan.FromSeconds(ps.BatteryLifeTime);
-            if (charging && remaining is { } rc && full is { } fc && _wattsEma is { } cw && cw > 0.3)
+            if (charging && remaining is { } rc && full is { } fc && draw is { } cw && cw > 0.3)
                 toFull = TimeSpan.FromHours(Math.Max(0, fc - rc) / 1000.0 / cw);
 
             double? health = full is { } f && design is { } dsg && dsg > 0 ? Math.Min(100, f / dsg * 100) : null;
             bool isFull = idle && remaining is { } ri && full is { } fi && ri >= fi * 0.97;
-            return new BatteryDetails(true, charging, isFull, _wattsEma, left, toFull, health, remaining / 1000.0, full / 1000.0);
+            return new BatteryDetails(true, charging, isFull, draw, left, toFull, health, remaining / 1000.0, full / 1000.0);
         }
         catch { return new BatteryDetails(false, false, false, null, null, null, null, null, null); }
     });
 
+    string? _lastNetwork;
+    long _lastPingAt;
     readonly Queue<long> _pings = new();
     readonly object _pingGate = new();
 
@@ -176,21 +214,28 @@ public sealed class SystemMonitor
         if (link != null) bars = (int)Math.Round(link.SignalPercent / 20.0); // finer than Windows' bars, same 0–5 scale
 
         long? ms = online ? await RoundTripAsync() : null;
-        long? typical = null, jitter = null;
+        var (typical, jitter) = TrackPing(name, ms, Environment.TickCount64);
+        return new ConnectionDetails(name, wifi, bars, ms, online, typical, jitter, captive, link?.SignalPercent, link?.Generation, link?.RateMbps);
+    }
+
+    internal (long? Typical, long? Jitter) TrackPing(string name, long? ms, long at)
+    {
         lock (_pingGate)
         {
-            if (ms is { } m) { _pings.Enqueue(m); while (_pings.Count > 5) _pings.Dequeue(); }
-            else if (!online) _pings.Clear();
-            if (_pings.Count >= 2)
-            {
-                var sorted = _pings.OrderBy(x => x).ToArray();
-                typical = sorted[sorted.Length / 2];
-                var arr = _pings.ToArray();
-                jitter = (long)Math.Round(Enumerable.Range(1, arr.Length - 1).Average(i => Math.Abs(arr[i] - arr[i - 1])));
-            }
-            else if (ms is { } only) typical = only;
+            if (_lastNetwork != name || at - _lastPingAt > 15000 || ms == null) _pings.Clear();
+            _lastNetwork = name;
+            _lastPingAt = at;
+            if (ms is not { } m) return (null, null);
+            _pings.Enqueue(m);
+            while (_pings.Count > 5) _pings.Dequeue();
+            if (_pings.Count == 1) return (m, null);
+            var arr = _pings.ToArray();
+            var sorted = arr.Order().ToArray();
+            int mid = sorted.Length / 2;
+            long median = (sorted[mid] + sorted[(sorted.Length - 1) / 2] + 1) / 2;
+            long jitter = (long)Math.Round(Enumerable.Range(1, arr.Length - 1).Average(i => Math.Abs(arr[i] - arr[i - 1])));
+            return (median, jitter);
         }
-        return new ConnectionDetails(name, wifi, bars, ms, online, typical, jitter, captive, link?.SignalPercent, link?.Generation, link?.RateMbps);
     }
 
     static readonly string[] PingHosts = { "1.1.1.1", "8.8.8.8", "9.9.9.9" };

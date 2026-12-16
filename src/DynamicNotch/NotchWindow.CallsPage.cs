@@ -1172,25 +1172,17 @@ public partial class NotchWindow
         _sheetBody.Children.Add(replies);
     }
 
-    /// <summary>A quick reply: copied, and the call's chat brought up so Ctrl+V sends it.</summary>
-    /// <summary>A line into the call's chat (sent in Zoom and Meet, typed in place in the others: NotchWindow.ChatSend).</summary>
     async void SendCallLine(string text)
     {
+        if (_call is not { } call || _dispatching) return;
         CloseCallSheet(instant: true);
-        string app = _call?.Name ?? "the call";
-        Collapse();
-        await Task.Delay(220);
-        var r = await SendToCallChatAsync(text);
-        SaySent(r, app, Loc.T("the call"));
-    }
-
-    async void SendQuickReply(string text)
-    {
-        _ignoreClipboardUntil = DateTime.UtcNow.AddMilliseconds(600);
-        try { Clipboard.SetText(text); } catch { }
-        CloseCallSheet(instant: true);
-        await OpenCallChatAsync();
-        After(250, () => ShowOsd("copied", "\uE8C8", null, Loc.T("Copied · Ctrl+V to send"), text, null, glyphBrush: Blue, seconds: 2.2, prio: Prio.Low));
+        var result = await DispatchAsync(async () =>
+        {
+            Collapse();
+            await Task.Delay(220);
+            return await SendToCallChatAsync(call, text);
+        });
+        SaySent(result, call.Name, Loc.T("the call"));
     }
 
     /// <summary>"Headphones (WH-1000XM4 Hands-Free)" → "WH-1000XM4"; "Speakers (3- HyperX Cloud II)" → "HyperX Cloud II" (cut near <paramref name="max"/>).</summary>

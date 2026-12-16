@@ -1,28 +1,20 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Automation;
 using DynamicNotch.Services;
 using static DynamicNotch.Interop.Native;
 
 namespace DynamicNotch;
 
 /// <summary>
-/// Sending a message into another app from the notch (a reply from the Work inbox, a line into a call's chat).
-/// Windows has no way to post into Discord, WhatsApp or Teams for an app like Pixo, so it does what you would: brings
-/// the app forward, goes to the conversation, types the message and presses Enter, then says what it did.
-///
-/// Safety comes first, a message must never land in the wrong conversation:
-///  • it only presses Enter when it's sure where it is: Discord and Slack (their quick switcher, then the window's
-///    title must name the person or channel), Teams when its title shows that chat, Zoom and Meet (their own chat
-///    panel, opened by their own shortcut);
-///  • in other apps it opens the conversation when it can (WhatsApp's search) and types the message without sending:
-///    you see it in place and press Enter yourself;
-///  • when it can't get to the conversation at all, the message is copied and the app opened (Ctrl+V sends);
-///  • keys you're holding are let go first, and it stops the moment the window in front isn't the app any more.
+/// Flow, call and AI replies share one dispatch gate. Only type in an identified empty
+/// composer, then recheck its focus and the exact draft before pressing Enter.
+/// An app accepting Enter is not evidence of delivery.
 /// </summary>
 public partial class NotchWindow
 {
-    enum SendResult { Sent, Typed, Copied, Failed }
+    enum SendResult { Sent, Unconfirmed, Typed, Copied, Failed, Busy }
 
     static string ChatAppKey(string app)
     {
@@ -30,30 +22,6 @@ public partial class NotchWindow
         foreach (var k in new[] { "discord", "slack", "teams", "whatsapp", "telegram", "signal", "messenger", "zoom", "skype" })
             if (a.Contains(k)) return k;
         return a;
-    }
-
-    /// <summary>Does the window's title name this person or place (its first real word, 3+ letters)?</summary>
-    static bool TitleNames(string title, string who)
-    {
-        string t = title.ToLowerInvariant();
-        var words = Regex.Split(who.ToLowerInvariant().TrimStart('@', '#', '~'), @"[^\p{L}\p{N}_.-]+").Where(w => w.Length >= 3).ToList();
-        if (words.Count == 0) return t.Contains(who.ToLowerInvariant().Trim());
-        return t.Contains(words[0]);
-    }
-
-    /// <summary>
-    /// Discord: is this exactly the conversation? Its window title names the one it shows ("@alex - Discord", "#general |
-    /// Server - Discord", a group "Alex, Lina, Omar - Discord"), compared whole: a DM with alex is not the group alex is
-    /// in, and the group is not the DM (a first-word match took one for the other).
-    /// </summary>
-    static bool SameDiscordPlace(string title, string who)
-    {
-        if (PlaceFromTitle(title, "discord") is not { } place) return false;
-        static string Norm(string s) => Regex.Replace(s.Trim().TrimStart('@', '#', '~').ToLowerInvariant(), @"\s*,\s*", ", ").Trim();
-        string p = Norm(place), w = Norm(who);
-        if (p == w) return true;
-        // a channel named with its server ("#general, Server" or "#general (Server)"): the channel part must match
-        return who.TrimStart().StartsWith('#') && Regex.Split(w, @"\s*[,(|]\s*")[0].Trim() == p;
     }
 
     /// <summary>What's typed in Discord's quick switcher: the plain name (its search reads no "@" or "#"); a channel without its server.</summary>
@@ -69,7 +37,7 @@ public partial class NotchWindow
     // "general, Text Channel, Server" a channel · "…, Server" · "Star Racer Game Profile Desktop" a game
     static readonly Regex SwitcherPerson = new(@"^(?<n>.+?), (?:User|Utilisateur|Usuario|Usuário|Benutzer|Utente|Gebruiker|Użytkownik|Kullanıcı|Пользователь|Uživatel|Användare|Bruger|Bruker|Käyttäjä)(?:, (?<u>.+))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SwitcherGroup = new(@"^(?<n>.+), (?:Group Message|Group DM|Message de groupe|MP de groupe|Mensaje de grupo|Mensagem de grupo|Gruppennachricht|Messaggio di gruppo|Groepsbericht|Wiadomość grupowa|Grup Mesajı|Групповое сообщение)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex SwitcherChannel = new(@"^#?(?<n>.+?), (?:Text Channel|Channel|Salon textuel|Salon|Canal de texto|Canal|Textkanal|Kanal|Canale testuale|Canale|Tekstkanaal|Kanał tekstowy|Metin Kanalı|Текстовый канал)(?:, .+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex SwitcherChannel = new(@"^#?(?<n>.+?), (?:Text Channel|Channel|Salon textuel|Salon|Canal de texto|Canal|Textkanal|Kanal|Canale testuale|Canale|Tekstkanaal|Kanał tekstowy|Metin Kanalı|Текстовый канал)(?:, (?<server>.+))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
     /// In Discord's open quick switcher: the result that is exactly this person (a result marked "User" with that name or
@@ -83,23 +51,25 @@ public partial class NotchWindow
         string target = Norm(DiscordQuery(t));
         bool group = target.Contains(',');
         static string Norm(string s) => Regex.Replace(s.Trim().TrimStart('@', '#', '~').ToLowerInvariant(), @"\s*,\s*", ", ").Trim();
-        bool Same(string? s) => s != null && Norm(s.TrimEnd('…')) == target;
+        bool Same(string? s) => s != null && Norm(s) == target && !s.EndsWith('…');
         for (int attempt = 0; attempt < 3; attempt++) // (the results arrive as the search runs)
         {
-            var hit = await Limited(() =>
+            var hit = await InspectChat<Point?>(() =>
             {
+                Point? unique = null;
                 foreach (var (el, kind, name) in Elements(hwnd))
                 {
                     if (kind != "list item") continue;
-                    bool match = channel ? SwitcherChannel.Match(name) is { Success: true } c && Same(c.Groups["n"].Value)
+                    bool match = channel ? SwitcherChannel.Match(name) is { Success: true } c && Same(c.Groups["n"].Value) && ChatGuard.SameName(c.Groups["server"].Value, ChatGuard.Destination(who).Server ?? "")
                         : group ? SwitcherGroup.Match(name) is { Success: true } g && Same(g.Groups["n"].Value)
                         : SwitcherPerson.Match(name) is { Success: true } p && (Same(p.Groups["n"].Value) || p.Groups["u"].Success && Same(p.Groups["u"].Value));
                     if (!match) continue;
                     var r = el.Cached.BoundingRectangle;
-                    return (Point?)new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
+                    if (unique != null) return null;
+                    unique = new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
                 }
-                return (Point?)null;
-            }, null, 4);
+                return unique;
+            }, null);
             if (hit != null) return hit;
             await Task.Delay(450);
         }
@@ -126,113 +96,171 @@ public partial class NotchWindow
         return hwnd;
     }
 
-    /// <summary>
-    /// What the app's window shows, read through Windows' accessibility (the same thing screen readers use): its message
-    /// box (where it is, what it's called: Discord calls it "Message @alex"), and whether the conversation's header names
-    /// this person. Nothing is clicked here.
-    /// </summary>
-    async Task<(Point? Box, string BoxName, bool HeaderNames)> ReadChatAsync(IntPtr hwnd, string? who)
+    static bool AtChat(IntPtr hwnd) => hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
+
+    // UI Automation queries run off the dispatcher. Never queue clicks or keys on
+    // the worker: a timed out provider could otherwise act minutes later.
+    static async Task<T> InspectChat<T>(Func<T> read, T fallback)
     {
-        return await Limited(() =>
-        {
-            GetWindowRect(hwnd, out var wr);
-            double wl = wr.Left, wt = wr.Top, ww = Math.Max(1, wr.Right - wr.Left), wh = Math.Max(1, wr.Bottom - wr.Top);
-            var els = Elements(hwnd);
-            var boxes = els.Where(e => e.Kind is "edit" or "document")
-                .Select(e => (e.Name, R: e.El.Cached.BoundingRectangle))
-                .Where(e => e.R.Height < wh * 0.4 && e.R.Width > ww * 0.15 && e.R.Top > wt + wh * 0.35) // a box in the lower part, not the whole page
-                .ToList();
-            var named = boxes.Where(e => Regex.IsMatch(e.Name, @"message|mensaje|écri|ecri|nachricht|type a|send a|write|tape|saisi|envoy|chat|reply|répond", RegexOptions.IgnoreCase)).ToList();
-            var pick = (named.Count > 0 ? named : boxes).OrderByDescending(e => e.R.Top).Cast<(string Name, System.Windows.Rect R)?>().FirstOrDefault();
-            bool header = false;
-            if (who != null)
-            {
-                // the conversation's name at the top of its pane (not the list of chats on the left)
-                header = els.Any(e => e.Kind is not ("edit" or "document" or "list item" or "tree item") && e.El.Cached.BoundingRectangle is var r
-                    && r.Top < wt + wh * 0.18 && r.Left > wl + ww * 0.25 && TitleNames(e.Name, who) && e.Name.Length < who.Length + 30);
-            }
-            return (pick is { } p ? new Point(p.R.Left + p.R.Width / 2, p.R.Top + p.R.Height / 2) : (Point?)null, pick?.Name ?? "", header);
-        }, (null, "", false), 6);
+        try { return await Limited(read, fallback, 3); }
+        catch { return fallback; }
     }
 
-    /// <summary>A reply to <paramref name="who"/> in <paramref name="app"/> (see the class summary for when it sends by itself).</summary>
-    async Task<SendResult> SendToChatAsync(string app, string who, string text)
+    static string? DraftOf(AutomationElement el)
+    {
+        if (el.Current.IsPassword || !el.Current.IsEnabled) return null;
+        if (el.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && value is ValuePattern v && !v.Current.IsReadOnly)
+            return v.Current.Value;
+        if (el.TryGetCurrentPattern(TextPattern.Pattern, out var text) && text is TextPattern t)
+            return t.DocumentRange.GetText(32768);
+        return null;
+    }
+
+    static bool FocusInside(IntPtr hwnd, AutomationElement el)
+    {
+        if (!AtChat(hwnd) || !el.Current.HasKeyboardFocus) return false;
+        var root = AutomationElement.FromHandle(hwnd);
+        for (AutomationElement? current = el; current != null; current = TreeWalker.RawViewWalker.GetParent(current))
+            if (Automation.Compare(root, current)) return true;
+        return false;
+    }
+
+    static Task<bool> SearchFocused(IntPtr hwnd, string expected) => InspectChat(() =>
+    {
+        var el = AutomationElement.FocusedElement;
+        return el != null && FocusInside(hwnd, el) &&
+            (SearchBoxName.IsMatch(el.Current.Name ?? "") || Regex.IsMatch(el.Current.Name ?? "", @"^(where would you like to go|quick switcher|jump to|où voulez-vous aller|aller à)", RegexOptions.IgnoreCase))
+            && ChatGuard.MatchesDraft(DraftOf(el), expected);
+    }, false);
+
+    sealed record Composer(AutomationElement Element, Point Center, string? Draft, int Matches);
+    static Task<Composer?> ComposerAsync(IntPtr hwnd, string key, string? who, string text, bool focused)
+        => InspectChat<Composer?>(() =>
+        {
+            if (!AtChat(hwnd) || !GetWindowRect(hwnd, out var wr)) return null;
+            double w = wr.Right - wr.Left, h = wr.Bottom - wr.Top;
+            var els = Elements(hwnd);
+            var fields = els.Where(e => e.Kind is "edit" or "document" && MessageBoxName.IsMatch(e.Name)
+                && e.El.Cached.IsEnabled && e.El.Cached.BoundingRectangle is var r
+                && r.Height < h * .4 && r.Width > w * .08 && r.Top > wr.Top + h * .35
+                && r.Left >= wr.Left && r.Right <= wr.Right && r.Bottom <= wr.Bottom).ToList();
+            if (fields.Count != 1) return null;
+            var (el, _, label) = fields[0];
+            if (focused && !FocusInside(hwnd, el)) return null;
+            var r = el.Cached.BoundingRectangle;
+            if (who != null)
+            {
+                string title = WindowTitle(hwnd);
+                if (!ChatGuard.ComposerMatches(label, who)) return null;
+                if (key == "discord")
+                {
+                    if (!ChatGuard.DiscordTitle(title, who)) return null;
+                }
+                else
+                {
+                    var name = Regex.Replace(label, @"^(message|send a message to|envoyer un message à|reply to)\s+", "", RegexOptions.IgnoreCase);
+                    bool named = name != label && ChatGuard.SameName(name, who);
+                    bool header = els.Any(e => e.Kind is "text" or "button" or "header" or "heading"
+                        && e.El.Cached.BoundingRectangle is var b && b.Top < wr.Top + h * .20
+                        && b.Left > wr.Left + w * .23 && ChatGuard.SameName(e.Name, who));
+                    string first = Regex.Split(Regex.Replace(title, @"^\(\d+\)\s*", ""), @"\s+[|\-–—]\s+")[0];
+                    if (!named && !header && !ChatGuard.SameName(first, who)) return null;
+                }
+            }
+            string line = Regex.Replace(text, @"\s+", " ");
+            int matches = els.Count(e => e.Kind is "text" or "list item" && e.Name == line
+                && e.El.Cached.BoundingRectangle.Bottom <= r.Top);
+            return new Composer(el, new Point(r.Left + r.Width / 2, r.Top + r.Height / 2), DraftOf(el), matches);
+        }, null);
+
+    bool _dispatching;
+    async Task<SendResult> DispatchAsync(Func<Task<SendResult>> action)
+    {
+        if (_dispatching) return SendResult.Busy;
+        _dispatching = true;
+        try { return await action(); }
+        catch (OperationCanceledException) { return SendResult.Failed; }
+        catch (Exception ex) { AppLog.Write("chat dispatch: " + ex.GetType().Name); return SendResult.Failed; }
+        finally { _dispatching = false; }
+    }
+
+    async Task<SendResult> SendToChatAsync(string app, string who, string text, CancellationToken stop = default, bool assistant = false, Func<bool>? active = null)
     {
         string key = ChatAppKey(app);
-        var hwnd = await AppWindowAsync(app, key);
-        if (hwnd == IntPtr.Zero) return CopyInstead(app, who, text, "Couldn't open " + app);
+        bool Ready() => !stop.IsCancellationRequested && (active?.Invoke() ?? true);
+        SendResult Fallback() => assistant || !Ready() ? SendResult.Failed : CopyInstead(text);
+        if (!Ready() || who.Trim().Length == 0 || who.Any(char.IsControl) || string.IsNullOrWhiteSpace(text)) return SendResult.Failed;
+        if (key is not ("discord" or "whatsapp" or "slack" or "teams" or "telegram" or "signal" or "messenger" or "skype"))
+            return Fallback();
+        var hwnd = await AppWindowAsync(key, key);
+        if (!Ready() || !AtChat(hwnd)) return Fallback();
         ReleaseHeldKeys();
-
-        // 1. to the conversation, with the app's own search (where it has one that opens a chat)
-        bool jumped = false;
-        bool already = key == "discord" && SameDiscordPlace(WindowTitle(hwnd), who); // showing it already: nothing to search
-        // every key below is pressed only while the app is still in front: you may click elsewhere during the waits,
-        // and an Enter in that other window would send what was typed there
-        if (already) jumped = true;
-        else if (key is "discord" or "slack")
+        bool Present() => Ready() && AtChat(hwnd);
+        if (key == "discord" && who.TrimStart().StartsWith('#') && ChatGuard.Destination(who).Server == null)
+            return Fallback();
+        bool already = key == "discord" ? ChatGuard.DiscordTitle(WindowTitle(hwnd), who)
+            : await ComposerAsync(hwnd, key, who, text, false) != null;
+        if (!already && key is "discord" or "slack" or "whatsapp" or "teams")
         {
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("esc");          // whatever was open in it (a menu, a picker) closes first
-            await Task.Delay(120);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("ctrl+k");
-            await Task.Delay(350);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            TypeText(key == "discord" ? DiscordQuery(who) : who.TrimStart('@', '#'));
-            await Task.Delay(750);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            if (key == "discord")
-            {
-                // its search lists everything with that name (games, servers, other people): the one that is this person,
-                // this group or this channel is found by what Discord says it is, and clicked; none: nothing is opened
-                var result = await DiscordResultAsync(hwnd, who);
-                if (!StillFront(hwnd)) return SendResult.Failed;
-                if (result is not { } spot) { PressCombo("esc"); return CopyInstead(app, who, text, $"Couldn't find {who} in {app}"); }
-                Click((int)spot.X, (int)spot.Y);
-            }
-            else PressCombo("enter");
-            await Task.Delay(700);
-            jumped = true;
+            if (!Present()) return Fallback();
+            PressCombo(key == "whatsapp" ? "ctrl+f" : "ctrl+k");
+            await Task.Delay(400, stop);
+            string query = key == "discord" ? DiscordQuery(who) : who.TrimStart('@', '#');
+            if (query.Length == 0 || !await SearchFocused(hwnd, "") || !Present()) return Fallback();
+            TypeText(query);
+            await Task.Delay(700, stop);
+            Point? spot = key == "discord" ? await DiscordResultAsync(hwnd, who)
+                : await InspectChat<Point?>(() =>
+                {
+                    var rows = Elements(hwnd).Where(e => e.Kind is "list item" or "tree item" or "data item" or "hyperlink"
+                        && ChatGuard.SameName(e.Name, who)).ToList();
+                    if (rows.Count != 1) return null;
+                    var bounds = rows[0].El.Cached.BoundingRectangle;
+                    return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+                }, null);
+            if (spot is not { } at || !await SearchFocused(hwnd, query) || !Present()) return Fallback();
+            Click((int)at.X, (int)at.Y);
+            await Task.Delay(600, stop);
         }
-        else if (key == "whatsapp")
-        {
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("esc");
-            await Task.Delay(120);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("ctrl+f");
-            await Task.Delay(400);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            TypeText(who);
-            await Task.Delay(1000);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("down");
-            await Task.Delay(150);
-            if (!StillFront(hwnd)) return SendResult.Failed;
-            PressCombo("enter");
-            await Task.Delay(800);
-            jumped = true;
-        }
-        if (!StillFront(hwnd)) return SendResult.Failed;
+        if (!Present()) return Fallback();
+        return await ComposeAsync(hwnd, key, who, text, Present, Fallback);
+    }
 
-        // 2. its message box: found and clicked, so the words land there whatever had the focus
-        var (box, boxName, header) = await ReadChatAsync(hwnd, who);
-        if (!StillFront(hwnd)) return SendResult.Failed; // reading it can take seconds: the click must land in the app
-        if (box is { } at) { Click((int)at.X, (int)at.Y); await Task.Delay(180); }
-        else if (!jumped) return CopyInstead(app, who, text, $"Open the chat with {who}");
-
-        // 3. the right conversation? (its title, its box's name, or its header must name them) → sent; else typed for you to check
-        // (WhatsApp's own search opens the chat by its exact name: trusted, as its window never says whose chat it shows)
-        // (Discord: only its window's title, compared whole: a group and a DM sharing a name never pass for each other)
-        bool sure = key == "discord"
-            ? SameDiscordPlace(WindowTitle(hwnd), who)
-            : TitleNames(WindowTitle(hwnd), who) || boxName.Length > 0 && TitleNames(boxName, who) || header || key == "whatsapp" && jumped && who.Trim().Length >= 3;
-        if (!sure && key is "discord" or "slack")
+    static async Task<SendResult> ComposeAsync(IntPtr hwnd, string key, string? who, string text, Func<bool> ready, Func<SendResult> fallback)
+    {
+        var initial = await ComposerAsync(hwnd, key, who, text, false);
+        if (initial == null || !ChatGuard.MatchesDraft(initial.Draft, "") || !ready()) return fallback();
+        Click((int)initial.Center.X, (int)initial.Center.Y);
+        await Task.Delay(160);
+        var target = await ComposerAsync(hwnd, key, who, text, true);
+        if (target == null || !ChatGuard.MatchesDraft(target.Draft, "") || !ready()) return fallback();
+        if (!await InspectChat(() => Automation.Compare(initial.Element, target.Element), false) || !ready()) return fallback();
+        // One input batch keeps a long Unicode message contiguous. Read it back before submitting.
+        var keys = new List<In>();
+        foreach (char c in text.ReplaceLineEndings("\n"))
         {
-            if (!already) PressCombo("esc"); // (the search, if it's still open)
-            return CopyInstead(app, who, text, $"Couldn't find {who} in {app}");
+            if (c == '\n') keys.AddRange([InKey(0x10, false), InKey(0x0D, false), InKey(0x0D, true), InKey(0x10, true)]);
+            else if (char.IsControl(c)) return fallback();
+            else { keys.Add(InKey(0, false, true, c)); keys.Add(InKey(0, true, true, c)); }
         }
-        return await TypeAndSend(hwnd, text, send: sure);
+        if (!ready() || keys.Count == 0) return fallback();
+        uint written = SendInput((uint)keys.Count, keys.ToArray(), System.Runtime.InteropServices.Marshal.SizeOf<In>());
+        if (written == 0) return fallback();
+        if (written != keys.Count) return SendResult.Typed;
+        await Task.Delay(230);
+        var current = await ComposerAsync(hwnd, key, who, text, true);
+        if (current == null || !ChatGuard.MatchesDraft(current.Draft, text) ||
+            !await InspectChat(() => Automation.Compare(target.Element, current.Element), false) || !ready()) return SendResult.Typed;
+        if (SendInput(2, [InKey(0x0D, false), InKey(0x0D, true)], System.Runtime.InteropServices.Marshal.SizeOf<In>()) != 2)
+            return SendResult.Unconfirmed;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            await Task.Delay(450);
+            if (!ready()) break;
+            var after = await ComposerAsync(hwnd, key, who, text, false);
+            if (after != null && ChatGuard.Confirmed(current.Matches, after.Matches, after.Draft)) return SendResult.Sent;
+        }
+        return SendResult.Unconfirmed;
     }
 
     (string Who, string App, DateTime At) _ringWho;
@@ -258,6 +286,7 @@ public partial class NotchWindow
             await Task.Delay(wait);
             if (!ReferenceEquals(_call, call)) return;
             var hwnd = await Task.Run(() => CallWindow(call, meetOnly: false));
+            if (!ReferenceEquals(_call, call)) return;
             if (hwnd != IntPtr.Zero && PlaceFromTitle(WindowTitle(hwnd), ChatAppKey(call.Name)) is { } place) _callPlace = place;
         }
         _callPlace ??= ring;
@@ -288,69 +317,31 @@ public partial class NotchWindow
         return null;
     }
 
-    /// <summary>
-    /// A line into the running call's chat, sent: Zoom and Meet through their chat panel; Discord in the conversation
-    /// the call is in (found by name, like a reply); the others in the call app's own message box. It works with the
-    /// app minimized or showing something else, and only presses Enter while that window is the one in front.
-    /// </summary>
-    async Task<SendResult> SendToCallChatAsync(string text)
+    async Task<SendResult> SendToCallChatAsync(CallState call, string text)
     {
-        if (_call is not { } call) return SendResult.Failed;
+        bool Active() => ReferenceEquals(call, _call);
+        if (!Active()) return SendResult.Failed;
         string? app = CallKeys.AppOf(call.Key, call.Name);
         if (app is "zoom" or "meet" && await CallShortcutAsync(CallKeys.Act.Chat, keepFocus: true))
         {
-            await Task.Delay(500); // the panel opens with its box ready
-            var fg = GetForegroundWindow();
-            // the window in front must still be the call's (its chat may be a window of its own, in the same app; for
-            // Meet, the Meet tab): else the words and the Enter would go to whatever you switched to meanwhile
-            var callWin = await Task.Run(() => CallWindow(call, meetOnly: app == "meet"));
-            if (callWin == IntPtr.Zero || !StillFront(callWin) || app == "meet" && !WindowTitle(fg).Contains("Meet", StringComparison.OrdinalIgnoreCase)) return SendResult.Failed;
-            var (zb, _, _) = await ReadChatAsync(fg, null);
-            if (!StillFront(fg)) return SendResult.Failed;
-            if (zb is { } z) { Click((int)z.X, (int)z.Y); await Task.Delay(150); }
-            return await TypeAndSend(fg, text, send: true);
+            await Task.Delay(500);
+            var hwnd = await Task.Run(() => CallWindow(call, meetOnly: app == "meet"));
+            string title = WindowTitle(hwnd);
+            bool Present() => Active() && AtChat(hwnd) && WindowTitle(hwnd) == title;
+            if (!Present() || app == "meet" && !title.Contains("Meet", StringComparison.OrdinalIgnoreCase)) return SendResult.Failed;
+            return await ComposeAsync(hwnd, app, null, text, Present, () => Active() ? CopyInstead(text) : SendResult.Failed);
         }
-        // the call's own conversation, found by name like a reply (the app may be minimized or showing another chat)
-        string chatKey = ChatAppKey(call.Name);
-        if (_callPlace is { } place && chatKey is "discord" or "whatsapp" or "slack" or "teams")
-            return await SendToChatAsync(call.Name, place, text);
-        // Discord without a known conversation (a server's voice channel): its window may show any chat, so nothing is
-        // typed there: the line is copied and Discord brought up (Ctrl+V in the call's chat sends it)
-        if (chatKey == "discord") return CopyInstead(call.Name, call.Name, text, "Paste it in the call's chat");
-
-        var hwnd = await Task.Run(() => CallWindow(call, meetOnly: false));
-        if (hwnd == IntPtr.Zero) return CopyInstead(call.Name, call.Name, text, "Can't find the call's window");
-        bool wasDown = IsIconic(hwnd);
-        if (!await Front(hwnd)) return CopyInstead(call.Name, call.Name, text, "Can't find the call's window");
-        await Task.Delay(wasDown ? 1100 : 300);
-        ReleaseHeldKeys();
-        if (!StillFront(hwnd)) return SendResult.Failed; // (the wait above: you may have switched windows)
-        PressCombo("esc"); // a menu or picker open in it closes, so the words go to its message box
-        await Task.Delay(120);
-        var (box, _, _) = await ReadChatAsync(hwnd, null);
-        if (!StillFront(hwnd)) return SendResult.Failed; // the click must land in the call's window
-        if (box is { } at) { Click((int)at.X, (int)at.Y); await Task.Delay(180); }
-        return await TypeAndSend(hwnd, text, send: true); // (Enter only if the call's window is still the one in front)
+        if (!Active()) return SendResult.Failed;
+        return _callPlace is { } place
+            ? await SendToChatAsync(call.Name, place, text, active: Active)
+            : CopyInstead(text);
     }
 
-    async Task<SendResult> TypeAndSend(IntPtr hwnd, string text, bool send)
-    {
-        if (!StillFront(hwnd)) return SendResult.Failed;
-        TypeText(text);
-        await Task.Delay(120);
-        if (!send) return SendResult.Typed;
-        if (!StillFront(hwnd)) return SendResult.Typed;
-        PressCombo("enter");
-        return SendResult.Sent;
-    }
-
-    SendResult CopyInstead(string app, string who, string text, string why)
+    SendResult CopyInstead(string text)
     {
         _ignoreClipboardUntil = DateTime.UtcNow.AddMilliseconds(600);
-        try { Clipboard.SetText(text); } catch { return SendResult.Failed; }
-        _ = OpenNotifApp(app);
-        After(300, () => ShowOsd("copied", "", null, Loc.T(why), Loc.T("Copied · Ctrl+V to send"), null, glyphBrush: Blue, seconds: 3, prio: Prio.High, force: true));
-        return SendResult.Copied;
+        try { Clipboard.SetText(text); return SendResult.Copied; }
+        catch { return SendResult.Failed; }
     }
 
     static void ReleaseHeldKeys()
@@ -370,11 +361,20 @@ public partial class NotchWindow
                 FeelSound(Sfx.Cue.Done);
                 ShowOsd("sent", "", null, string.Format(Loc.T("Sent to {0}"), who), app, null, glyphBrush: Green, seconds: 2.2, prio: Prio.High, force: true, motion: Motion.None);
                 break;
+            case SendResult.Copied:
+                ShowOsd("copied", "", null, Loc.T("Copied, not sent"), Loc.T("Check the chat before pasting"), null, glyphBrush: Blue, seconds: 3.5, prio: Prio.High, force: true);
+                break;
+            case SendResult.Unconfirmed:
+                ShowOsd("sent", "", null, Loc.T("Send unconfirmed"), Loc.T("Check the chat before retrying"), null, glyphBrush: Blue, seconds: 3.5, prio: Prio.High, force: true);
+                break;
+            case SendResult.Busy:
+                ShowOsd("sent", "", null, Loc.T("Already sending"), app, null, glyphBrush: Blue, seconds: 2, prio: Prio.High, force: true);
+                break;
             case SendResult.Typed:
-                ShowOsd("sent", "", null, string.Format(Loc.T("Typed in {0}"), app), Loc.T("Check it, then press Enter"), null, glyphBrush: Blue, seconds: 3.2, prio: Prio.High, force: true, motion: Motion.None);
+                ShowOsd("sent", "", null, string.Format(Loc.T("Typed in {0}"), app), Loc.T("Review the draft before sending"), null, glyphBrush: Blue, seconds: 3.2, prio: Prio.High, force: true, motion: Motion.None);
                 break;
             case SendResult.Failed:
-                ShowOsd("sent", "", null, Loc.T("Didn't send"), Loc.T("The app wasn't in front"), null, glyphBrush: Red, seconds: 2.6, prio: Prio.High, force: true, motion: Motion.Shake);
+                ShowOsd("sent", "", null, Loc.T("Didn't send"), Loc.T("Check the app and try again"), null, glyphBrush: Red, seconds: 2.6, prio: Prio.High, force: true, motion: Motion.Shake);
                 break;
         }
     }
@@ -418,7 +418,11 @@ public partial class NotchWindow
             }
         }
         catch { }
-        if (list.Count > 0) _replyIdeas[id] = list;
+        if (list.Count > 0)
+        {
+            if (_replyIdeas.Count >= 64) _replyIdeas.Remove(_replyIdeas.Keys.First());
+            _replyIdeas[id] = list;
+        }
         return list;
     }
 }

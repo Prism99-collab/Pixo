@@ -46,7 +46,7 @@ public partial class NotchWindow
         RimColor = GemLilac, RimIdle = 0.28,
         Accent = GemAmethyst, Tint = Color.FromRgb(0x7A, 0x48, 0xD8), TintAlways = true, Clock = GemIce, Fps = GemLilac,
         TileC = Color.FromArgb(0x22, 0xE4, 0xD6, 0xFF), DimC = Color.FromArgb(0xDC, 0xE6, 0xDC, 0xFF),
-        LookTile = F(Color.FromArgb(0x20, 0xE4, 0xD6, 0xFF)),
+        LookTile = Frozen(new LinearGradientBrush(Color.FromArgb(0x60, 0xAB, 0x8C, 0xFA), Color.FromArgb(0xAA, 0x19, 0x0E, 0x34), 32)),
         LookEdge = VGrad((Color.FromArgb(0x9C, 0xF1, 0xEA, 0xFF), 0), (Color.FromArgb(0x18, 0xB9, 0x8C, 0xFF), 0.55), (Color.FromArgb(0x60, 0xB9, 0x8C, 0xFF), 1)),
         LookSheen = VGrad((Color.FromArgb(0x2C, 0xF1, 0xEA, 0xFF), 0), (Color.FromArgb(0x00, 0xF1, 0xEA, 0xFF), 1)),
         LookLabel = F(Color.FromArgb(0xED, 0xEE, 0xE6, 0xFF)),
@@ -93,15 +93,15 @@ public partial class NotchWindow
         AddClusters(a);
         // glitter on the facets: two layers twinkling out of step
         a.AddSheet(r => r.Next(4) == 0 ? Ambient.Twinkle(4 + r.NextDouble() * 2.5, GemIce) : Ambient.Speck(1 + r.NextDouble(), r.Next(3) == 0 ? GemLilac : GemIce),
-            count: 30, speed: 0, opacity: 0.9, pulseLow: 0.2, pulseSeconds: 2.4);
-        a.AddSheet(r => Ambient.Speck(0.9 + r.NextDouble() * 0.9, GemAmethyst), count: 24, speed: 0, opacity: 0.7, pulseLow: 0.12, pulseSeconds: 3.1, pulseDelay: 1.1);
+            count: 14, speed: 0, sway: 2, opacity: 0.68, pulseLow: 0.09, pulseSeconds: 3.6);
+        a.AddSheet(r => Ambient.Speck(0.9 + r.NextDouble() * 0.9, GemAmethyst), count: 15, speed: -2, sway: 4, opacity: 0.52, pulseLow: 0.1, pulseSeconds: 4.1, pulseDelay: 1.1);
         // a ray of light refracting through the stone: a thin rainbow crossing at an angle, now and then
         var band = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
         foreach (var (c, at) in new[] { (Color.FromArgb(0x00, 0xFF, 0x8F, 0xC4), 0.0), (Color.FromArgb(0x1C, 0xFF, 0x8F, 0xC4), 0.3), (Color.FromArgb(0x24, 0xFF, 0xD6, 0x8A), 0.42),
                                          (Color.FromArgb(0x26, 0x9C, 0xF5, 0xC8), 0.52), (Color.FromArgb(0x24, 0x8F, 0xB8, 0xFF), 0.62), (Color.FromArgb(0x1C, 0xB9, 0x8C, 0xFF), 0.74), (Color.FromArgb(0x00, 0xB9, 0x8C, 0xFF), 1.0) })
             band.GradientStops.Add(new GradientStop(c, at));
         band.Freeze();
-        a.AddSweep(band, bandWidth: 70, angle: 28, crossSeconds: 1.9, everySeconds: 8);
+        a.AddSweep(band, bandWidth: 48, angle: 38, crossSeconds: 3.2, everySeconds: 10);
         // a facet's tip catching the light
         Color[] gems = { GemIce, GemLilac, GemAmethyst, GemRose };
         a.AddFlares(r => { var c = gems[r.Next(gems.Length)]; return (Frozen(new RadialGradientBrush(Colors.White, Color.FromArgb(0xB0, c.R, c.G, c.B))), 8 + r.NextDouble() * 5); }, everySeconds: 3.2);

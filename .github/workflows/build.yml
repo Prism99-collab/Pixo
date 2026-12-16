@@ -61,4 +61,13 @@ jobs:
           $files = @(Get-ChildItem artifacts -File -Filter "Pixo-Setup-*.exe" | ForEach-Object FullName) + "artifacts/SHA256SUMS.txt"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release $tag already exists; keeping its files."; exit 0 }
-          gh release create $tag @files --title "Pixo $($tag.TrimStart('v'))" --generate-notes
+          $version = $tag.TrimStart('v')
+          $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\][^\n]*\n(.*?)(?=^## |\z)'
+          $notes = [regex]::Match((Get-Content -Raw -Encoding utf8 CHANGELOG.md), $pattern).Groups[1].Value.Trim()
+          if ($notes) {
+            $path = Join-Path $env:RUNNER_TEMP "release-notes.md"
+            Set-Content -LiteralPath $path -Value $notes -Encoding utf8NoBOM
+            gh release create $tag @files --title "Pixo $version" --notes-file $path
+          } else {
+            gh release create $tag @files --title "Pixo $version" --generate-notes
+          }

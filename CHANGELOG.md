@@ -2,24 +2,35 @@
 
 ## [2.0.0] — 2026-12-16
 
-- Updated all 17 notch pages and Settings. Smaller controls are easier to hit, long labels fit
-  better, and lists have visible scroll handles. The notch follows Windows’ reduced motion preference
-  for page changes and list scrolling.
-- Browse large Phone, Downloads and Flow histories in batches. Interrupted sends no longer keep
-  Phone busy, and switching download formats keeps the link you typed.
-- Search now shows the configured shortcut. Chat history shows timestamps and matching text,
-  and refreshing the app list leaves the Notes editor alone.
-- Keep a Terminal draft while a command runs, swap currency amounts without changing their value,
-  and switch cities in Weather without older results replacing the new search.
-- Music prepares cover backgrounds off the UI thread. Toolbox reuses file previews and choices,
-  and AI usage updates its charts when the readings change.
+If you’ve ever opened the notch to do one quick thing and spent more time finding the right button than doing it, this update is for you.
 
-- Set the notch display in Settings → Appearance. Pin it to a screen or follow the active window.
-- Reduce idle polling, release unused previews and prepare common pages while the notch is closed.
-- Review recent errors and successful restarts in Settings → About. The last ten events stay on this PC.
-- Roll back from Settings → Updates. Find the previous stable version, download it, then choose
-  Verify and install. Pixo checks the installer against GitHub’s SHA-256 digest and asks before launching setup.
-  Older versions can lack fixes or settings. Back up important data before going back.
+We went through all 17 pages, right down to the little things like keeping a draft in place, making a small button easier to hit, and giving long names enough room.
+
+### A few things to try first
+
+- **Pick up where you left off.** Ask AI puts recent conversations next to the prompt box. In Notes, you can see what’s left on a checklist while you edit it. In Flow, leave a note on a project so you know where to start tomorrow.
+- **Convert something in one step.** Type a number under **From**, choose your units, and the answer appears under **To**. Swap directions, copy the result, or open **Other results** to see the same number in more units.
+- **Plan a little further ahead.** Open Weather, choose **Next week**, and select a day to see how the temperature and chance of rain change throughout the day.
+- **Give the notch a new look.** Eight themes have new colors, controls, and motion. If Neon is your favorite, we left its look alone.
+
+### Fixes you’ll feel
+
+- **Hardware keeps up.** CPU and memory readings keep moving while a slow network check runs. We also fixed stale ping readings and the speed spikes you could see after reconnecting.
+- **Replies get a second look.** Pixo checks the conversation and the message box before sending. If it can’t verify a Flow reply, it can copy the text for you to paste. If a send can’t be confirmed, Pixo tells you to check the chat before trying again.
+- **Less waiting and fewer lost drafts.** Long histories in Phone, Downloads, and Flow load in batches. Changing download formats keeps your link, and you can type your next Terminal command while the current one runs.
+- We fixed a crash when switching themes after opening Colors and reduced background work while the notch is closed.
+
+### A little more control
+
+Under **Settings → Appearance**, pin Pixo to one display or let it follow your active window. **Settings → About** shows recent errors and restarts on your PC. If an update gives you trouble, **Settings → Updates** can find and verify the previous stable installer.
+
+### Getting the update
+
+Using **1.0.10**? Open **Settings → Updates** and check for updates. On an earlier version, download the installer below to start receiving update alerts.
+
+Choose **x64** for Intel or AMD PCs, or **ARM64** for Windows on Arm, including Snapdragon PCs. Run the installer to finish updating.
+
+If something still feels off, [tell us which page and theme you were using](https://github.com/Prism99-collab/Pixo/issues). Those details help us reproduce it.
 
 ## [1.0.10] — 2026-12-15
 

@@ -124,7 +124,7 @@ public partial class NotchWindow
         Canvas.SetTop(t.Track, all.Top - pad);
         t.Track.Width = all.Width + pad * 2;
         t.Track.Height = th;
-        t.Track.CornerRadius = new CornerRadius(_cyber ? 0 : th / 2);
+        t.Track.CornerRadius = SurfaceRadius(th / 2);
         t.Track.Opacity = 1;
         t.Placed = true;
 
@@ -136,7 +136,7 @@ public partial class NotchWindow
         var r = R(t.On);
         t.Thumb.Height = r.Height;
         Canvas.SetTop(t.Thumb, r.Top);
-        t.Thumb.CornerRadius = new CornerRadius(_cyber ? 0 : r.Height / 2);
+        t.Thumb.CornerRadius = SurfaceRadius(r.Height / 2);
         bool show = t.Thumb.Opacity < 0.5;
         // Take the current rendered bounds, even if a previous move is still running.
         // Only set the layout size once. Animate the visual back to its natural scale.

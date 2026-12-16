@@ -13,7 +13,7 @@ public sealed class AppLoad
 {
     public sealed record App(string Name, string Display, string? Path, int Count, double Cpu, double Gpu, long MemoryMb, bool CanEnd);
 
-    Dictionary<int, long> _last = new();
+    Dictionary<int, (long Born, long Time)> _last = new();
     long _lastAt;
     readonly Dictionary<string, string?> _paths = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
@@ -31,7 +31,7 @@ public sealed class AppLoad
     {
         long now = Stopwatch.GetTimestamp();
         double wallMs = _lastAt == 0 ? 0 : (now - _lastAt) * 1000.0 / Stopwatch.Frequency * Environment.ProcessorCount;
-        var times = new Dictionary<int, long>(_last.Count + 16);
+        var times = new Dictionary<int, (long Born, long Time)>(_last.Count + 16);
         var groups = new Dictionary<string, (int Count, double Cpu, double Gpu, long Mem, int Pid, bool Mine)>(StringComparer.OrdinalIgnoreCase);
         int me = Environment.ProcessId;
         // every process with its name, session, CPU time and memory in one call to Windows: nothing is opened per
@@ -40,8 +40,8 @@ public sealed class AppLoad
         {
             if (p.Pid == 0 || p.Pid == me) continue;
             long t = p.Time;
-            times[p.Pid] = t;
-            double cpu = wallMs > 0 && _last.TryGetValue(p.Pid, out var t0) ? Math.Max(0, (t - t0) / 10000.0 / wallMs * 100) : 0;
+            times[p.Pid] = (p.Born, t);
+            double cpu = wallMs > 0 && (now - _lastAt) < 6L * Stopwatch.Frequency && _last.TryGetValue(p.Pid, out var prev) && prev.Born == p.Born ? Math.Max(0, (t - prev.Time) / 10000.0 / wallMs * 100) : 0;
             double gpu = gpuByPid?.GetValueOrDefault((uint)p.Pid) ?? 0;
             var g = groups.GetValueOrDefault(p.Name);
             groups[p.Name] = (g.Count + 1, g.Cpu + cpu, g.Gpu + gpu, g.Mem + p.Mem, g.Pid == 0 ? p.Pid : g.Pid, g.Mine || p.Session == _session);
@@ -72,7 +72,7 @@ public sealed class AppLoad
     IntPtr _buf;
     int _bufSize;
 
-    record struct Proc(int Pid, string Name, int Session, long Time, long Mem);
+    record struct Proc(int Pid, string Name, int Session, long Born, long Time, long Mem);
 
     /// <summary>All processes from NtQuerySystemInformation(SystemProcessInformation): CPU time in 100 ns units, working set in bytes.</summary>
     List<Proc> Snapshot()
@@ -108,7 +108,7 @@ public sealed class AppLoad
                     name = Marshal.PtrToStringUni(namePtr, nameLen / 2);
                     if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
                 }
-                list.Add(new Proc(pid, name, session, cpu, ws));
+                list.Add(new Proc(pid, name, session, Marshal.ReadInt64(e, 32), cpu, ws));
                 if (next <= 0) break;
                 e += next;
             }
@@ -120,17 +120,30 @@ public sealed class AppLoad
     [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int infoClass, IntPtr info, int length, out int returnLength);
 
     /// <summary>Closes every process of an app (yours, in this session). False if any refused.</summary>
-    public static bool End(string name)
+    public static bool End(string name, string? expectedPath)
     {
-        bool ok = true;
-        int session = Process.GetCurrentProcess().SessionId;
-        foreach (var p in Process.GetProcessesByName(name))
-            using (p)
-            {
-                try { if (p.SessionId == session && p.Id != Environment.ProcessId) p.Kill(entireProcessTree: false); }
-                catch { ok = false; }
-            }
-        return ok;
+        if (string.IsNullOrWhiteSpace(expectedPath) || Protected.Contains(name) ||
+            expectedPath.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            bool any = false, failed = false;
+            using var me = Process.GetCurrentProcess();
+            foreach (var p in Process.GetProcessesByName(name))
+                using (p)
+                {
+                    try
+                    {
+                        if (p.SessionId != me.SessionId || p.Id == me.Id) continue;
+                        if (!string.Equals(PathOf(p.Id), expectedPath, StringComparison.OrdinalIgnoreCase)) { failed = true; continue; }
+                        p.Kill(entireProcessTree: false);
+                        any = true;
+                    }
+                    catch { failed = true; }
+                }
+            return any && !failed;
+        }
+        catch { return false; }
     }
 
     /// <summary>"Google Chrome" rather than "chrome": the app's own description, when it has a sensible one.</summary>

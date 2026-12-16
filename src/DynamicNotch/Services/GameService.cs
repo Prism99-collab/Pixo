@@ -43,7 +43,7 @@ public sealed class GameService : IDisposable
     {
         lock (_gate)
         {
-            bool rest = _gpuAt != default && pid == _gpuPid && _gpuLast.Total < gpuRestUnder
+            bool rest = _gpuAt != default && pid == _gpuPid && GpuAvailable != null && _gpuLast.Total < gpuRestUnder
                 && DateTime.UtcNow - _gpuAt < GpuRest && (!TrackProcesses || _gpuTracked);
             if (!rest)
             {
@@ -62,7 +62,7 @@ public sealed class GameService : IDisposable
 
     // ───────────── GPU load: \GPU Engine(*)\Utilization Percentage, the way Task Manager reads it ─────────────
     // Every engine of every GPU (3D, video decode / encode, compute, copy...). A GPU's load is its busiest engine
-    // type (all its processes together), and the PC's GPU load is its busiest GPU: a laptop's integrated and
+    // (all its processes together), and the PC's GPU load is its busiest GPU: a laptop's integrated and
     // dedicated graphics are never added together, and a video or a CUDA job counts as work, like in Task Manager.
 
     (double Total, double App) GpuLoad(uint pid)
@@ -81,28 +81,32 @@ public sealed class GameService : IDisposable
             PdhCollectQueryData(_query);
             return (0, 0);
         }
+        GpuAvailable = false;
+        if (TrackProcesses && GpuByProcess.Count > 0) GpuByProcess = new Dictionary<uint, double>();
         if (_query == IntPtr.Zero || PdhCollectQueryData(_query) != 0) return (0, 0);
 
         uint size = 0, count = 0;
         int r = PdhGetFormattedCounterArray(_counter, PDH_FMT_DOUBLE, ref size, ref count, IntPtr.Zero);
-        if (r != PDH_MORE_DATA || size == 0) { GpuAvailable ??= false; return (0, 0); }
+        if (r != PDH_MORE_DATA || size == 0) return (0, 0);
         IntPtr buf = Marshal.AllocHGlobal((int)size);
         try
         {
             if (PdhGetFormattedCounterArray(_counter, PDH_FMT_DOUBLE, ref size, ref count, buf) != 0) return (0, 0);
-            GpuAvailable = count > 0;
-            var engines = new Dictionary<string, double>();          // "luid…_phys_0|3D" → all processes on it
+            var engines = new Dictionary<string, double>();          // device + engine instance → all processes on it
             var mine = new Dictionary<string, double>();             // the same, only the given process
             var perPid = TrackProcesses ? new Dictionary<(uint, string), double>() : null;
             int item = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM>();
             for (int i = 0; i < count; i++)
             {
                 var v = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM>(buf + i * item);
-                if (v.Status != 0 || v.Value <= 0 || Marshal.PtrToStringUni(v.Name) is not { } name) continue;
+                if (!CpuMeter.ValidCounter(v.Status, v.Value)) continue;
+                GpuAvailable = true;
+                if (v.Value <= 0 || Marshal.PtrToStringUni(v.Name) is not { } name) continue;
                 // "pid_1234_luid_0x00000000_0x0000D1B4_phys_0_eng_3_engtype_VideoDecode"
                 int l = name.IndexOf("_luid_", StringComparison.Ordinal), e = name.IndexOf("_eng_", StringComparison.Ordinal), t = name.IndexOf("engtype_", StringComparison.Ordinal);
                 if (l < 0 || e < l || t < 0) continue;
-                string key = name[(l + 6)..e] + "|" + name[(t + 8)..];
+                // Independent engines can share a type. Sum only processes on the same engine.
+                string key = name[(l + 6)..];
                 engines[key] = engines.GetValueOrDefault(key) + v.Value;
                 if (!uint.TryParse(name.AsSpan(4, Math.Max(0, l - 4)), out uint owner)) continue;
                 if (owner == pid && pid != 0) mine[key] = mine.GetValueOrDefault(key) + v.Value;

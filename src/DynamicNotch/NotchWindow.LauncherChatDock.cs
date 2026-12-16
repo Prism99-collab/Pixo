@@ -120,6 +120,12 @@ public partial class NotchWindow
         _dock.CornerRadius = new CornerRadius(_cyber ? 0 : 16);
         _dock.Background = Frozen(_cyber ? Color.FromArgb(0xE8, 0x03, 0x0A, 0x10) : Color.FromArgb(0xE6, 0x1C, 0x1C, 0x22));
         _dock.BorderBrush = Frozen(_cyber ? A(CyCyan, 0x70) : A(Lighten(acc, 0.2), 0x30));
+        if (!_cyber)
+        {
+            _dock.CornerRadius = SurfaceRadius(14);
+            _dock.Background = VGrad((Mix(Color.FromRgb(22,22,26), SectionTint, .12), 0), (Color.FromRgb(18,18,22), 1));
+            _dock.BorderBrush = Frozen(A(SectionTint, 0x50));
+        }
         if (!_cyber && !ReduceMotion) _dock.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Direction = 270, Opacity = 0.4, Color = Colors.Black };
         PaintDock();
     }

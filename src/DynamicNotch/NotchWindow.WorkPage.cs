@@ -88,6 +88,13 @@ public partial class NotchWindow
             RenderTransform = _workPillAt,
         };
         if (_cyber) NeonCorner(_workPill, 6, 0);
+        else
+        {
+            _workPill.Background = SurfaceFill(0x49);
+            _workPill.CornerRadius = SurfaceRadius(12);
+            _workPill.BorderThickness = new Thickness(1);
+            _workPill.BorderBrush = Frozen(A(SectionTint, 0x45));
+        }
         _workPillBar = new Border { Width = 2.5, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 9, 0, 9), CornerRadius = new CornerRadius(1.5), Background = Frozen(_cyber ? CyYellow : Lighten(acc, 0.25)) };
         _workPill.Child = _workPillBar;
         railGrid.Children.Add(_workPill);
@@ -333,7 +340,7 @@ public partial class NotchWindow
         }
         // Move the rail highlight without resizing the tab strip.
         double pillTo = WorkPos(_workTab) * (RailTile + RailGap);
-        if (!animate || Eco || _workPill == null)
+        if (!animate || ReduceMotion || _workPill == null)
         {
             // a glide that ran before still holds the pill where it ended: let it go, or the pill stays on the old tab
             _workPillAt.BeginAnimation(TranslateTransform.YProperty, null);
@@ -365,7 +372,7 @@ public partial class NotchWindow
         _workBody.Children.Clear();
         var content = _workTab switch { 0 => BuildNowTab(), 1 => BuildProjectsTab(), ChatsTab => BuildChatsTab(), _ => BuildNotifsTab() };
         if (content is FrameworkElement cfe) cfe.Margin = new Thickness(cfe.Margin.Left, cfe.Margin.Top, cfe.Margin.Right, cfe.Margin.Bottom + 18); // the last row clears the Home button under it
-        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
+        var scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = _cyber ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, PanningMode = PanningMode.VerticalOnly };
         if (_workMore != null)
         {
             scroll.ScrollChanged += (_, e) =>
@@ -404,6 +411,12 @@ public partial class NotchWindow
             Background = _cyber ? Frozen(Color.FromArgb(0xC8, 0x04, 0x0C, 0x12)) : Frozen(A(TextTone, hot ? (byte)0x12 : (byte)0x0D)),
             BorderBrush = edge, BorderThickness = _cyber ? new Thickness(hot ? 2 : 1, 1, 1, 1) : new Thickness(1), CornerRadius = new CornerRadius(_cyber ? 0 : 13),
         };
+        if (!_cyber)
+        {
+            card.Background = SurfaceFill(hot ? (byte)0x32 : (byte)0x17);
+            card.CornerRadius = SurfaceRadius(12);
+            if (hot) edge.Color = idle = A(SectionTint, 0x66);
+        }
         card.MouseEnter += (_, _) => edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(lit, TimeSpan.FromMilliseconds(Eco ? 1 : 160)));
         card.MouseLeave += (_, _) => edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(idle, TimeSpan.FromMilliseconds(Eco ? 1 : 260)));
         if (_cyber) NeonCorner(card, 8, 0);
@@ -459,14 +472,15 @@ public partial class NotchWindow
     {
         var acc = WorkAcc;
         var text = new TextBlock { Text = Cap(label), MaxWidth = 234, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11, FontFamily = WorkFont, VerticalAlignment = VerticalAlignment.Center, Foreground = Frozen(strong ? (_cyber || Luma(acc) > 0.5 ? Colors.Black : Colors.White) : _cyber ? Lighten(acc, 0.3) : Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)), FontWeight = FontWeights.SemiBold };
-        var restEdge = _cyber ? A(acc, 0x55) : A(TextTone, 0x0C);
-        var restFill = _cyber ? A(acc, 0x16) : A(TextTone, 0x18);
+        var restEdge = _cyber ? A(acc, 0x55) : A(SectionTint, 0x35);
+        var restFill = _cyber ? A(acc, 0x16) : A(SectionTint, 0x15);
         var chip = new Border
         {
-            Child = text, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand, CornerRadius = new CornerRadius(_cyber ? 0 : 6), ToolTip = tip, MinHeight = 23,
+            Child = text, Padding = new Thickness(10, 3, 10, 4), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand, CornerRadius = SurfaceRadius(10), ToolTip = tip, MinHeight = 23,
             Background = strong ? (_cyber ? Frozen(CyYellow) : Frozen(new LinearGradientBrush(Lighten(acc, 0.12), acc, 90))) : Frozen(restFill),
             BorderBrush = Frozen(strong ? A(Lighten(acc, 0.35), _cyber ? (byte)0 : (byte)0x70) : restEdge), BorderThickness = new Thickness(1),
         };
+        if (!_cyber && strong) { Own(chip); Own(text); }
         chip.MouseEnter += (_, _) => { if (!strong) { chip.BorderBrush = Frozen(_cyber ? CyYellow : A(Lighten(acc, 0.3), 0xC0)); chip.Background = Frozen(A(acc, 0x26)); } };
         chip.MouseLeave += (_, _) => { if (!strong) { chip.BorderBrush = Frozen(restEdge); chip.Background = Frozen(restFill); } };
         chip.PreviewMouseLeftButtonDown += (_, e) => { _maybeSwipe = false; };
@@ -531,6 +545,13 @@ public partial class NotchWindow
         };
         // rounded like the cards around it (Neon keeps its underline)
         if (!_cyber) box.Resources.Add(typeof(Border), new Style(typeof(Border)) { Setters = { new Setter(Border.CornerRadiusProperty, new CornerRadius(8)) } });
+        if (!_cyber)
+        {
+            box.Background = Frozen(Color.FromArgb(0x52, 0, 0, 0));
+            box.BorderBrush = Frozen(A(TextTone, 0x35));
+            box.GotKeyboardFocus += (_, _) => box.BorderBrush = Frozen(A(SectionTint, 0xCB));
+            box.LostKeyboardFocus += (_, _) => box.BorderBrush = Frozen(A(TextTone, 0x35));
+        }
         var ghost = new TextBlock { Text = hint, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 11.5, FontFamily = WorkFont, Foreground = Frozen(A(TextTone, _page == WorkPage ? (byte)0xAA : (byte)0x70)), IsHitTestVisible = false, Margin = new Thickness(11, 6, 9, 0) };
         box.PreviewMouseLeftButtonDown += (_, _) => { _maybeSwipe = false; BeginWorkTyping(box); };
         box.TextChanged += (_, _) =>
@@ -540,12 +561,30 @@ public partial class NotchWindow
             if (box.Text.Trim().Length > 0 && box.Text != start) _workDraft = box;
             else if (ReferenceEquals(_workDraft, box)) _workDraft = null;
         };
+        void Submit()
+        {
+            string t = box.Text.Trim();
+            if (t.Length == 0) return;
+            EndWorkTyping(giveBack: true);
+            done(t);
+        }
         box.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter) { e.Handled = true; string t = box.Text.Trim(); if (t.Length > 0) { EndWorkTyping(giveBack: true); done(t); } }
+            if (e.Key == Key.Enter) { e.Handled = true; if (!e.IsRepeat) Submit(); }
             else if (e.Key == Key.Escape) { e.Handled = true; EndWorkTyping(giveBack: true); escaped?.Invoke(); }
         };
         var send = Keycaps(TextTone, "Enter").Also(k => { k.HorizontalAlignment = HorizontalAlignment.Right; k.Margin = new Thickness(0, 0, 8, 0); });
+        send.IsHitTestVisible = true;
+        send.Cursor = Cursors.Hand;
+        send.Background = Brushes.Transparent;
+        send.MouseLeftButtonDown += (_, e) => { e.Handled = true; _maybeSwipe = false; send.CaptureMouse(); };
+        send.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!send.IsMouseCaptured) return;
+            e.Handled = true;
+            send.ReleaseMouseCapture();
+            if (send.IsMouseOver) Submit();
+        };
         box.TextChanged += (_, _) => send.Visibility = box.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         send.Visibility = box.Text.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         box.Loaded += (_, _) =>
@@ -1079,7 +1118,7 @@ public partial class NotchWindow
     // ───────────────────────────── Projects ─────────────────────────────
 
     static readonly string[] Stages = { "Working", "Review", "Done" };
-    string? _renaming, _askingIn, _noting, _managing, _merging, _confirmDelete;
+    string? _renaming, _askingIn, _merging, _confirmDelete;
     bool _showFinished;
 
     UIElement BuildProjectsTab()
@@ -1132,6 +1171,12 @@ public partial class NotchWindow
         var tone = A(TextTone, quiet ? (byte)0x70 : (byte)0xA0);
         var g = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 8.5, Foreground = Frozen(tone), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) };
         var t = WorkText(Cap(text), 10, tone, bold: !quiet, wrap: false);
+        if (!_cyber)
+        {
+            row.MinHeight = 22;
+            row.Margin = new Thickness(2, 0, 13, 0);
+            g.Foreground = Frozen(SectionTint);
+        }
         row.Children.Add(g);
         row.Children.Add(t);
         row.MouseEnter += (_, _) => { g.Foreground = t.Foreground = Frozen(_cyber ? CyYellow : Colors.White); };
@@ -1210,6 +1255,22 @@ public partial class NotchWindow
                 RenderWorkTab(animate: false);
             });
         };
+        if (!_cyber)
+        {
+            // The folder tab keeps the completion target visible when the row is closed.
+            head.ColumnDefinitions[0].Width = new GridLength(36);
+            ring.Width = ring.Height = 28;
+            ring.CornerRadius = SurfaceRadius(9);
+            var folder = done ? SectionTint : p.Pinned ? Color.FromRgb(255, 191, 94) : SectionTint;
+            ring.Background = Frozen(A(folder, 0x22));
+            ring.BorderThickness = new Thickness(1);
+            ring.BorderBrush = Frozen(A(folder, 0x35));
+            check.Text = done ? "\uE73E" : open ? "\uE838" : "\uE8B7";
+            check.FontSize = 13;
+            check.Foreground = Frozen(folder);
+            ring.MouseEnter += (_, _) => { if (!done) { check.Text = "\uE73E"; check.Foreground = Frozen(SectionTint); } };
+            ring.MouseLeave += (_, _) => { if (!done && !ticked) { check.Text = open ? "\uE838" : "\uE8B7"; check.Foreground = Frozen(folder); ring.BorderBrush = Frozen(A(folder, 0x35)); } };
+        }
         head.Children.Add(ring);
 
         // name and what's in it
@@ -1296,6 +1357,12 @@ public partial class NotchWindow
 
         var card = WorkCard(body, hot: p.Pinned && !done, margin: new Thickness(0, 0, 0, 4));
         card.Padding = new Thickness(10, 5, 10, 5);
+        if (!_cyber)
+        {
+            card.Padding = new Thickness(9, 7, 9, 7);
+            card.Background = open ? SurfaceFill(0x36) : SurfaceFill(0x17);
+            if (open) card.BorderBrush = Frozen(A(SectionTint, 0x61));
+        }
         if (done) card.Opacity = 0.75;
         card.MouseEnter += (_, _) => tools.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Eco ? 1 : 120)));
         card.MouseLeave += (_, _) => { if (!open && _confirmDelete != id) tools.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Eco ? 1 : 180))); };
@@ -1306,8 +1373,10 @@ public partial class NotchWindow
     /// <summary>An open project: its note, its files and pages, one line of actions, and what was asked about it.</summary>
     FrameworkElement ProjectInside(WorkLog.Project p, string id, StackPanel card)
     {
-        var inside = new StackPanel { Margin = new Thickness(22, 6, 0, 1) };
-        if (p.Kept?.Note is { Length: > 0 } note)
+        var inside = new StackPanel { Margin = _cyber ? new Thickness(22, 6, 0, 1) : new Thickness(0, 7, 0, 0) };
+        if (!_cyber) inside.Children.Add(new Border { Height = 1, Background = Frozen(A(TextTone, 0x20)), Margin = new Thickness(0, 0, 0, 6) });
+        if (!_cyber && p.Kept != null) inside.Children.Add(ProjectNote(p.Kept));
+        else if (p.Kept?.Note is { Length: > 0 } note)
             inside.Children.Add(WorkText("✎ " + note, 11, A(TextTone, 0xB8)).Also(t => t.Margin = new Thickness(0, 0, 0, 4)));
         var items = new WrapPanel();
         int shown = 0;
@@ -1367,6 +1436,47 @@ public partial class NotchWindow
         return inside;
     }
 
+    // Keep the existing project note local to its project. The editor survives redraws by
+    // saving through the same deferred write used by pin, rename and merge.
+    FrameworkElement ProjectNote(WorkLog.Meta project)
+    {
+        var host = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        void Read()
+        {
+            host.Children.Clear();
+            var row = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.IBeam };
+            row.Children.Add(Glyph("\uE70F", 10, Frozen(SectionTint)).Also(t => t.Margin = new Thickness(2, 0, 8, 0)));
+            bool blank = string.IsNullOrWhiteSpace(project.Note);
+            row.Children.Add(WorkText(blank ? Loc.T("Add a note") : project.Note, 11.5, A(TextTone, blank ? (byte)0xAA : (byte)0xE8)));
+            row.PreviewMouseLeftButtonDown += (_, _) => _maybeSwipe = false;
+            row.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                host.Children.Clear();
+                var original = project.Note;
+                var box = WorkBox(Loc.T("Add a note"), _ => Read(), original, escaped: () =>
+                {
+                    project.Note = original;
+                    SaveWorkSoon();
+                    Read();
+                });
+                box.TextChanged += (_, _) => { project.Note = box.Text; SaveWorkSoon(); };
+                box.PreviewKeyDown += (_, key) =>
+                {
+                    if (key.Key != Key.Enter) return;
+                    key.Handled = true;
+                    EndWorkTyping(giveBack: true);
+                    Read();
+                };
+                host.Children.Add(BoxHost(box));
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (box.IsVisible) { BeginWorkTyping(box); box.CaretIndex = box.Text.Length; } });
+            };
+            host.Children.Add(row);
+        }
+        Read();
+        return host;
+    }
+
     /// <summary>A quiet action in a line of them: a small icon and a word, lit on hover.</summary>
     FrameworkElement TextAction(string glyph, string label, string tip, Action act)
     {
@@ -1375,6 +1485,12 @@ public partial class NotchWindow
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 14, 2), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = tip };
         var g = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Foreground = Frozen(tone), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 5, 0) };
         var t = WorkText(Cap(label), 11, tone, bold: true, wrap: false);
+        if (!_cyber)
+        {
+            row.MinHeight = 22;
+            row.Margin = new Thickness(2, 0, 13, 0);
+            g.Foreground = Frozen(SectionTint);
+        }
         row.Children.Add(g);
         row.Children.Add(t);
         row.MouseEnter += (_, _) => { g.Foreground = t.Foreground = Frozen(hot); };
@@ -1387,7 +1503,7 @@ public partial class NotchWindow
     /// <summary>A card coming in: a quick flicker in Neon, a soft rise elsewhere (none on a light PC).</summary>
     T Arriving<T>(T el, int order) where T : UIElement
     {
-        if (Eco || order > 8 || _workCalm) return el; // drawn again in place after a click: the cards are simply there
+        if (ReduceMotion || order > 8 || _workCalm) return el; // drawn again in place after a click: the cards are simply there
         if (_cyber)
         {
             el.Opacity = 0;

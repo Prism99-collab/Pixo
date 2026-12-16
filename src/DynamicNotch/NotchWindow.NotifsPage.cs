@@ -282,6 +282,16 @@ public partial class NotchWindow
         var c = WorkChip(label, act, strong: on);
         c.Padding = new Thickness(8, 2, 8, 3);
         c.MinHeight = 22;
+        if (!_cyber)
+        {
+            c.CornerRadius = SurfaceRadius(11);
+            c.Padding = new Thickness(8, 2, 8, 3);
+            if (on)
+            {
+                c.Background = Frozen(SectionTint);
+                ((TextBlock)c.Child).Foreground = Frozen(Color.FromRgb(12, 15, 20));
+            }
+        }
         return c;
     }
 
@@ -351,7 +361,7 @@ public partial class NotchWindow
         var ideas = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
         area.Children.Add(ideas);
         TextBox? box = null;
-        box = WorkBox(string.Format("Reply to {0} on {1}…", who, n.App), text => _ = SendReplyAsync(n.App, who, text));
+        box = WorkBox(string.Format("Reply to {0} on {1}…", who, n.App), text => _ = SendReplyAsync(n.App, who, text, box!));
         area.Children.Add(BoxHost(box));
         // the ideas: a soft "thinking" chip, then the three replies sliding in
         var wait = WorkText("Ideas…", 10, A(TextTone, 0x70), wrap: false).Also(t => t.Margin = new Thickness(2, 2, 0, 2));
@@ -361,13 +371,23 @@ public partial class NotchWindow
         async Task Fill()
         {
             using var lifetime = cts;
-            var list = await ReplyIdeasAsync(key, n.App, who, messages, lifetime.Token);
+            var list = await ReplyIdeasAsync(key + "|" + n.Id, n.App, who, messages, lifetime.Token);
+            if (!_cyber && list.Count > 0)
+            {
+                ideas.Margin = new Thickness(0, 1, 0, 1);
+            }
             ideas.Children.Clear();
             int i = 0;
             foreach (var idea in list)
             {
                 string t = idea;
                 var chip = WorkChip(t, () => { box!.Text = t; BeginWorkTyping(box); box.CaretIndex = box.Text.Length; }, "Put it in the bar (Enter sends it)");
+                if (!_cyber)
+                {
+                    chip.Padding = new Thickness(8, 2, 8, 3);
+                    chip.ToolTip = t;
+                    ((TextBlock)chip.Child).MaxWidth = 220;
+                }
                 ideas.Children.Add(chip);
                 if (!Eco)
                 {
@@ -380,11 +400,16 @@ public partial class NotchWindow
         return area;
     }
 
-    async Task SendReplyAsync(string app, string who, string text)
+    async Task SendReplyAsync(string app, string who, string text, TextBox source)
     {
-        Collapse(); // the app comes up where the notch was
-        await Task.Delay(220);
-        var r = await SendToChatAsync(app, who, text);
+        var r = await DispatchAsync(async () =>
+        {
+            Collapse();
+            await Task.Delay(220);
+            return await SendToChatAsync(app, who, text);
+        });
+        if (r is (SendResult.Sent or SendResult.Unconfirmed or SendResult.Typed or SendResult.Copied) && source.Text.Trim() == text)
+            source.Clear();
         SaySent(r, app, who);
     }
 
@@ -460,6 +485,14 @@ public partial class NotchWindow
             Background = Frozen(open ? (_cyber ? Color.FromArgb(0x70, 0x00, 0x00, 0x00) : A(WorkAcc, 0x1C)) : A(TextTone, 0x0B)),
             BorderBrush = Frozen(_cyber ? A(NotifHistory.FromPerson(n) ? CyYellow : CyCyan, open ? (byte)0x70 : (byte)0x28) : Color.FromArgb(open ? (byte)0x20 : (byte)0x00, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(_cyber ? 2 : 1, 0, 0, _cyber ? 0 : 1),
         };
+        if (!_cyber)
+        {
+            card.Background = open ? SurfaceFill(0x34) : Frozen(A(TextTone, 0x0C));
+            card.BorderThickness = open ? new Thickness(2, 0, 0, 0) : new Thickness(0);
+            card.BorderBrush = Frozen(SectionTint);
+            card.CornerRadius = SurfaceRadius(9);
+            card.Padding = new Thickness(open ? 7 : 9, 7, 7, 6);
+        }
         var idle = card.Background;
         card.MouseEnter += (_, _) => { if (!open) { card.Background = Frozen(_cyber ? A(CyCyan, 0x10) : Color.FromArgb(0x0E, 0xFF, 0xFF, 0xFF)); remove.Opacity = 1; } };
         card.MouseLeave += (_, _) => { if (!open) { card.Background = idle; remove.Opacity = 0.35; } };
