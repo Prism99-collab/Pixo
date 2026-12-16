@@ -6,7 +6,7 @@ namespace DynamicNotch.Services;
 /// <summary>
 /// How much of the free Google key is used today, counted where the requests are made: every request that reached a
 /// model counts for that model, on Google's own day (it starts at midnight in California). When Google says a model
-/// is used up for the day, that's written down too, so the count can't drift from Google's. Kept in ai-usage.json; a
+/// is used up for the day, that's written down too, so the count can't drift from Google's. Kept in ai-quota-today.json; a
 /// new key starts from zero (it has its own allowance). Requests made with the same key outside this PC can't be seen.
 /// </summary>
 public static class AiUsage
@@ -21,7 +21,7 @@ public static class AiUsage
     }
 
     static readonly object Gate = new();
-    static readonly string FilePath = Path.Combine(Settings.Folder, "ai-usage.json");
+    static readonly string FilePath = Path.Combine(Settings.Folder, "ai-quota-today.json");
     static readonly Dictionary<string, List<DateTime>> Minute = new();
     static Dictionary<string, Day>? _days; // today, one record per key (Google's, Groq's…)
     static int _saveVersion;
@@ -51,11 +51,12 @@ public static class AiUsage
             _days = new();
             try
             {
-                if (File.Exists(FilePath))
+                var source = File.Exists(FilePath) ? FilePath : Path.Combine(Settings.Folder, "ai-usage.json");
+                if (File.Exists(source))
                 {
-                    string json = File.ReadAllText(FilePath).TrimStart();
+                    string json = File.ReadAllText(source).TrimStart();
                     var list = json.StartsWith("[") ? JsonSerializer.Deserialize<List<Day>>(json) : JsonSerializer.Deserialize<Day>(json) is { } one ? new List<Day> { one } : null; // the old file held one record
-                    foreach (var d in list ?? new()) _days[d.Key] = d;
+                    foreach (var d in list ?? new()) if (d?.Date == date && d.Key != null) _days[d.Key] = d;
                 }
             }
             catch { }

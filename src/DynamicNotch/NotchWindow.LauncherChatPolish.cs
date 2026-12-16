@@ -160,7 +160,7 @@ public partial class NotchWindow
 
     static readonly Regex HighRisk = new(@"delet|remov|uninstall|format|erase|wipe|registry|hklm|hkcu|\breg\b|runas|admin|kill|stop-|shutdown|restart|-enc|certutil|cmd /c|pay|purchase|buy|transfer|sign out|log ?out|leave|block|ban\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    async Task<int> ConfirmInChat(string why, string code, CancellationToken cancel)
+    async Task<int> ConfirmInChat(string why, string code, CancellationToken cancel, bool once = false)
     {
         if (_chatStack == null) return 0;
         bool high = HighRisk.IsMatch(why + " " + code);
@@ -186,7 +186,7 @@ public partial class NotchWindow
         panel.Children.Add(new TextBlock { Text = shell ? "PowerShell" : "Details", FontSize = _cyber ? 9 : 10, Foreground = Frozen(A(tone, 0xC0)), FontFamily = ThemeText, Margin = new Thickness(0, 0, 0, 3) });
         panel.Children.Add(new TextBox
         {
-            Text = code.Length > 1500 ? code[..1500] + "\n…" : code, IsReadOnly = true, FontFamily = ChatMono, FontSize = 10.5, Foreground = Frozen(CodeTone), Background = Brushes.Transparent,
+            Text = code, IsReadOnly = true, FontFamily = ChatMono, FontSize = 10.5, Foreground = Frozen(CodeTone), Background = Brushes.Transparent,
             BorderThickness = new Thickness(0), TextWrapping = TextWrapping.Wrap, MaxHeight = 120, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0),
         });
         card.Children.Add(new Border
@@ -219,7 +219,7 @@ public partial class NotchWindow
         var always = Choice("", "Allow for this chat", null, false);
         var no = Choice("", "Don't", "Esc", false);
         buttons.Children.Add(run);
-        buttons.Children.Add(always);
+        if (!once) buttons.Children.Add(always);
         buttons.Children.Add(no);
         card.Children.Add(buttons);
 

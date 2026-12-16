@@ -42,6 +42,7 @@ public static partial class WebTools
 
     public static async Task<List<Hit>> Search(string query, int max = 8, CancellationToken cancel = default)
     {
+        if (cancel.IsCancellationRequested || max <= 0 || string.IsNullOrWhiteSpace(query)) return [];
         var order = new List<Func<Task<List<Hit>>>>();
         Func<Task<List<Hit>>> google = async () => Google != null ? await Google(query, max, cancel) : new List<Hit>();
         Func<Task<List<Hit>>> brave = () => Brave(query, max, cancel);
@@ -49,7 +50,7 @@ public static partial class WebTools
         order.AddRange(Engine switch { "brave" => new[] { brave, google, ddg }, "duckduckgo" => new[] { ddg, google, brave }, _ => new[] { google, brave, ddg } });
         foreach (var engine in order)
         {
-            try { var found = Relevant(query, await engine()); if (found.Count > 0) return found; } catch { }
+            try { var found = Relevant(query, await engine()); if (cancel.IsCancellationRequested) return []; if (found.Count > 0) return found.Take(max).ToList(); } catch { }
             if (cancel.IsCancellationRequested) return new();
         }
         return await Fallback(query, max, cancel);
@@ -64,17 +65,28 @@ public static partial class WebTools
             var wiki = Task.Run(async () => { try { return await Wikipedia(query, 4, cancel); } catch { return new List<Hit>(); } });
             hits = Relevant(query, (await wiki).Concat(await news).ToList());
         }
-        return hits;
+        return cancel.IsCancellationRequested ? [] : hits.Take(max).ToList();
     }
 
     /// <summary>Only results that share a real word with the question (a search engine that blocks robots may answer with anything).</summary>
-    static List<Hit> Relevant(string query, List<Hit> hits)
+    internal static List<Hit> Relevant(string query, List<Hit> hits)
     {
-        var words = Regex.Matches(query.ToLowerInvariant(), @"\p{L}[\p{L}\d']{3,}|\d{4}").Select(m => m.Value.Replace("'", "")).Where(w => w is not ("what" or "when" or "where" or "which" or "with" or "from" or "that" or "this" or "the" or "about" or "today" or "latest")).ToList();
-        if (words.Count == 0) return hits;
-        bool Has(Hit h) { string t = (h.Title + " " + h.Snippet + " " + h.Url).ToLowerInvariant().Replace("'", ""); return words.Any(w => t.Contains(w)); }
-        if (hits.FirstOrDefault()?.Title == "Google answer") return hits;
-        return hits.Take(3).Any(Has) ? hits.Where(Has).Concat(hits.Where(h => !Has(h)).Take(2)).ToList() : new List<Hit>();
+        var ignore = new HashSet<string>(StringComparer.Ordinal)
+        { "what","when","where","which","with","from","that","this","the","about","today","latest","how","does","and","for","why","can","who","are","is","of","to" };
+        static IEnumerable<string> Words(string input) => Regex.Matches(TextFold.Fold(input), @"[\p{L}\p{N}]+")
+            .Select(m => m.Value);
+        var words = Words(query).Where(w => !ignore.Contains(w) && w.Length >= 2).Distinct().ToArray();
+        var urls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ranked = new List<(Hit Hit,int Score)>();
+        foreach (var hit in hits)
+        {
+            if (!Uri.TryCreate(hit.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) continue;
+            var tokens = Words(hit.Title + " " + hit.Snippet + " " + uri.Host + " " + Uri.UnescapeDataString(uri.AbsolutePath)).ToHashSet();
+            int score = words.Count(w => tokens.Contains(w));
+            if (words.Length > 0 && score == 0) continue;
+            if (urls.Add(uri.GetLeftPart(UriPartial.Path) + uri.Query)) ranked.Add((hit, score));
+        }
+        return ranked.OrderByDescending(h => h.Score).Select(h => h.Hit).ToList();
     }
 
     static async Task<List<Hit>> Wikipedia(string query, int max, CancellationToken cancel)

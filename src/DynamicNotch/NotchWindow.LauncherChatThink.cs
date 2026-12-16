@@ -76,6 +76,7 @@ public partial class NotchWindow
         {
             if (session.Messages[i] is not JsonObject m || m["role"]?.ToString() != "user" || m["auto"] != null) continue;
             if (!skippedCurrent) { skippedCurrent = true; continue; } // the message being answered now
+            if (m["localOnly"] != null) return null;
             string q = (m["shown"] ?? m["content"])?.ToString() ?? "";
             return q.Trim().Length > 0 && q.Length < 600 ? q.Trim() : null;
         }

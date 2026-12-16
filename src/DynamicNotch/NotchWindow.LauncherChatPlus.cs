@@ -178,7 +178,8 @@ public partial class NotchWindow
         for (int i = 0; i < msgs.Count; i++)
         {
             var m = msgs[i];
-            if (m == null) continue;
+            // Local sends, drafts, recipient names and retry state do not belong in a provider request.
+            if (m == null || m["localOnly"] != null || m["dispatch"] != null || m["originalSend"] != null) continue;
             string role = m["role"]?.ToString() ?? "";
             // the last few messages go in full; older ones shortened, so a long chat stays as quick as a new one
             bool old = i < msgs.Count - 6;

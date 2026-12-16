@@ -1,0 +1,157 @@
+using DynamicNotch.Services;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+internal static class PrecisionChecks
+{
+    internal static void Run(Action<bool, string> check)
+    {
+        const string ask = "tell alex in discord : hello from the studio";
+        var expected = new CommandScope.Message("discord", "alex", "hello from the studio");
+        check(CommandScope.Parse(ask) == expected, "message preserves recipient and body");
+        check(CommandScope.Parse("please send a message to @Zoë on Discord: Bonjour 🙂\nça va?") ==
+            new CommandScope.Message("discord", "@Zoë", "Bonjour 🙂\nça va?"), "unicode message and two lines");
+        check(CommandScope.Parse("Message #work (Studio) on Discord: 10:02")?.To == "#work (Studio)", "qualified Discord channel");
+        check(CommandScope.Parse("message alex in discord: play music on Spotify")?.Body == "play music on Spotify", "body is literal");
+        check(CommandScope.Parse("dm sam via slack: don't play this")?.Body == "don't play this", "negation in the body");
+        foreach (string blocked in new[] { "don't " + ask, "draft: " + ask, "how do I " + ask, "tell alex on Discord:", "tell #work in discord: hello", "tell him in discord: xyz", "tell Lee and Sam in discord: hi" })
+            check(CommandScope.Parse(blocked) == null, "no implicit send: " + blocked);
+        check(CommandScope.Parse("tell alex on discord that I’ll arrive at 6:30")?.Body == "I’ll arrive at 6:30", "literal that clause");
+        check(CommandScope.Parse("send “hey” to alex via discord")?.Body == "hey", "quoted body before recipient");
+        check(CommandScope.Parse("send a file to alex via discord") == null, "never turn a file into a text message");
+        foreach (var q in new[]{"tell me about Discord", "message history on Slack", "text size in Teams"})
+            check(!CommandScope.IsMessage(q) && !ChatGuard.SendRequested(q), "question is not an outbound message");
+        check(ChatGuard.AppProcess("discord","Discord") && ChatGuard.AppProcess("teams","ms-teams") &&
+            !ChatGuard.AppProcess("discord","DiscordHelper") && !ChatGuard.AppProcess("discord","chrome") &&
+            !ChatGuard.AppProcess("slack",null), "require actual chat app process");
+        check(CommandScope.ToolPayload("```json\n{\"action\":\"play\"}\n```") && !CommandScope.ToolPayload("Finished"), "tool-shaped text was never executed");
+        check(!CommandScope.MayPlay("tell alex in discord: play music") && !CommandScope.MayPlay("why did you play music") &&
+            CommandScope.MayPlay("play No Surprises on Spotify"), "playback must be requested directly");
+        check(CommandScope.VideoMatches("moon landing live","Moon Landing","Archive") &&
+            !CommandScope.VideoMatches("moon landing","moon phases","Archive") &&
+            !CommandScope.VideoMatches("live","misleading result","Archive"), "require actual terms for video playback");
+        check(CommandScope.AppKey("Microsoft Edge") == "msedge" &&
+            CommandScope.AppKey("Chrome.exe") == "chrome" && CommandScope.AppKey("ChromeHelper") != "chrome",
+            "specific browser and helper are distinct");
+        var prev = new JsonObject { ["shown"] = ask, ["dispatch"] = "Failed" };
+        check(CommandScope.Resolve("try again",prev) == (expected,null), "retry retains only the failed send");
+        foreach (string state in new[] { "Started", "Busy", "Typed", "Unconfirmed", "Sent", "unknown" })
+        {
+            prev["dispatch"] = state;
+            check(CommandScope.Resolve("retry!",prev) is { Request:null, Stop:not null }, "never repeat " + state);
+        }
+        check(CommandScope.Resolve("try again",null).Request == null, "no cross-session retry");
+        check(!CommandScope.MayPlay(ask) && !CommandScope.MayPlay("try again") && !CommandScope.MayPlay("don't play music") &&
+            CommandScope.MayPlay("play Night Drive on Spotify"), "no playback from another intent");
+        check(CommandScope.TrackMatches("Night Drive", "Night Drive by Lumen Coast") &&
+            !CommandScope.TrackMatches("Night Drive", "Night Drive Remix by Someone") &&
+            !CommandScope.TrackMatches("Night Drive", "Night Driver"), "music requires title boundaries");
+        check(ChatGuard.DiscordConversation("alex - Discord","Message @alex","alex") &&
+            !ChatGuard.DiscordConversation("alex - Discord","Message @alex2","alex") &&
+            !ChatGuard.DiscordConversation("alex - Discord","Message","alex"), "require explicit DM composer without @ in title");
+
+        var exact = new LauncherIndex.Entry("Résumé.pdf","D:/Résumé.pdf",LauncherIndex.Kind.File,null);
+        var fuzzy = new LauncherIndex.Entry("Resume.pdf Reader","reader",LauncherIndex.Kind.App,null);
+        double Rank(LauncherIndex.Entry e, double bonus) => LauncherIndex.Ranked(e,"resume.pdf",LauncherIndex.Score("resume.pdf",e),bonus);
+        check(Rank(exact,0) > Rank(fuzzy,900),"exact file beats habitual partial app");
+        var app = new LauncherIndex.Entry("Discord","app",LauncherIndex.Kind.App,null);
+        check(LauncherIndex.Score("dicord",app) >= 330, "a typo is more specific than scattered letters");
+        check(LauncherIndex.Score("zzz",app) == 0, "no match for unrelated input");
+        check(GoogleSearch.ForQuery("https://www.google.com/search?hl=en&q=A%2BB+music","A+B music"), "search keeps plus signs distinct from spaces");
+        check(!GoogleSearch.ForQuery("https://www.google.com/search?q=previous","current") &&
+            !GoogleSearch.ForQuery("https://consent.google.com/search?q=current","current") &&
+            !GoogleSearch.ForQuery("https://www.google.com/search?q=current&q=previous","current"), "ignore stale or ambiguous search pages");
+        var hits = WebTools.Relevant("gpt cost", [
+            new("Breaking news","https://example.org/b","misc"),
+            new("unrelated","https://example.org/c","spotted"),
+            new("unrelated","https://example.org/d","today"),
+            new("GPT cost","https://example.org/report",""),
+            new("GPT cost","https://example.org/report#top",""),
+            new("GPT cost","file:///local","")]);
+        check(hits.Count == 1 && hits[0].Title == "GPT cost","retain a relevant lower result and drop unrelated duplicates");
+
+        var folder = Directory.CreateTempSubdirectory("pixo-meter-");
+        try
+        {
+            var today = DateTime.Today;
+            foreach (string schema in new[] {"session_message", "message"})
+            {
+                string db = Path.Combine(folder.FullName, schema + ".db");
+                WriteMeterFixture(db, schema, today);
+                check(UsageLedger.OpenCodeRows(db,today) is [{ Model: "vendor/unit", Tokens: 76, Usd: .002m, Reported: true }],
+                    "read only assistant metrics in OpenCode " + schema);
+            }
+            string stamp = today.AddHours(9).ToString("O");
+            string cache = Path.Combine(folder.FullName, "meter.cache");
+            string PathFor(string sub, string name) => Path.Combine(folder.CreateSubdirectory(sub).FullName,name);
+            var codex = PathFor("codex","a.jsonl");
+            string Sample(long input,long cached,long output) => JsonSerializer.Serialize(new { timestamp=stamp,type="event_msg",
+                payload=new { type="token_count",info=new { total_token_usage=new { input_tokens=input, cached_input_tokens=cached,
+                output_tokens=output,reasoning_output_tokens=output / 2,total_tokens=input+output }}}});
+            const string context = """{"type":"turn_context","payload":{"model":"gpt-5.4","cwd":"private-folder"}}""";
+            var line = Sample(1000,900,200);
+            File.WriteAllText(codex, context + "\n" + line + "\n" + line + "\n{malformed}\n" + Sample(1200,920,220));
+            var claude = JsonSerializer.Serialize(new { timestamp=stamp,type="assistant",requestId="req",message=new { id="a",model="claude-opus-5-5",content="private-body",
+                usage=new {input_tokens=1000,output_tokens=50,cache_read_input_tokens=100,cache_creation_input_tokens=15,cache_creation=new {ephemeral_1h_input_tokens=10}}}});
+            File.WriteAllText(PathFor("claude","a.jsonl"),claude+"\n"+claude+"\n");
+            var gem = new { type="gemini", timestamp=stamp,id="gem-1",model="gemini-2.5-flash",tokens=new {input=200,output=50,thoughts=20,cached=30,total=270}};
+            File.WriteAllText(PathFor("gemini/tmp/prj/chats","session.json"),JsonSerializer.Serialize(new {messages=new[]{gem}}));
+            File.WriteAllText(PathFor("gemini/tmp/prj/chats","session.jsonl"),JsonSerializer.Serialize(gem)+"\n");
+            UsageLedger.Source[] sources = [.. new[] {"claude","codex","gemini"}.Select(name =>
+                new UsageLedger.Source(name=="codex"?"chatgpt":name,Path.Combine(folder.FullName,name)))];
+            List<UsageLedger.Entry> Scan() => new UsageLedger(cache).Scan(sources,today);
+            var rows=Scan();
+            check(rows.Count==3,"deduplicate Claude, Gemini legacy/JSONL and repeated Codex events");
+            check(rows.Single(r=>r.Provider=="chatgpt") is { Tokens:1200, Input:100,Cached:900, Output:200, Usd:0.003475m }, "Codex input, output and cached rates");
+            check(rows.Single(r=>r.Provider=="claude") is { Tokens:1165, Writes:15, Usd:0.005125m }, "Claude short and long cache rates");
+            check(rows.Single(r=>r.Provider=="gemini") is { Input:170, Output:70, Cached:30, Tokens:270 }, "Gemini thoughts and cache");
+            string json=File.ReadAllText(cache);
+            check(!json.Contains("private-") && !json.Contains(folder.Name), "usage cache contains no conversation text or paths");
+            File.AppendAllText(codex,"\n" + context.Replace("gpt-5.4","unknown-model") + "\n" + Sample(1300,920,222) + "\n");
+            var updated = Scan().Where(r=>r.Provider=="chatgpt").ToArray();
+            check(updated.Length==3 && updated.Sum(e=>e.Tokens)==1522 && updated.Any(e=>e.Model=="unknown-model" && e.Usd==null),
+                "append after restart, model changes, partial lines and unknown prices");
+            check(UsageLedger.Sum(updated) is {Missing:true,HasPrice:true}, "partial pricing is labeled");
+            var written = File.GetLastWriteTimeUtc(cache);
+            check(Scan().Count==5 && File.GetLastWriteTimeUtc(cache)==written, "restart does not repeat events or rewrite unchanged cache");
+            check(new UsageLedger(cache).Scan(sources,today.AddDays(7)).Count==0,"expire day eight");
+            using var doc=JsonDocument.Parse("""{"total_tokens":120,"prompt_tokens":100,"completion_tokens":20,"cost":0.009}""");
+            using var partial = JsonDocument.Parse("""{"total_tokens":120}""");
+            check(UsageLedger.FromApi("gemini","gemini-2.5-flash",partial.RootElement,today) is { Usd:null, Tokens:120 }, "unknown token split has no invented price");
+            check(UsageLedger.FromApi("openrouter","vendor/model",doc.RootElement,today) is {Reported:true, Tokens:120, Usd:.009m}, "provider amount over estimate");
+        }
+        finally { folder.Delete(recursive:true); }
+    }
+
+    [DllImport("winsqlite3.dll")]
+    static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport("winsqlite3.dll")]
+    static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr context, IntPtr error);
+    [DllImport("winsqlite3.dll")]
+    static extern int sqlite3_close(IntPtr db);
+
+    static void WriteMeterFixture(string file, string table, DateTime today)
+    {
+        int rc = sqlite3_open_v2(Encoding.UTF8.GetBytes(file + "\0"),out var db,6,IntPtr.Zero);
+        try
+        {
+            if (rc != 0) throw new IOException("Could not create temporary usage fixture");
+            long timestamp = new DateTimeOffset(today.AddHours(8)).ToUnixTimeMilliseconds();
+            var sql = new StringBuilder($"CREATE TABLE {table} (time_created INTEGER, type TEXT, data TEXT);");
+            foreach (string role in new[] {"assistant", "user"})
+            {
+                var data = new JsonObject { ["role"]=role, ["cost"]=.002m,
+                    ["tokens"]=JsonNode.Parse("""{"input":40,"output":30,"reasoning":2,"cache":{"read":3,"write":1}}""") };
+                if (table == "message") { data["modelID"]="unit"; data["providerID"]="vendor"; }
+                else data["model"]=new JsonObject { ["id"]="unit", ["providerID"]="vendor" };
+                sql.Append($"INSERT INTO {table} VALUES ({timestamp},'{role}','{data.ToJsonString()}');");
+            }
+            if (sqlite3_exec(db, Encoding.UTF8.GetBytes(sql.Append('\0').ToString()), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0)
+                throw new IOException("Could not populate temporary usage fixture");
+        }
+        finally { sqlite3_close(db); }
+    }
+}

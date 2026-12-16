@@ -89,9 +89,13 @@ public static partial class BrowserHistory
     static DateTime FromChrome(string micro) => long.TryParse(micro, out long v) && v > 0
         ? new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(v * 10) : DateTime.MinValue;
 
-    // ── Windows' own SQLite
+    static IEnumerable<string[]> Read(string file, string sql, long arg) => LocalSqlite.Read(file, sql, arg);
+}
 
-    static IEnumerable<string[]> Read(string file, string sql, long arg)
+/// <summary>Read-only queries against local app data, using Windows' built-in SQLite.</summary>
+internal static class LocalSqlite
+{
+    internal static IEnumerable<string[]> Read(string file, string sql, long arg)
     {
         var result = new List<string[]>();
         if (sqlite3_open_v2(Encoding.UTF8.GetBytes(file + "\0"), out IntPtr db, 1 /* read only */, IntPtr.Zero) != 0) { sqlite3_close(db); throw new IOException("can't open the database"); }
@@ -102,12 +106,14 @@ public static partial class BrowserHistory
             {
                 sqlite3_bind_int64(st, 1, arg);
                 int cols = sqlite3_column_count(st);
-                while (sqlite3_step(st) == 100 /* a row */)
+                int status;
+                while ((status = sqlite3_step(st)) == 100 /* a row */)
                 {
                     var row = new string[cols];
                     for (int i = 0; i < cols; i++) row[i] = Marshal.PtrToStringUTF8(sqlite3_column_text(st, i)) ?? "";
                     result.Add(row);
                 }
+                if (status != 101) throw new IOException("Incomplete database read");
             }
             finally { sqlite3_finalize(st); }
         }

@@ -9,6 +9,8 @@ using DynamicNotch.Services;
 int failed = 0, passed = 0;
 void Check(bool ok, string what) { if (ok) passed++; else { failed++; Console.WriteLine("FAIL " + what); } }
 
+PrecisionChecks.Run(Check);
+
 // No external app, clipboard or live recipient involved.
 {
     Check(ChatGuard.SameName("@Zoë", "zoë") && ChatGuard.SameName("Alex, Sam", "Alex,Sam"), "chat: normalized full names");

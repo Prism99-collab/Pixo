@@ -8,9 +8,9 @@ using static DynamicNotch.Interop.Native;
 namespace DynamicNotch;
 
 /// <summary>
-/// Playing something, in one go and checked: Spotify opens straight on the search for it, the top result's own play
+/// Playing something, in one go and checked: Spotify opens straight on the search for it, a uniquely matching result's play
 /// button is pressed (found by its name, in any language Spotify speaks: "Play", "Lire", "Reproducir"...), and it's
-/// only called done once the notch hears the new song start. YouTube: the first video for the search opens and plays.
+/// only called done once the notch hears the new song start. YouTube: open a matched title, or leave the results for the user to choose.
 /// Used by the instant route ("play lofi", "mets du jazz sur spotify") and by the AI (play_music), instead of the slow
 /// look-type-look-click way.
 /// </summary>
@@ -37,14 +37,11 @@ public partial class NotchWindow
         if (verb is "run" or "start" or "launch" or "put" && !m.Groups["app"].Success) return null;
         string q = m.Groups["q"].Value.Trim().Trim('"', '“', '”');
         string said = m.Groups["app"].Value.ToLowerInvariant();
-        // your liked songs, your favourites, your music: played as they are, not searched for
-        if (Regex.IsMatch(q, @"\b(favou?rites?|favs?|liked( songs| tracks| music)?|titres lik[ée]s|mes favoris|mes titres|my (own )?(music|songs|tracks|playlist)|ma musique|mes chansons)\b", RegexOptions.IgnoreCase)
+        // Only the library itself is a request to shuffle liked songs. Words such
+        // as "Liked" and "The" can also be part of a specific song title.
+        if (Regex.IsMatch(q, @"^(?:(?:my )?(?:favou?rites?|favs?|liked songs|liked tracks|liked music)|titres lik[ée]s|mes favoris|mes titres|my (?:own )?music|ma musique|mes chansons)$", RegexOptions.IgnoreCase)
             && (said.StartsWith("spot") || said.Length == 0 && HasSpotify())) return ("", "liked");
-        // "something similar", "a nicer one", "another": it depends on what's playing: the AI picks a real search
-        if (Regex.IsMatch(q, @"\b(similar|same|another|other|different|nicer|better|this one|that one|like this|like that|something|anything|whatever|random|smth|qqch|quelque chose|un autre|pareil|mieux)\b", RegexOptions.IgnoreCase)) return null;
-        q = Regex.Replace(q, @"^(?:some|a|an|the|du|de la|des|de l'|de|la|le|les|un|une|del|el|los)\s+", "", RegexOptions.IgnoreCase).Trim();
-        // "chill sound beats like lofi": what it's like is the better search
-        if (Regex.Match(q, @"\b(?:like|kind of|style|genre|type|comme|style de|genre de)\s+(?<like>.{3,})$", RegexOptions.IgnoreCase) is { Success: true } lk) q = (Regex.Replace(q[..lk.Index], @"\b(?:sound|sounds|music|musique|songs?|tracks?|beats?)\b", "", RegexOptions.IgnoreCase).Trim() + " " + lk.Groups["like"].Value).Trim();
+        if (Regex.IsMatch(q, @"^(?:something similar|another|this one|that one|something|anything|whatever|random|smth|qqch|quelque chose|un autre|pareil|mieux)$", RegexOptions.IgnoreCase)) return null;
         if (q.Length < 2 || Regex.IsMatch(q, @"^(music|musique|something|smth|it|the music|again|pause|next|previous)$", RegexOptions.IgnoreCase)) return null;
         // "lance spotify" opens the app, it doesn't search for it
         try { if (ResolveEntry(q) is { Kind: LauncherIndex.Kind.App } named && Norm(named.Name).StartsWith(Norm(q)) && Norm(q).Length >= 3) return null; } catch { }
@@ -55,11 +52,13 @@ public partial class NotchWindow
 
     async Task<string> PlayMusic(string query, string where, CancellationToken cancel = default)
     {
+        cancel.ThrowIfCancellationRequested();
         query = query.Trim();
         if (query.Length == 0 && where != "liked") return "Error: what should play?";
         where = where.Trim().ToLowerInvariant();
         if (where is "" or "auto") where = HasSpotify() ? "spotify" : "youtube";
-        if (where == "liked" || Regex.IsMatch(query, @"^(liked songs?|my liked songs|favou?rites?|titres lik[ée]s)$", RegexOptions.IgnoreCase)) return await PlayLiked(cancel);
+        if (where == "liked" || where == "spotify" && Regex.IsMatch(query, @"^(liked songs?|my liked songs|favou?rites?|titres lik[ée]s)$", RegexOptions.IgnoreCase)) return await PlayLiked(cancel);
+        if (where is not ("spotify" or "youtube")) return "Error: unsupported music app.";
         return where == "spotify" ? await PlayOnSpotify(query, cancel) : await PlayOnYouTube(query, cancel);
     }
 
@@ -71,8 +70,9 @@ public partial class NotchWindow
         var shownBefore = win0 != IntPtr.Zero ? await Limited(() => PlayNames(win0), new List<string>()) : new List<string>();
         bool sameSearch = query.Equals(_lastSpotifySearch, StringComparison.OrdinalIgnoreCase);
         _lastSpotifySearch = query;
+        cancel.ThrowIfCancellationRequested();
         try { Process.Start(new ProcessStartInfo("spotify:search:" + Uri.EscapeDataString(query)) { UseShellExecute = true }); }
-        catch { return await PlayOnYouTube(query, cancel); } // Spotify isn't there after all: YouTube
+        catch { return "Error: Spotify couldn’t open the search. No other app was started."; }
 
         // its window (it may be starting)
         IntPtr hwnd = IntPtr.Zero;
@@ -81,7 +81,7 @@ public partial class NotchWindow
             hwnd = RunningWindows("spotify").OrderByDescending(w => { GetWindowRect(w.Hwnd, out var r); return (long)(r.Right - r.Left) * (r.Bottom - r.Top); }).Select(w => w.Hwnd).FirstOrDefault();
             if (hwnd == IntPtr.Zero) await Task.Delay(300, cancel);
         }
-        if (hwnd == IntPtr.Zero) return await PlayOnYouTube(query, cancel); // Spotify didn't open: YouTube
+        if (hwnd == IntPtr.Zero) return "Error: Spotify did not open.";
 
         // the results of THIS search: the page's play buttons must have changed from what was there before
         // (pressing too early played an old result); the same search twice in a row may show the same page
@@ -95,19 +95,21 @@ public partial class NotchWindow
             bool fresh = !now.Take(6).SequenceEqual(shownBefore.Take(6)) || sameSearch && (DateTime.UtcNow - since).TotalSeconds > 2.5;
             if (!fresh) continue;
             await Task.Delay(350, cancel); // the page settles
-            hit = await Limited(() => FirstPlay(hwnd), null, 4);
+            hit = await Limited(() => MatchingPlay(hwnd, query), null, 4);
             if (hit != null) break;
         }
-        if (hit == null) return $"Spotify is open on the search for “{query}”, but the results didn't load in time, so nothing was started. Press play on the top result, or ask again.";
+        if (hit == null) return $"Error: I couldn’t verify a unique Spotify match for “{query}”. Choose the track in the search results.";
+        if (cancel.IsCancellationRequested || !await Front(hwnd)) return "Error: Spotify lost focus.";
         string what = PlayButton.Match(hit.Value.Name) is { Success: true } pm ? pm.Groups["what"].Value : hit.Value.Name;
-        string pressed = await Limited(() => Press(hit.Value.El, "button"), "Error: Spotify didn't respond.");
-        if (pressed.StartsWith("Error")) return $"Spotify shows “{what}” but it couldn't be started: press play.";
+        string pressed = await Limited(() => Press(hit.Value.El, "button", hwnd, cancel), "Error: Spotify didn't respond.");
+        if (pressed.StartsWith("Error")) return $"Error: Spotify shows “{what}” but it couldn't be started: press play.";
 
         // done only when it's really playing
         for (int i = 0; i < 20 && !cancel.IsCancellationRequested; i++)
         {
             await Task.Delay(250, cancel);
-            if (_media.IsPlaying && _media.Title.Length > 0 && _media.Title != before)
+            if (_media.IsPlaying && _media.Title.Length > 0 && _media.Title != before &&
+                CommandScope.TrackMatches(query, _media.Title + " by " + _media.Artist))
                 return $"Done: playing {_media.Title}{(_media.Artist.Length > 0 ? " — " + _media.Artist : "")} on Spotify";
         }
         return $"Pressed play on “{what}” in Spotify, but no new song was heard starting. Say it isn't confirmed.";
@@ -137,7 +139,7 @@ public partial class NotchWindow
         }
         if (hwnd == IntPtr.Zero) return "Error: Spotify didn't open.";
         // the page's own play button: "Play"/"Lire" alone, or with the playlist's name (Liked Songs, Titres likés)
-        var big = new Regex(@"^(?:Play|Lire|Reproducir|Abspielen|Riproduci|Tocar|Reproduzir)\s*[:：]?\s*(?:Liked Songs|Titres lik[ée]s|Canciones que te gustan|Lieblingssongs|Brani che ti piacciono|M[úu]sicas Curtidas)?$", RegexOptions.IgnoreCase);
+        var big = new Regex(@"^(?:Play|Lire|Reproducir|Abspielen|Riproduci|Tocar|Reproduzir)\s*[:：]?\s*(?:Liked Songs|Titres lik[ée]s|Canciones que te gustan|Lieblingssongs|Brani che ti piacciono|M[úu]sicas Curtidas)$", RegexOptions.IgnoreCase);
         AutomationElement? play = null;
         for (int i = 0; i < 20 && play == null && !cancel.IsCancellationRequested; i++)
         {
@@ -145,7 +147,9 @@ public partial class NotchWindow
             play = await Limited(() => { foreach (var (el, kind, name) in Elements(hwnd)) if (kind == "button" && big.IsMatch(name)) return el; return null; }, null, 4);
         }
         if (play == null) return "Spotify is open on your Liked Songs, but its play button didn't show up: press play.";
-        await Limited(() => Press(play, "button"), "");
+        if (cancel.IsCancellationRequested || !await Front(hwnd)) return "Error: Spotify lost focus.";
+        var pressed = await Limited(() => Press(play, "button", hwnd, cancel), "Error: Spotify did not respond.");
+        if (pressed.StartsWith("Error")) return pressed;
         for (int i = 0; i < 20 && !cancel.IsCancellationRequested; i++)
         {
             await Task.Delay(250, cancel);
@@ -155,13 +159,14 @@ public partial class NotchWindow
         return "Pressed play on your Liked Songs, but no new song was heard starting. Say it isn't confirmed.";
     }
 
-    /// <summary>The first "Play …" button on Spotify's page (not the one for the song playing now).</summary>
-    static (AutomationElement El, string Name)? FirstPlay(IntPtr hwnd)
+    static (AutomationElement El, string Name)? MatchingPlay(IntPtr hwnd, string query)
     {
         try
         {
-            foreach (var (el, kind, name) in Elements(hwnd))
-                if (kind == "button" && PlayButton.IsMatch(name)) return (el, name);
+            var matches = Elements(hwnd, fullNames: true).Where(e => e.Kind == "button" &&
+                e.El.Cached.IsEnabled && PlayButton.Match(e.Name) is { Success: true } hit &&
+                CommandScope.TrackMatches(query, hit.Groups["what"].Value)).Take(2).ToList();
+            if (matches.Count == 1) return (matches[0].El, matches[0].Name);
         }
         catch { }
         return null;
@@ -181,13 +186,20 @@ public partial class NotchWindow
             if (m.Success)
             {
                 string title = Regex.Unescape(m.Groups["title"].Value);
+                cancel.ThrowIfCancellationRequested();
+                if (!CommandScope.TrackMatches(query, title))
+                {
+                    OpenLink(results);
+                    return $"Error: I couldn’t verify the track. Choose it from YouTube’s results for “{query}”.";
+                }
                 OpenLink("https://www.youtube.com/watch?v=" + m.Groups["id"].Value);
-                return $"Done: playing “{title}” on YouTube";
+                return $"Opened “{title}” on YouTube. Playback isn’t verified.";
             }
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return "Cancelled."; }
         catch { }
+        cancel.ThrowIfCancellationRequested();
         OpenLink(results);
-        return $"Done: opened YouTube's results for “{query}” (the first video couldn't be picked automatically)";
+        return $"Error: opened YouTube's results for “{query}” (the first video couldn't be picked automatically)";
     }
 }

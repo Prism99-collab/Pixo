@@ -286,7 +286,7 @@ public partial class NotchWindow
     }
 
     /// <summary>Does one step; returns what to say about it (null: it speaks for itself).</summary>
-    async Task<string?> Execute(Intent t)
+    async Task<string?> Execute(Intent t, (IntPtr Hwnd, uint Pid)? expectedWindow = null)
     {
         switch (t.Kind)
         {
@@ -396,11 +396,19 @@ public partial class NotchWindow
             case Do.Close:
             {
                 var win = RunningWindows(t.Text!);
+                if (expectedWindow is { } target &&
+                    (win.Count != 1 || win[0].Hwnd != target.Hwnd || win[0].Pid != target.Pid))
+                    return "Error: the target window changed.";
                 if (win.Count == 0) return null;
                 if (t.Op == "force")
                 {
                     foreach (var pid in win.Select(w => w.Pid).Distinct())
                         try { using var p = Process.GetProcessById((int)pid); if (!p.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)) p.Kill(); } catch { }
+                    if (expectedWindow is { } expected)
+                    {
+                        for (int i = 0; i < 8 && IsWindow(expected.Hwnd); i++) await Task.Delay(120);
+                        if (IsWindow(expected.Hwnd)) return "Error: force-quit wasn't confirmed.";
+                    }
                     return $"Force-quit {win[0].Name}";
                 }
                 foreach (var w in win) PostMessage(w.Hwnd, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);

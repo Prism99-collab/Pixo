@@ -65,7 +65,7 @@ public partial class NotchWindow
                 // before the next frame is drawn (the screen's own work comes first, keys after)
                 Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
                 {
-                    if (!_launcherOpen || plan.Gen != _searchAsked || _launchBox?.Text != plan.Query) return;
+                    if (!_launcherOpen || _chatMode || plan.Gen != _searchAsked || _searchDone == plan.Gen || _launchBox?.Text != plan.Query) return;
                     ApplyPlanTimed(plan, merge: false);
                 });
             }
@@ -75,29 +75,31 @@ public partial class NotchWindow
     /// <summary>Something the search draws from changed (the list of apps was refreshed): worked out again, the line you're on kept.</summary>
     void RefreshPlan()
     {
-        if (!_launcherOpen || _actionsFor != null || _launchBox == null) return;
+        if (!_launcherOpen || _chatMode || _actionsFor != null || _launchBox == null) return;
         ApplyPlanTimed(ComputePlan(_launchBox.Text, _searchAsked), merge: true);
     }
 
-    void SearchNowIfBehind() { if (_searchDone != _searchAsked) Search(); }
+    bool SearchCurrent => !_chatMode && _searchDone == _searchAsked && _lastPlan?.Query == _launchBox?.Text;
+    void SearchNowIfBehind() { if (!SearchCurrent) Search(); }
 
     /// <summary>
     /// What's typed, worked out: the commands and the answer, the apps, settings and places that fit (with your habits),
     /// and the files on every drive. Safe on any thread: it only reads.
     /// </summary>
-    SearchPlan ComputePlan(string q, int gen)
+    SearchPlan ComputePlan(string q, int gen, bool literal = false)
     {
         var sw = Stopwatch.StartNew();
         var now = DateTime.Now;
         string trimmed = q.Trim();
         var noEntries = new List<(LauncherIndex.Entry, double)>();
         var noFiles = new List<(LauncherIndex.Entry, double, WindowsSearch.Item)>();
-        if (trimmed.Length == 0 || trimmed.StartsWith("desktop:", StringComparison.OrdinalIgnoreCase))
+        if (trimmed.Length == 0 || !literal && (trimmed.StartsWith("desktop:", StringComparison.OrdinalIgnoreCase)
+            || CommandScope.IsMessage(trimmed) || CommandScope.IsRetry(trimmed)))
             return new SearchPlan(gen, q, q, null, Array.Empty<Intent>(), null, noEntries, noFiles, 0);
 
         IReadOnlyList<Intent> intents = Array.Empty<Intent>();
         LauncherAnswers.Answer? fact = null;
-        if (_settings.SearchCommands)
+        if (!literal && _settings.SearchCommands)
         {
             intents = LauncherIntent.Parse(q, now);
             fact = LauncherIntent.Fact(q, now) ?? LauncherAnswers.For(q);
@@ -123,7 +125,7 @@ public partial class NotchWindow
             }
             else s = LauncherIndex.Score(terms, e);
             if (s <= 0) continue;
-            entries.Add((e, s + DesktopLift(e) + _index.Habit(e) + (learn ? _index.PickBoost(q, e) : 0)));
+            entries.Add((e, LauncherIndex.Ranked(e, terms, s, DesktopLift(e) + (learn ? _index.Habit(e) + _index.PickBoost(q, e) : 0))));
         }
         entries = entries.OrderByDescending(x => x.S).Take(48).ToList();
         // the date and size each file's line shows, read here and kept for the search session: every line of the plan
@@ -146,7 +148,7 @@ public partial class NotchWindow
                 if (s <= 0) s = 160; // found by the list's own rules (a word's initials, a word inside)
                 if (!f.Folder && now - f.Modified < TimeSpan.FromDays(14)) s += 30;
                 if (!f.Folder) FileFacts(f.Path, false); // sizes for the lines you'll see, read here, not while drawing (each line asks for it)
-                files.Add((e, s + DesktopLift(e) + _index.Habit(e) + (learn ? _index.PickBoost(q, e) : 0), new WindowsSearch.Item(f.Path, f.Name, f.Folder, f.Modified, -1, false)));
+                files.Add((e, LauncherIndex.Ranked(e, terms, s, DesktopLift(e) + (learn ? _index.Habit(e) + _index.PickBoost(q, e) : 0)), new WindowsSearch.Item(f.Path, f.Name, f.Folder, f.Modified, -1, false)));
             }
         }
         return new SearchPlan(gen, q, terms, filter, intents, fact, entries, files, sw.Elapsed.TotalMilliseconds);
@@ -170,7 +172,7 @@ public partial class NotchWindow
         if (!_measureSearch) { ApplyPlan(plan, merge); return; }
         var sw = Stopwatch.StartNew();
         ApplyPlan(plan, merge);
-        AppLog.Write($"search '{plan.Query}' {(merge ? "merge " : "")}worked out in {plan.Ms:0.0} ms (off screen), drawn in {sw.Elapsed.TotalMilliseconds:0.0} ms, {_hits.Count} lines");
+        AppLog.Write($"search ({plan.Query.Length} chars) {(merge ? "merge " : "")}worked out in {plan.Ms:0.0} ms (off screen), drawn in {sw.Elapsed.TotalMilliseconds:0.0} ms, {_hits.Count} lines");
     }
 
     /// <summary>Warm-up, a little after start: the panel, the search's code paths and your usual icons, so the first Alt+Space is instant.</summary>

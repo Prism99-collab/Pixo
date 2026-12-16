@@ -14,7 +14,7 @@ namespace DynamicNotch;
 ///  • Pace: one limit as a chart, from the start of its window to its reset: what you used, drawn from your readings,
 ///    and a dashed line on to the reset at the pace so far, with the point where it would hit the limit. It opens on
 ///    the limit closest to running out; the chips pick another. Above it, the answer in one line;
-///  • Cost: what Claude Code cost, today large, the week under it; the last 7 days as bars (today in the accent) and
+///  • Cost: per-provider usage, today large, the week under it; the last 7 days as bars (today in the accent) and
 ///    the week split by model.
 /// The charts are drawn in one pass each (no shapes per point), only when the page shows or a reading arrives.
 /// </summary>
@@ -277,53 +277,122 @@ public partial class NotchWindow
 
     // ───────────── Cost ─────────────
 
+    string _costProvider = "all";
+    bool _costToday, _costChart;
+    static string UsageTip(IEnumerable<UsageLedger.Entry> rows)
+    {
+        var summary = UsageLedger.Sum(rows);
+        if (summary.Tokens == 0) return "No usage recorded for this period.";
+        return $"{summary.Tokens:N0} tokens · {summary.Amount}\n" +
+            $"Input {rows.Sum(x => x.Input):N0} · Output {rows.Sum(x => x.Output):N0}\n" +
+            $"Cache reads {rows.Sum(x => x.Cached):N0} · Writes {rows.Sum(x => x.Writes):N0}\n" +
+            (summary.Missing ? "Unpriced usage excluded from dollars.\n" : "") +
+            (!summary.HasPrice ? "No price available." : rows.All(x => x.Reported) ? "Provider-reported cost" :
+                "API value estimate. Your bill may differ.");
+    }
+
     FrameworkElement AiuCostView()
     {
-        if (!AiLimits.Shown("claude") || AiLimits.CostNow is not { } c) return AiuEmpty(Loc.T("No Claude Code use on this PC in the last 7 days"));
-        static string Usd(double v) => v.ToString("$#,0.00", CultureInfo.InvariantCulture);
-        var root = new Grid { Margin = new Thickness(0, 10, 0, 2) };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
-        root.ColumnDefinitions.Add(new ColumnDefinition());
-
-        // left: today large, the week under it
-        var left = new StackPanel();
-        left.Children.Add(AiuText(Loc.T("Today"), 10.5, AiuSoft));
-        left.Children.Add(AiuText(Usd(c.TodayUsd), 26, AiuInk, mono: true, weight: FontWeights.SemiBold).Also(t => t.Margin = new Thickness(-1, -2, 0, 0)));
-        left.Children.Add(AiuText(string.Format(Loc.T("{0} tokens"), AiuTokens(c.TodayTokens)), 10.5, AiuSoft, mono: true));
-        left.Children.Add(AiuText(Loc.T("7 days"), 10.5, AiuSoft).Also(t => t.Margin = new Thickness(0, 14, 0, 0)));
-        left.Children.Add(AiuText(Usd(c.WeekUsd), 15, AiuInk, mono: true, weight: FontWeights.Medium));
-        left.Children.Add(AiuText(string.Format(Loc.T("{0} tokens"), AiuTokens(c.WeekTokens)), 10.5, AiuSoft, mono: true));
-        left.ToolTip = Loc.T("What Claude Code used on this PC, from its own logs, at Anthropic's list prices");
-        root.Children.Add(new Border { Child = left, BorderBrush = Frozen(AiuLine), BorderThickness = new Thickness(0, 0, 1, 0), Margin = new Thickness(0, 0, 12, 0) });
-
-        // right: the 7 days as bars, the week by model under them
-        var right = new Grid();
-        right.RowDefinitions.Add(new RowDefinition());
-        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var bars = new CostBars { Days = AiLimits.CostDays(), Ink = AiuInk, Soft = AiuSoft, Accent = AiuAcc, Font = ThemeText };
-        right.Children.Add(bars);
-        var models = AiLimits.CostModels();
-        double total = models.Sum(m => m.Usd);
-        if (total > 0)
+        if (AiLimits.Rows is not { } data)
+            return AiuEmpty(AiLimits.ScanFailed ? "Usage unavailable. Refresh to retry." : "Reading local usage…");
+        var providers = AiLimits.CostProviders.Where(p => AiLimits.Shown(p.Id)).ToList();
+        if (providers.Count == 0) return AiuEmpty("Choose a provider to see local usage. Browser chats don’t expose token counts.");
+        if (!providers.Any(p => p.Id == _costProvider)) _costProvider = "all";
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(33) });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
+        Border Pick(string label, bool selected, Action select)
         {
-            var split = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-            var stack = new Grid { Height = 4, ClipToBounds = true };
-            byte[] steps = { 0xE6, 0x8C, 0x50, 0x30, 0x20 };
-            for (int i = 0; i < models.Count; i++)
-                stack.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(models[i].Usd / total, GridUnitType.Star) });
-            for (int i = 0; i < models.Count; i++)
-            {
-                var seg = new Border { Background = Frozen(A(AiuInk, steps[Math.Min(i, steps.Length - 1)])), Margin = new Thickness(i == 0 ? 0 : 1, 0, 0, 0), CornerRadius = new CornerRadius(i == 0 ? 2 : 0, i == models.Count - 1 ? 2 : 0, i == models.Count - 1 ? 2 : 0, i == 0 ? 2 : 0) };
-                Grid.SetColumn(seg, i);
-                stack.Children.Add(seg);
-            }
-            split.Children.Add(stack);
-            split.Children.Add(AiuText(string.Join("  ·  ", models.Take(4).Select(m => $"{m.Family} {m.Usd / total * 100:0}%")), 10, AiuSoft, mono: true).Also(t => t.Margin = new Thickness(0, 4, 0, 0)));
-            Grid.SetRow(split, 1);
-            right.Children.Add(split);
+            var item = new Border { Child = AiuText(label, 10.5, selected ? AiuInk : AiuSoft, weight: FontWeights.Medium),
+                CornerRadius = new CornerRadius(_cyber ? 0 : 6), Background = selected ? Frozen(A(AiuAcc, 0x46)) : Brushes.Transparent,
+                Padding = new Thickness(6, 3, 6, 4), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+            item.MouseLeftButtonUp += (_, e) => { e.Handled = true; select(); FeelSound(Services.Sfx.Cue.Tap); AiuRenderAlt(); };
+            return item;
         }
-        Grid.SetColumn(right, 1);
-        root.Children.Add(right);
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
+        tabs.Children.Add(Pick(Loc.T("All"), _costProvider == "all", () => _costProvider = "all"));
+        foreach (var p in providers)
+            tabs.Children.Add(Pick(p.Name, p.Id == _costProvider, () => _costProvider = p.Id));
+        root.Children.Add(new Viewbox { Child = tabs, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0,0,54,0) });
+        var mode = Pick(_costChart ? "Models" : "Chart", false, () => { _costChart = !_costChart; _costToday = false; });
+        mode.HorizontalAlignment = HorizontalAlignment.Right;
+        root.Children.Add(mode);
+        var today = DateTime.Today;
+        var rows = data.Where(x => x.Day >= today.AddDays(-6) && x.Day <= today && providers.Any(p => p.Id == x.Provider)
+            && (_costProvider == "all" || x.Provider == _costProvider)).ToList();
+        var grid = new Grid();
+        Grid.SetRow(grid,1);
+        root.Children.Add(grid);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(105) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        var totals = new StackPanel();
+        foreach (bool daily in new[] { true, false })
+        {
+            var period = rows.Where(r => !daily || r.Day == today).ToArray();
+            bool selected = _costToday == daily;
+            var total = UsageLedger.Sum(period);
+            var tile = new StackPanel();
+            tile.Children.Add(AiuText(Loc.T(daily ? "Today" : "7 days"),10,selected ? AiuAcc : AiuSoft));
+            tile.Children.Add(AiuText(total.Amount,17,AiuInk,true,FontWeights.SemiBold));
+            tile.Children.Add(AiuText(total.Tokens == 0 ? "No records" : AiuTokens(total.Tokens) + " tokens",10,AiuSoft,true));
+            var box = new Border { Child = tile, Padding = new Thickness(6,3,2,4), Height = 60, Margin = new Thickness(0,0,9,4),
+                Background = selected ? Frozen(A(AiuInk,0x13)) : Brushes.Transparent, CornerRadius = new CornerRadius(_cyber ? 0 : 8),
+                Cursor = Cursors.Hand, ToolTip = UsageTip(period) };
+            box.MouseLeftButtonUp += (_,e) => { e.Handled = true; _costToday = daily; _costChart = false; AiuRenderAlt(); };
+            totals.Children.Add(box);
+        }
+        grid.Children.Add(totals);
+        FrameworkElement detail;
+        var visible = rows.Where(x => !_costToday || x.Day == today).ToArray();
+        if (visible.Length == 0)
+            detail = AiuEmpty(_costToday ? "No recorded tokens today. Try 7 days." : "No local usage records this week. Web chats don’t report tokens here.");
+        else if (_costChart)
+        {
+            var days = Enumerable.Range(-6,7).Select(i => today.AddDays(i)).Select(day =>
+            {
+                var amount = UsageLedger.Sum(rows.Where(x => x.Day == day));
+                return (day,(double)amount.Usd,amount.Tokens);
+            }).ToList();
+            detail = new CostBars { Days = days, Ink = AiuInk, Soft = AiuSoft, Accent = AiuAcc, Font = ThemeText,
+                ToolTip = string.Join("\n",days.Select(d => $"{d.day:ddd d}   {UsageLedger.Sum(rows.Where(x => x.Day == d.day)).Amount}   {d.Tokens:N0} tokens")) };
+        }
+        else
+        {
+            var models = new StackPanel();
+            foreach (var group in visible.GroupBy(x => (x.Provider,x.Model)).OrderByDescending(g => g.Sum(x => x.Tokens)))
+            {
+                var amount = UsageLedger.Sum(group);
+                string name = providers.First(p => p.Id == group.Key.Provider).Name;
+                var line = new DockPanel { Margin = new Thickness(0,1,4,1) };
+                var values = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
+                var cost = AiuText(amount.Amount,12,AiuInk,true,FontWeights.SemiBold);
+                var count = AiuText(AiuTokens(amount.Tokens) + " tokens",10,AiuSoft,true);
+                cost.HorizontalAlignment = count.HorizontalAlignment = HorizontalAlignment.Right;
+                values.Children.Add(cost);
+                values.Children.Add(count);
+                DockPanel.SetDock(values,Dock.Right);
+                line.Children.Add(values);
+                var labels = new StackPanel { Margin = new Thickness(2,0,5,0) };
+                labels.Children.Add(AiuText(name,10,AiuSoft));
+                labels.Children.Add(AiuText(group.Key.Model,11.5,AiuInk,weight:FontWeights.Medium));
+                line.Children.Add(labels);
+                models.Children.Add(new Border { Child = line, ToolTip = name + " · " + group.Key.Model + "\n" + UsageTip(group),
+                    Height = 32, Background = Brushes.Transparent, BorderThickness = new Thickness(0,0,0,1), BorderBrush = Frozen(AiuLine) });
+            }
+            detail = new ScrollViewer { Content = models, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        }
+        Grid.SetColumn(detail,1);
+        grid.Children.Add(detail);
+        var note = AiuText(AiLimits.ScanFailed ? "Refresh failed · showing the last reading" :
+            visible.Length == 0 ? "" :
+            visible.All(x => x.Reported) ? "Provider-reported costs · hover for exact tokens" :
+            visible.Any(x => x.Usd == null) ? "API estimates · — means unpriced · hover for exact tokens" :
+            "Local logs · estimated API value · hover for exact tokens",10,AiuSoft);
+        Grid.SetRow(note,2);
+        root.Children.Add(note);
         return root;
     }
 
@@ -356,7 +425,7 @@ public partial class NotchWindow
                 if ((today || i == peak) && usd > 0)
                 {
                     var v = Txt("$" + usd.ToString(usd >= 100 ? "#,0" : "0.0", CultureInfo.InvariantCulture), today ? Ink : Soft);
-                    dc.DrawText(v, new Point(Math.Clamp(x + bw / 2 - v.Width / 2, 0, w - v.Width), y - v.Height - 1));
+                    dc.DrawText(v, new Point(Math.Clamp(x + bw / 2 - v.Width / 2, 0, Math.Max(0,w - v.Width)), y - v.Height - 1));
                 }
             }
         }

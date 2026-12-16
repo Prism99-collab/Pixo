@@ -19,12 +19,14 @@ public partial class NotchWindow
     List<(AutomationElement El, string Kind, string Name)> _uiSeen = new();
     byte[]? _pendingSight;
 
-    static readonly Regex RiskyButton = new(@"\b(delete|remove|uninstall|erase|wipe|format|reset|unfriend|block|ban|kick|leave|unsubscribe|pay|purchase|buy|checkout|order now|place order|send money|transfer|sign out|log ?out|deactivate|discard|empty (the )?(trash|bin))\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     async Task<string> UseApp(string app, string action, string target, string text, CancellationToken cancel)
     {
         action = action.Trim().ToLowerInvariant();
-        var hwnd = FindUiWindow(app);
+        cancel.ThrowIfCancellationRequested();
+        var windows = ExactWindows(app);
+        if (windows.Count > 1) return $"Error: more than one window matches {app}. Leave only the intended window open.";
+        var hwnd = windows.FirstOrDefault().Hwnd;
         if (hwnd == IntPtr.Zero)
             return app.Trim().Length > 0 ? $"Error: {app} has no open window. Open it first (open), wait a moment, then look." : "Error: say which app.";
         if (hwnd != _uiHwnd) _uiSeen.Clear();
@@ -32,17 +34,19 @@ public partial class NotchWindow
         string title = WindowTitle(hwnd);
         // a chat app: nothing is written (or sent with Enter) unless the user asked to send something
         bool chat = ChatApps.IsMatch(app + " " + title);
+        if (chat && action is "click" or "press" or "open" or "select" &&
+            Regex.IsMatch(target, @"^(?:send|envoyer|post|reply|send message)$", RegexOptions.IgnoreCase))
+            return "Error: use the verified message command, not a send button.";
         if (chat && (action is "type" or "write" || action is "keys" or "key" or "shortcut" && Regex.IsMatch(text + target, @"enter|return", RegexOptions.IgnoreCase)))
             return UserAskedToSend
-                ? "Error: use send_message for messages. It verifies the recipient and the draft."
+                ? "Error: use an explicit message command. It verifies the recipient and the draft."
                 : "Error: the user didn't ask to send a message. Don't write to people unless asked.";
 
         switch (action)
         {
             case "look":
             case "read":
-                _actUnchecked = false;
-                return await Limited(() => LookAt(hwnd, title), "Error: the app isn't responding (its window couldn't be read). Try 'see', or wait a moment.");
+                return await Limited(() => LookAt(hwnd, title, cancel), "Error: the app isn't responding (its window couldn't be read). Try 'see', or wait a moment.");
 
             case "see":
             {
@@ -51,7 +55,6 @@ public partial class NotchWindow
                 var jpeg = await Limited(() => Snap(hwnd), (byte[]?)null);
                 if (jpeg == null) return "Error: couldn't take a picture of the window.";
                 _pendingSight = jpeg;
-                _actUnchecked = false;
                 return $"A picture of {title} comes right after this, as an image: look at it to check.";
             }
 
@@ -62,10 +65,14 @@ public partial class NotchWindow
             {
                 var (el, kind, name) = await Limited(() => FindElement(hwnd, target), ((AutomationElement?)null, "", ""));
                 if (el == null) return $"Error: nothing called “{target}” in {title}. Look again: it may have another name, or be further down (scroll).";
-                if (RiskyButton.IsMatch(name) && _settings.AiAsk != "never" && await ConfirmInChat($"Press “{name}” in {AppOf(title)}", title, cancel) == 0)
+                if (chat && Regex.IsMatch(name, @"^(?:send|envoyer|post|reply|send message)\b", RegexOptions.IgnoreCase))
+                    return "Error: use the verified message command.";
+                if (await ConfirmInChat($"Press “{name}” in {AppOf(title)}", title, cancel, once: true) == 0 || cancel.IsCancellationRequested)
                     return "The user declined: it wasn't pressed.";
-                if (!await Front(hwnd)) return $"Error: couldn't bring {title} to the front.";
-                string how = await Limited(() => Press(el, kind), "Error: the app didn't respond to the press.");
+                if (!await Front(hwnd) || WindowTitle(hwnd) != title ||
+                    !await InspectChat(() => FindElement(hwnd,target).El is { } current && Automation.Compare(current,el), false))
+                    return "Error: the window or control changed during review.";
+                string how = await Limited(() => Press(el, kind, hwnd, cancel), "Error: the app didn't respond to the press.");
                 await Task.Delay(450, cancel); // the app reacts
                 if (!how.StartsWith("Error")) _actUnchecked = true;
                 return how.StartsWith("Error") ? how : $"{how} {kind} “{name}”. Not checked yet: look or see before saying it worked.";
@@ -80,10 +87,16 @@ public partial class NotchWindow
                 {
                     var (el, kind, _) = await Limited(() => FindElement(hwnd, target), ((AutomationElement?)null, "", ""));
                     if (el == null) return $"Error: no box called “{target}”. Look again.";
-                    await Limited(() => { try { el.SetFocus(); } catch { Press(el, kind); } return true; }, false);
+                    if (kind is not ("edit" or "document" or "combo box")) return "Error: that target is not an input.";
+                    if (!await InspectChat(() => { if (!AtChat(hwnd) || cancel.IsCancellationRequested) return false; el.SetFocus(); return true; }, false))
+                        return "Error: could not focus the requested field.";
                     await Task.Delay(120, cancel);
                 }
-                if (!StillFront(hwnd)) return "Error: the app lost the front, so nothing was typed.";
+                var field = await InspectChat(() => AutomationElement.FocusedElement, null);
+                if (field == null || !await InspectChat(() => FocusInside(hwnd, field) && DraftOf(field) != null &&
+                    (target.Trim().Length == 0 || FindElement(hwnd, target).El is { } match && Automation.Compare(field, match)), false)
+                    || !AtChat(hwnd) || cancel.IsCancellationRequested || text.Any(char.IsControl))
+                    return "Error: unable to verify the input field. Nothing typed.";
                 TypeText(text);
                 await Task.Delay(200, cancel);
                 _actUnchecked = true;
@@ -100,7 +113,7 @@ public partial class NotchWindow
                 if (!await Front(hwnd)) return $"Error: couldn't bring {title} to the front, so no keys were pressed.";
                 foreach (var one in combo.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    if (!StillFront(hwnd)) return "Error: the app lost the front; stopped.";
+                    if (!AtChat(hwnd) || cancel.IsCancellationRequested) return "Error: shortcut stopped.";
                     if (!PressCombo(one)) return $"Error: don't know the key “{one}”.";
                     await Task.Delay(260, cancel);
                 }
@@ -113,6 +126,7 @@ public partial class NotchWindow
                 if (!await Front(hwnd)) return $"Error: couldn't bring {title} to the front.";
                 bool up = Regex.IsMatch(text + " " + target, @"\bup\b", RegexOptions.IgnoreCase);
                 GetWindowRect(hwnd, out var r);
+                if (cancel.IsCancellationRequested || !AtChat(hwnd)) return "Error: scroll stopped.";
                 Wheel((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2, up ? 5 : -5);
                 await Task.Delay(300, cancel);
                 _uiSeen.Clear();
@@ -133,6 +147,23 @@ public partial class NotchWindow
     }
 
     static string AppOf(string title) => title.Contains(" - ") ? title[(title.LastIndexOf(" - ") + 3)..] : title;
+
+    // A specific browser must never fall back to the default browser. Fuzzy
+    // launcher candidates are useful for suggestions, not for key or window input.
+    List<(IntPtr Hwnd, uint Pid, string Name, string? Path)> ExactWindows(string app)
+    {
+        string key = Services.CommandScope.AppKey(app);
+        if (key is "browser" or "web" or "navigateur") key = DefaultBrowser() ?? "";
+        if (key.Length == 0) return [];
+        return RunningWindows(key).Where(w =>
+        {
+            var path = ProcessPath(w.Hwnd);
+            if (path == null || !string.Equals(path, w.Path, StringComparison.OrdinalIgnoreCase)) return false;
+            var exe = System.IO.Path.GetFileNameWithoutExtension(path);
+            return Services.CommandScope.AppKey(exe) == key || Services.CommandScope.AppKey(w.Name) == key ||
+                Services.ChatGuard.AppProcess(key, exe);
+        }).ToList();
+    }
 
     IntPtr FindUiWindow(string app)
     {
@@ -173,7 +204,7 @@ public partial class NotchWindow
     static readonly HashSet<string> Interactive = new(StringComparer.OrdinalIgnoreCase)
     { "button", "edit", "combo box", "list item", "menu item", "tab item", "hyperlink", "check box", "radio button", "tree item", "split button", "slider", "data item", "document" };
 
-    static List<(AutomationElement El, string Kind, string Name)> Elements(IntPtr hwnd)
+    static List<(AutomationElement El, string Kind, string Name)> Elements(IntPtr hwnd, bool fullNames = false)
     {
         var list = new List<(AutomationElement, string, string)>();
         var root = AutomationElement.FromHandle(hwnd);
@@ -193,7 +224,7 @@ public partial class NotchWindow
                 // the localized name would be "bouton", "élément de liste"… on a French Windows and nothing would match
                 string kind = Regex.Replace(el.Cached.ControlType.ProgrammaticName.Replace("ControlType.", ""), @"(?<=[a-z])(?=[A-Z])", " ").ToLowerInvariant();
                 string name = Regex.Replace(el.Cached.Name ?? "", @"\s+", " ").Trim();
-                if (name.Length > 90) name = name[..90] + "…";
+                if (!fullNames && name.Length > 90) name = name[..90] + "…";
                 if (el.Cached.BoundingRectangle.IsEmpty || el.Cached.BoundingRectangle.Width < 2) continue;
                 if (name.Length == 0 && kind is not ("edit" or "document" or "combo box")) continue;
                 list.Add((el, kind, name));
@@ -203,7 +234,7 @@ public partial class NotchWindow
         return list;
     }
 
-    string LookAt(IntPtr hwnd, string title)
+    string LookAt(IntPtr hwnd, string title, CancellationToken cancel)
     {
         try
         {
@@ -212,7 +243,7 @@ public partial class NotchWindow
             if (found.Count < 6) { Thread.Sleep(700); found = Elements(hwnd); }
             var shown = found.Where(f => Interactive.Contains(f.Kind)).Take(150).ToList();
             var labels = found.Where(f => !Interactive.Contains(f.Kind) && f.Name.Length > 1).Select(f => f.Name).Distinct().Take(60).ToList();
-            _uiSeen = shown;
+            if (_uiHwnd == hwnd && !cancel.IsCancellationRequested) _uiSeen = shown;
             var sb = new StringBuilder();
             sb.AppendLine($"Window: {title}. What's on screen (use the number to click or type). Only what's listed here is readable: if what you need isn't in this list, use 'see' (a picture) and never guess.");
             for (int i = 0; i < shown.Count; i++)
@@ -230,38 +261,43 @@ public partial class NotchWindow
         catch (Exception ex) { return "Error: couldn't read the window (" + ex.Message + "). Use 'see' instead."; }
     }
 
-    /// <summary>By the number from the last look, or by its name (the closest match, buttons first).</summary>
+    // Re-resolve every target in the current window. Never fall back from a
+    // stale number or ambiguous label to a substring or the first similar button.
     (AutomationElement? El, string Kind, string Name) FindElement(IntPtr hwnd, string target)
     {
         target = target.Trim().Trim('"', '“', '”', '[', ']');
-        if (int.TryParse(target, out int n) && n >= 1 && n <= _uiSeen.Count) return _uiSeen[n - 1];
-        if (target.Length == 0) return (null, "", "");
-        IEnumerable<(AutomationElement El, string Kind, string Name)> pool = _uiSeen;
-        for (int pass = 0; pass < 2; pass++)
+        if (target.Length == 0 || _uiHwnd != hwnd) return (null, "", "");
+        var pool = Elements(hwnd, fullNames: true).Where(e => Interactive.Contains(e.Kind) && e.El.Cached.IsEnabled);
+        if (int.TryParse(target, out int n))
         {
-            var hit = pool.Where(f => f.Name.Equals(target, StringComparison.OrdinalIgnoreCase)).OrderBy(f => Interactive.Contains(f.Kind) ? 0 : 1).FirstOrDefault();
-            if (hit.El == null) hit = pool.Where(f => f.Name.Contains(target, StringComparison.OrdinalIgnoreCase)).OrderBy(f => Interactive.Contains(f.Kind) ? 0 : 1).ThenBy(f => f.Name.Length).FirstOrDefault();
-            if (hit.El != null) return hit;
-            try { pool = Elements(hwnd); } catch { break; }
+            var seen = _uiSeen;
+            if (n < 1 || n > seen.Count) return (null, "", "");
+            var old = seen[n - 1];
+            pool = pool.Where(e => e.Name == old.Name && e.Kind == old.Kind && Automation.Compare(e.El, old.El));
         }
-        return (null, "", "");
+        else pool = pool.Where(e => e.Name.Equals(target, StringComparison.OrdinalIgnoreCase));
+        var hits = pool.Take(2).ToArray();
+        return hits.Length == 1 ? hits[0] : (null,"","");
     }
 
-    /// <summary>Pressed the way the app understands best: its own action, else selecting or toggling it, else a real click.</summary>
-    static string Press(AutomationElement el, string kind)
+    static string Press(AutomationElement el, string kind, IntPtr hwnd, CancellationToken cancel)
     {
+        bool Ready() => !cancel.IsCancellationRequested && AtChat(hwnd) && el.Current.IsEnabled &&
+            !el.Current.IsOffscreen && el.Current.Name == el.Cached.Name;
         try
         {
-            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var inv)) { ((InvokePattern)inv).Invoke(); return "Pressed"; }
-            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var sel)) { ((SelectionItemPattern)sel).Select(); return "Selected"; }
-            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out var tog)) { ((TogglePattern)tog).Toggle(); return "Toggled"; }
-            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var exp)) { ((ExpandCollapsePattern)exp).Expand(); return "Opened"; }
+            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out var inv)) { if (!Ready()) return "Error: target changed."; ((InvokePattern)inv).Invoke(); return "Pressed"; }
+            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var sel)) { if (!Ready()) return "Error: target changed."; ((SelectionItemPattern)sel).Select(); return "Selected"; }
+            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out var tog)) { if (!Ready()) return "Error: target changed."; ((TogglePattern)tog).Toggle(); return "Toggled"; }
+            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var exp)) { if (!Ready()) return "Error: target changed."; ((ExpandCollapsePattern)exp).Expand(); return "Opened"; }
         }
-        catch { }
+        catch { return "Error: the app did not confirm the action. Check the window before retrying."; }
         try
         {
             var r = el.Current.BoundingRectangle;
             if (r.IsEmpty) return "Error: it can't be pressed (it has no place on screen).";
+            var hit = AutomationElement.FromPoint(new System.Windows.Point(r.Left + r.Width / 2, r.Top + r.Height / 2));
+            if (hit == null || !Automation.Compare(hit,el) || !Ready()) return "Error: the target moved or is covered.";
             Click((int)(r.Left + r.Width / 2), (int)(r.Top + r.Height / 2));
             return "Clicked";
         }

@@ -363,6 +363,14 @@ public sealed class LauncherIndex
     /// How well a query fits a name: the whole name first, then the start of a word, then the initials ("vsc" →
     /// Visual Studio Code), then inside a word, then the letters in order. 0 means no match.
     /// </summary>
+    // An exact name wins across sections, even against a habitual or recent fuzzy match.
+    internal static double Ranked(Entry e, string terms, double score, double bonus)
+    {
+        if (score <= 0) return 0;
+        if (e.Key == TextFold.Fold(terms.Trim())) return 2000 + score;
+        return score + Math.Min(450, bonus);
+    }
+
     public static double Score(string query, Entry e)
     {
         string q = TextFold.Fold(query.Trim()), k = e.Key; // accents don't matter: "resume" finds "Résumé"
@@ -375,8 +383,8 @@ public sealed class LauncherIndex
         else if (k.Contains(q, StringComparison.Ordinal)) s = 450 - k.IndexOf(q, StringComparison.Ordinal);
         else if (q.Contains(' ') && AllWords(k, e.Initials, q) is > 0 and var all) s = all; // words in any order: "notch dynamic"
         else if (e.Kind == Kind.Setting && e.Detail != null && e.Detail.Contains(q)) s = 420;
-        else if (q.Length >= 3 && !q.Contains(' ') && InOrder(k, q)) s = 200 - Math.Min(100, k.Length); // loose letters: single words only
-        else if (q.Length >= 4 && e.Kind is Kind.App or Kind.Setting && Near(k, q)) s = 330; // a typo: "spotfy", "dicord"
+        else if (q.Length is >= 4 and <= 64 && e.Kind is Kind.App or Kind.Setting && Near(k, q)) s = 330;
+        else if (q.Length >= 3 && !q.Contains(' ') && InOrder(k, q)) s = 200 - Math.Min(100, k.Length); // a typo: "spotfy", "dicord"
         else return 0;
         // apps and settings matter more than files of the same name
         s += e.Kind switch { Kind.App => 60, Kind.Setting => 30, Kind.Folder => 5, _ => 0 };

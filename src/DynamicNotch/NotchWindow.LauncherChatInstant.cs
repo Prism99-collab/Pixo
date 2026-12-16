@@ -22,7 +22,7 @@ public partial class NotchWindow
 
     static readonly Regex NotACommand = new(@"^\s*(what|what's|whats|why|how|who|when|where|which|is|are|was|does|do i|did|can i|should|explain|tell|show me|find|search|look|summari[sz]e|write|draft|make|create|help|give|list|compare|translate|call|message|send|text|reply|email|play\s+\S+\s+on)\b|\b(on|in|inside|from)\s+(discord|teams|whatsapp|spotify|slack|telegram|chrome|brave|edge|firefox|youtube)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    /// <summary>Is the app name it read surely the one you meant? ("spot" → Spotify yes; "discord and call sam" → no)</summary>
+    /// <summary>Is the app name it read surely the one you meant? (exact names or registered aliases only)</summary>
     bool SureName(LauncherIntent.Intent t)
     {
         if (t.Text is not { Length: > 1 } text) return false;
@@ -33,7 +33,7 @@ public partial class NotchWindow
             var e = ResolveEntry(n);
             if (e == null) return false;
             string a = Norm(n), b = Norm(e.Name);
-            if (a.Length < 2 || !(b.StartsWith(a) || b.Contains(a) && a.Length >= 4 || a == b)) return false;
+            if (a.Length < 2 || a != b && KnownApp(n) == null) return false;
         }
         return true;
     }
@@ -50,12 +50,12 @@ public partial class NotchWindow
             return await RunInstant(session, keep.Tool, keep.Args, keep.Act);
         // "find me a live stream of X", "a video about X", "watch X": YouTube's real results, the best one opened
         if (_settings.AiTools && text.Length <= 120 && !text.Contains('?') && WatchRequest(text) is { } watch)
-            return await RunInstant(session, "youtube", new JsonObject { ["query"] = watch.Query, ["live"] = watch.Live }.ToJsonString(), () => YouTubeTool(watch.Query, watch.Live, open: true, CancellationToken.None));
+            return await RunInstant(session, "youtube", new JsonObject { ["query"] = watch.Query, ["live"] = watch.Live }.ToJsonString(), () => YouTubeTool(watch.Query, watch.Live, open: true, _chatCancel!.Token));
         // "play X (on spotify / youtube)": straight there, checked (NotchWindow.LauncherChatPlay)
-        if (_settings.AiTools && text.Length <= 90 && !text.Contains('?') && PlayRequest(text) is { } play)
-            return await RunInstant(session, "play_music", new JsonObject { ["query"] = play.Where == "liked" ? "your Liked Songs" : play.Query, ["where"] = play.Where == "liked" ? "spotify" : play.Where }.ToJsonString(), () => PlayMusic(play.Query, play.Where));
+        if (_settings.AiTools && CommandScope.MayPlay(text) && text.Length <= 90 && !text.Contains('?') && PlayRequest(text) is { } play)
+            return await RunInstant(session, "play_music", new JsonObject { ["query"] = play.Where == "liked" ? "your Liked Songs" : play.Query, ["where"] = play.Where == "liked" ? "spotify" : play.Where }.ToJsonString(), () => PlayMusic(play.Query, play.Where, _chatCancel!.Token));
         if (InstantPlan(text) == null) return false;
-        return await RunInstant(session, "do_on_pc", new JsonObject { ["command"] = text }.ToJsonString(), () => ToolDo(text));
+        return await RunInstant(session, "do_on_pc", new JsonObject { ["command"] = text }.ToJsonString(), () => ToolDo(text, _chatCancel!.Token));
     }
 
     /// <summary>The plain, safe PC commands in these words, as they'd be done at once; null when they're for the AI.</summary>
@@ -71,6 +71,7 @@ public partial class NotchWindow
             if (!InstantKinds.Contains(t.Kind)) return null;
             if (t.Kind == Do.Media && t.Text is { Length: > 0 }) return null;   // "play X": a search, the AI picks where
             if (t.Kind == Do.Remind && t.At == null) return null;
+            if (t.Kind == Do.Close && t.Op == "force") return null;
             if (t.Kind is Do.Open or Do.Close && !SureName(t)) return null;
             var v = Describe(t);
             if (!v.Ready && !v.Done) return null;
@@ -80,8 +81,13 @@ public partial class NotchWindow
     }
 
     /// <summary>One step done at once, shown as a step, answered in one line, kept in the chat.</summary>
-    async Task<bool> RunInstant(ChatSession session, string tool, string args, Func<Task<string>> act)
+    async Task<bool> RunInstant(ChatSession session, string tool, string args, Func<Task<string>> act, string? copyDraft = null)
     {
+        if (tool != "send_message")
+        {
+            _chatCancel?.Dispose();
+            _chatCancel = new CancellationTokenSource();
+        }
         _chatBusy = true;
         _askedAt = DateTime.Now;
         ChatKeys();
@@ -91,13 +97,15 @@ public partial class NotchWindow
             var step = ChatStep(tool, args);
             _pendingUndo = null;
             string result;
-            try { result = await act(); } catch (Exception ex) { result = "Error: " + ex.Message; }
+            try { result = await act(); }
+            catch (OperationCanceledException) { result = "Error: Stopped. Check the app before trying again."; }
+            catch (Exception ex) { result = "Error: " + ex.Message; }
             if (_pendingUndo is { } u && !result.StartsWith("Error")) AttachUndo(step, u);
             _pendingUndo = null;
-            bool ok = !result.StartsWith("Error") && !result.Contains(": couldn't") && !result.Contains("didn't show up") && !result.Contains("couldn't be started") && !result.Contains("isn't confirmed") && !result.Contains("didn't load");
+            bool ok = ToolOutcome(result) is not ("failed" or "didn't work" or "not run") && !result.Contains(": couldn't") && !result.Contains("didn't show up") && !result.Contains("couldn't be started") && !result.Contains("isn't confirmed") && !result.Contains("didn't load");
             if (!ok && result.Contains("Say it isn't confirmed")) result = result.Replace(" Say it isn't confirmed.", " (not confirmed)");
             step.Done(ok, null);
-            if (ok && _settings.AiMemory && _chatLastUser.Length > 0) AiLearn.Record(_chatLastUser, new[] { (tool, args, true) }, (DateTime.Now - started).TotalSeconds); // habits learn from these too
+            if (ok && tool != "send_message" && _settings.AiMemory && _chatLastUser.Length > 0) AiLearn.Record(_chatLastUser, new[] { (tool, args, true) }, (DateTime.Now - started).TotalSeconds); // habits learn from these too
 
             // the answer, in one line
             if (tool == "youtube" && Regex.Match(result, @"^Opened: (?<what>.+?) (?<url>https://www\.youtube\.com/watch\?v=[\w-]{11})") is { Success: true } yt)
@@ -112,11 +120,20 @@ public partial class NotchWindow
             bubble.Thinking(false);
             RenderMarkdown(bubble.Body, reply);
             bubble.Answer = reply;
+            if (copyDraft != null && session.Messages[^1]?["dispatch"]?.ToString() == "Failed")
+            {
+                var copy = ChatChip("Copy message", "\uE8C8");
+                copy.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+                copy.Click += (_, _) => CopyText(copyDraft, "Message copied");
+                bubble.Extras.Children.Add(copy);
+            }
             AnswerFooter(bubble, "⚡ Instant, on this PC", DateTime.Now - started, 0);
             bubble.Finished?.Invoke();
             _chatLastAnswer = reply;
-            session.Messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = reply });
-            AnswerReady(reply, acted: true);
+            var answer = new JsonObject { ["role"] = "assistant", ["content"] = reply };
+            if (tool == "send_message") answer["localOnly"] = true;
+            session.Messages.Add(answer);
+            AnswerReady(reply, acted: ok);
         }
         finally
         {
@@ -129,6 +146,7 @@ public partial class NotchWindow
             }
             ChatKeys();
             FollowChat();
+            if (_chatCancel?.IsCancellationRequested == true && tool == "send_message") _chatQueue.Clear();
             if (_chatQueue.Count > 0)
             {
                 string next = _chatQueue.Dequeue();

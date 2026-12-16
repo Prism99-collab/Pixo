@@ -10,29 +10,25 @@ using System.Text.Json.Nodes;
 namespace DynamicNotch.Services;
 
 /// <summary>
-/// The AI usage page's numbers: the limits of the AI subscriptions signed in on this PC, and what Claude Code used.
+/// The AI usage page's numbers: the limits of the AI subscriptions signed in on this PC, and per-model local usage.
 ///  • Claude: Claude Code's sign-in (%USERPROFILE%\.claude\.credentials.json, or CLAUDE_CONFIG_DIR), else the Claude
 ///    desktop app's own (Services/ClaudeDesktopSignIn), asked at
 ///    api.anthropic.com/api/oauth/usage: the 5-hour session and the week (and the Opus / Sonnet weeks when there are).
 ///  • ChatGPT: Codex's sign-in (%USERPROFILE%\.codex\auth.json), asked at chatgpt.com/backend-api/wham/usage; when that
 ///    fails, the last limits Codex itself wrote in its session logs.
-///  • Cost: Claude Code's own logs (.claude\projects\**\*.jsonl), read from where the last read stopped, priced with a
-///    table of Claude's prices; today and the last 7 days.
-/// The sign-ins are only read, never renewed, never written, never logged. Each provider is asked at most every
-/// 5 minutes, one request at a time; a "too many requests" answer waits what the server says (else 2, 4, 8, 16, 30 min).
-/// The last good answer is kept in ai-usage.json and shown, marked as older, when a new one can't be had.
+///  • Cost: local Claude Code, Codex and Gemini CLI logs and Pixo provider counters.
+/// The last good answer is kept in ai-subscriptions.json and shown, marked as older, when a new one can't be had.
 /// </summary>
 public static class AiLimits
 {
     public sealed record Window(string Label, double Used, DateTime? ResetsAt, double Hours);
     public sealed record Reading(string Id, string Name, string? Plan, List<Window> Windows, DateTime ReadAt);
     public sealed record State(Reading? Last, string? Error);
-    public sealed record Cost(long TodayTokens, double TodayUsd, long WeekTokens, double WeekUsd);
 
     public static readonly (string Id, string Name)[] Providers = { ("claude", "Claude"), ("chatgpt", "ChatGPT") };
 
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
-    static string FilePath => Path.Combine(Settings.Folder, "ai-usage.json");
+    static string FilePath => Path.Combine(Settings.Folder, "ai-subscriptions.json");
     static readonly object Gate = new();
 
     sealed class Saved
@@ -92,7 +88,13 @@ public static class AiLimits
             lock (Gate)
             {
                 if (_saved != null) return _saved;
-                try { _saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(FilePath)); } catch { }
+                try
+                {
+                    // Older releases shared this path with the API daily quota counter.
+                    var file = File.Exists(FilePath) ? FilePath : Path.Combine(Settings.Folder, "ai-usage.json");
+                    if (File.Exists(file)) _saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(file));
+                }
+                catch { }
                 return _saved ??= new Saved();
             }
         }
@@ -118,13 +120,17 @@ public static class AiLimits
     // ───────────── which providers ─────────────
 
     static string ClaudeDir => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d ? d : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-    static string CodexDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+    static string CodexDir => Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } c ? c : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
 
     /// <summary>Signed in (or, for Claude, used) on this PC.</summary>
     public static bool Found(string id) => id switch
     {
         "claude" => File.Exists(Path.Combine(ClaudeDir, ".credentials.json")) || Directory.Exists(Path.Combine(ClaudeDir, "projects")) || ClaudeDesktopSignIn.Present,
-        "chatgpt" => File.Exists(Path.Combine(CodexDir, "auth.json")),
+        "chatgpt" => File.Exists(Path.Combine(CodexDir, "auth.json")) || Directory.Exists(Path.Combine(CodexDir,"sessions")) || Directory.Exists(Path.Combine(CodexDir,"archived_sessions")),
+        "gemini" => Directory.Exists(GeminiDir) || OpenRouter.HasGeminiKey || _rows?.Any(r => r.Provider == id) == true,
+        "groq" => OpenRouter.HasGroqKey || _rows?.Any(r => r.Provider == id) == true,
+        "opencode" => File.Exists(UsageLedger.OpenCodePath),
+        "openrouter" => _rows?.Any(r => r.Provider == id) == true || OpenRouter.HasOpenRouterKey,
         _ => false,
     };
 
@@ -245,7 +251,7 @@ public static class AiLimits
     static async Task<Reading> CodexAsync()
     {
         var file = Path.Combine(CodexDir, "auth.json");
-        if (!File.Exists(file)) throw new LimitsException("Not signed in to Codex");
+        if (!File.Exists(file)) return CodexFromLogs() ?? throw new LimitsException("Not signed in to Codex");
         var tokens = JsonNode.Parse(File.ReadAllText(file))?["tokens"];
         var token = (string?)tokens?["access_token"];
         var account = (string?)tokens?["account_id"];
@@ -348,208 +354,60 @@ public static class AiLimits
         return projected <= 100 ? (projected, null) : (null, start + TimeSpan.FromSeconds(elapsed.TotalSeconds * 100 / w.Used));
     }
 
-    // ───────────── what Claude Code cost ─────────────
+    // API-equivalent rates. The public helpers remain Claude-only for existing callers.
+    public static (double In, double Out)? Price(string model) =>
+        UsageRates.Lookup("claude",model) is { } rate ? ((double)rate.Input, (double)rate.Output) : null;
+    public static double Usd(string model, long input, long output, long cacheRead, long write5m, long write1h) =>
+        (double)(UsageRates.Lookup("claude",model)?.Price(input,output,cacheRead,write5m,write1h) ?? 0);
 
-    /// <summary>USD per million tokens (input, output) for a Claude model; null for one not in the table (its tokens still count).</summary>
-    public static (double In, double Out)? Price(string model)
+    internal static readonly (string Id, string Name)[] CostProviders =
+        [..Providers, ("gemini","Gemini"), ("groq","Groq"), ("openrouter","OpenRouter"), ("opencode","OpenCode")];
+
+    internal static string GeminiDir => Path.Combine(Environment.GetEnvironmentVariable("GEMINI_CLI_HOME") is { Length: > 0 } root
+        ? root : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "tmp");
+
+    static UsageLedger? _ledger;
+    static Task? _scan;
+    static volatile UsageLedger.Entry[]? _rows;
+    internal static UsageLedger.Entry[]? Rows => _rows;
+    internal static bool ScanFailed { get; private set; }
+
+    internal static Task CostAsync()
     {
-        var m = model.ToLowerInvariant();
-        if (m.Contains("opus"))
-            return System.Text.RegularExpressions.Regex.IsMatch(m, @"3-opus|opus-4(-0|-1|-20|$)") ? (15, 75) : (5, 25); // (Opus 4.5 and later cost a third of the first ones)
-        if (m.Contains("sonnet")) return (3, 15);
-        if (m.Contains("haiku")) return m.Contains("3-haiku") ? (0.25, 1.25) : m.Contains("3-5-haiku") ? (0.8, 4) : (1, 5);
-        return null;
-    }
-
-    /// <summary>One request's price: input, output, cache reads at a tenth, cache writes at 1.25× (2× for the one-hour cache).</summary>
-    public static double Usd(string model, long input, long output, long cacheRead, long write5m, long write1h)
-    {
-        if (Price(model) is not var (pin, pout)) return 0;
-        return (input * pin + output * pout + cacheRead * pin * 0.1 + write5m * pin * 1.25 + write1h * pin * 2) / 1_000_000;
-    }
-
-    sealed class LogState
-    {
-        public Dictionary<string, long> Offsets { get; set; } = new();
-        /// <summary>day (yyyy-MM-dd, local) → model → [input, output, cache read, cache write 5 min, cache write 1 h]</summary>
-        public Dictionary<string, Dictionary<string, long[]>> Days { get; set; } = new();
-        /// <summary>day → the requests already counted (a hash of message id + request id), so none counts twice.</summary>
-        public Dictionary<string, HashSet<ulong>> Seen { get; set; } = new();
-    }
-
-    static string LogsPath => Path.Combine(Settings.Folder, "ai-usage-logs.json");
-    static LogState? _logs;
-    static int _scanning;
-    static Cost? _cost;
-
-    /// <summary>The last totals worked out (instant), or null before the first read.</summary>
-    public static Cost? CostNow => _cost;
-
-    /// <summary>
-    /// Reads what Claude Code wrote since the last time (on a low-priority thread, line by line, only lines with a
-    /// "usage"), then the totals. The first time reads the last 8 days, which can be hundreds of MB: it saves its
-    /// place every few seconds, so even an interrupted first read is never done twice.
-    /// </summary>
-    public static Task<Cost?> CostAsync()
-    {
-        if (Interlocked.Exchange(ref _scanning, 1) == 1) return Task.FromResult(_cost);
-        var done = new TaskCompletionSource<Cost?>();
-        var t = new Thread(() =>
+        lock (Gate)
         {
-            try { ScanLogs(); _cost = Totals(); }
-            catch (Exception ex) { AppLog.Write("ai usage cost: " + ex.Message); }
-            finally { Interlocked.Exchange(ref _scanning, 0); done.TrySetResult(_cost); }
-        }) { IsBackground = true, Priority = ThreadPriority.Lowest, Name = "AI usage logs" };
-        t.Start();
-        return done.Task;
-    }
-
-    static readonly byte[] UsageMark = Encoding.UTF8.GetBytes("\"usage\"");
-
-    static void ScanLogs()
-    {
-        var root = Path.Combine(ClaudeDir, "projects");
-        if (!Directory.Exists(root)) return;
-        if (_logs == null) { try { _logs = JsonSerializer.Deserialize<LogState>(File.ReadAllText(LogsPath)); } catch { } _logs ??= new LogState(); }
-        var st = _logs;
-        var since = DateTime.Now.Date.AddDays(-7);
-        string keep = since.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        foreach (var d in st.Days.Keys.Where(k => string.CompareOrdinal(k, keep) < 0).ToList()) { st.Days.Remove(d); st.Seen.Remove(d); }
-        var files = new DirectoryInfo(root).EnumerateFiles("*.jsonl", SearchOption.AllDirectories).Where(f => f.LastWriteTime >= since.AddDays(-1)).ToList();
-        var live = new HashSet<string>(files.Select(f => f.FullName), StringComparer.OrdinalIgnoreCase);
-        foreach (var gone in st.Offsets.Keys.Where(k => !live.Contains(k)).ToList()) st.Offsets.Remove(gone);
-        var lastSave = Stopwatch.StartNew();
-        var buf = new byte[1 << 20];
-        foreach (var f in files)
-        {
-            long off = st.Offsets.GetValueOrDefault(f.FullName);
-            if (f.Length < off) off = 0; // (rewritten from the start)
-            if (f.Length == off) continue;
-            try
+            if (_scan is { IsCompleted: false }) return _scan;
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _scan = done.Task;
+            new Thread(() =>
             {
-                using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                fs.Position = off;
-                int carry = 0;
-                while (true)
+                try
                 {
-                    int n = fs.Read(buf, carry, buf.Length - carry);
-                    if (n <= 0) break;
-                    int len = carry + n, start = 0;
-                    for (int i = 0; i < len; i++)
+                    _ledger ??= new UsageLedger(Path.Combine(Settings.Folder, "ai-meter-v2.json"));
+                    List<UsageLedger.Source> sources = [];
+                    if (Shown("claude")) sources.Add(new("claude", Path.Combine(ClaudeDir, "projects")));
+                    if (Shown("chatgpt"))
                     {
-                        if (buf[i] != (byte)'\n') continue;
-                        var line = buf.AsSpan(start, i - start);
-                        if (line.IndexOf(UsageMark) >= 0) CountLine(st, line, since);
-                        start = i + 1;
+                        sources.Add(new("chatgpt", Path.Combine(CodexDir,"sessions")));
+                        sources.Add(new("chatgpt", Path.Combine(CodexDir,"archived_sessions")));
                     }
-                    off += start;
-                    carry = len - start;
-                    if (carry == buf.Length) { off += carry; carry = 0; continue; } // (a line longer than the buffer: a pasted file, never a usage line)
-                    Buffer.BlockCopy(buf, start, buf, 0, carry);
+                    if (Shown("gemini")) sources.Add(new("gemini", GeminiDir));
+                    var rows = _ledger.Scan(sources, DateTime.Today);
+                    rows.AddRange(UsageLedger.ApiRows());
+                    if (Shown("opencode") && File.Exists(UsageLedger.OpenCodePath))
+                        rows.AddRange(UsageLedger.OpenCodeRows(UsageLedger.OpenCodePath,DateTime.Today));
+                    // Publish a stable snapshot only after the reader has finished.
+                    var next = rows.GroupBy(x => (x.Provider,x.Day,x.Model,x.Reported,x.Usd.HasValue))
+                        .Select(g => new UsageLedger.Entry(g.Key.Provider,g.Key.Model,g.Key.Day,g.Sum(r => r.Tokens),
+                            g.Key.HasValue ? g.Sum(r => r.Usd) : null, g.Sum(r => r.Input),g.Sum(r => r.Output),
+                            g.Sum(r => r.Cached),g.Sum(r => r.Writes),g.Key.Reported)).ToArray();
+                    if (_rows == null || !_rows.SequenceEqual(next)) _rows = next;
+                    ScanFailed = false;
                 }
-                st.Offsets[f.FullName] = off; // (a half-written last line is read next time)
-            }
-            catch (IOException) { }
-            if (lastSave.ElapsedMilliseconds > 3000) { SaveLogs(st); lastSave.Restart(); }
+                catch (Exception ex) { ScanFailed = true; AppLog.Write("AI meter: " + ex.GetType().Name); }
+                finally { done.TrySetResult(); }
+            }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "AI usage logs" }.Start();
+            return _scan;
         }
-        SaveLogs(st);
-    }
-
-    static void CountLine(LogState st, ReadOnlySpan<byte> line, DateTime since)
-    {
-        try
-        {
-            var reader = new Utf8JsonReader(line);
-            using var doc = JsonDocument.ParseValue(ref reader);
-            var r = doc.RootElement;
-            if (!r.TryGetProperty("type", out var type) || type.GetString() != "assistant" || !r.TryGetProperty("message", out var msg) || !msg.TryGetProperty("usage", out var u)) return;
-            string model = msg.TryGetProperty("model", out var mm) ? mm.GetString() ?? "" : "";
-            if (model.Length == 0 || model.StartsWith('<')) return; // (<synthetic>: no request was made)
-            if (!r.TryGetProperty("timestamp", out var tsEl) || !DateTime.TryParse(tsEl.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal, out var ts)) return;
-            var local = ts.ToLocalTime();
-            if (local < since) return;
-            string key = (msg.TryGetProperty("id", out var id) ? id.GetString() : "") + "|" + (r.TryGetProperty("requestId", out var rq) ? rq.GetString() : "");
-            string day = local.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            var seen = st.Seen.TryGetValue(day, out var s) ? s : st.Seen[day] = new HashSet<ulong>();
-            if (!seen.Add(Fnv(key))) return;
-            long L(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
-            long write = L(u, "cache_creation_input_tokens"), w1h = 0, w5m = 0;
-            if (u.TryGetProperty("cache_creation", out var cc) && cc.ValueKind == JsonValueKind.Object) { w1h = L(cc, "ephemeral_1h_input_tokens"); w5m = L(cc, "ephemeral_5m_input_tokens"); }
-            write = Math.Max(write, w1h + w5m);
-            var models = st.Days.TryGetValue(day, out var dm) ? dm : st.Days[day] = new Dictionary<string, long[]>();
-            var t = models.TryGetValue(model, out var arr) ? arr : models[model] = new long[5];
-            t[0] += L(u, "input_tokens"); t[1] += L(u, "output_tokens"); t[2] += L(u, "cache_read_input_tokens"); t[3] += write - w1h; t[4] += w1h;
-        }
-        catch (JsonException) { }
-    }
-
-    static ulong Fnv(string s)
-    {
-        ulong h = 14695981039346656037;
-        foreach (char c in s) { h ^= c; h *= 1099511628211; }
-        return h;
-    }
-
-    static void SaveLogs(LogState st)
-    {
-        try { var json = JsonSerializer.Serialize(st); File.WriteAllText(LogsPath + ".tmp", json); File.Move(LogsPath + ".tmp", LogsPath, true); }
-        catch (Exception ex) { AppLog.Write("ai usage cost: not saved: " + ex.Message); }
-    }
-
-    /// <summary>What Claude Code cost each of the last 7 days (oldest first, today last).</summary>
-    public static List<(DateTime Day, double Usd, long Tokens)> CostDays()
-    {
-        var st = _logs;
-        var list = new List<(DateTime, double, long)>();
-        for (int k = 6; k >= 0; k--)
-        {
-            var day = DateTime.Now.Date.AddDays(-k);
-            double usd = 0; long tokens = 0;
-            if (st != null && st.Days.TryGetValue(day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), out var models))
-                foreach (var (model, t) in models) { usd += Usd(model, t[0], t[1], t[2], t[3], t[4]); tokens += t.Sum(); }
-            list.Add((day, usd, tokens));
-        }
-        return list;
-    }
-
-    /// <summary>The last 7 days' cost by model family (Opus, Sonnet, Haiku, other), the biggest first.</summary>
-    public static List<(string Family, double Usd)> CostModels()
-    {
-        var st = _logs;
-        var by = new Dictionary<string, double>();
-        string from = DateTime.Now.Date.AddDays(-6).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        if (st != null)
-            foreach (var (day, models) in st.Days)
-            {
-                if (string.CompareOrdinal(day, from) < 0) continue;
-                foreach (var (model, t) in models)
-                {
-                    var m = model.ToLowerInvariant();
-                    string fam = m.Contains("opus") ? "Opus" : m.Contains("sonnet") ? "Sonnet" : m.Contains("haiku") ? "Haiku" : m.Contains("fable") ? "Fable" : "Other";
-                    by[fam] = by.GetValueOrDefault(fam) + Usd(model, t[0], t[1], t[2], t[3], t[4]);
-                }
-            }
-        return by.Where(kv => kv.Value > 0.005).OrderByDescending(kv => kv.Value).Select(kv => (kv.Key, kv.Value)).ToList();
-    }
-
-    static Cost? Totals()
-    {
-        var st = _logs;
-        if (st == null) return null;
-        string today = DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), from = DateTime.Now.Date.AddDays(-6).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        long tt = 0, wt = 0;
-        double tu = 0, wu = 0;
-        foreach (var (day, models) in st.Days)
-        {
-            if (string.CompareOrdinal(day, from) < 0) continue;
-            foreach (var (model, t) in models)
-            {
-                long tokens = t.Sum();
-                double usd = Usd(model, t[0], t[1], t[2], t[3], t[4]);
-                wt += tokens; wu += usd;
-                if (day == today) { tt += tokens; tu += usd; }
-            }
-        }
-        return new Cost(tt, tu, wt, wu);
     }
 }

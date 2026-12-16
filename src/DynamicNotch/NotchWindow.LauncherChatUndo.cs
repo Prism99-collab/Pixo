@@ -282,24 +282,16 @@ public partial class NotchWindow
                 return () => { if (_audio.Muted != muted) _audio.ToggleMute(); _audio.SetVolume(vol); RefreshVolume(); return $"Volume back to {(int)Math.Round(vol * 100)}%{(muted ? " (muted)" : "")}"; };
             }
             case Do.Remind:
+            {
+                var added = _reminders.Where(r => !remindersBefore.Contains(r)).ToArray();
                 return () =>
                 {
-                    var added = _reminders.Where(r => !remindersBefore.Contains(r)).ToList();
-                    foreach (var r in added) _reminders.Remove(r);
+                    int removed = added.Count(r => _reminders.Remove(r));
                     SaveReminders();
                     ScheduleReminders();
-                    return added.Count == 1 ? "Reminder removed" : $"{added.Count} reminders removed";
+                    return removed == 0 ? "Reminder already gone" : "Reminder removed";
                 };
-            case Do.Open when t.Op != "switch" && t.Text is { } names:
-                return () =>
-                {
-                    int n = 0;
-                    foreach (var name in OpenNames(names))
-                        foreach (var w in RunningWindows(name)) { PostMessage(w.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); n++; }
-                    return n > 0 ? "Closed what it opened" : "It's already closed";
-                };
-            case Do.Close when t.Op != "force" && t.Text is { } app:
-                return () => { _ = Execute(new LauncherIntent.Intent(Do.Open, "open", app)); return "Opening " + app + " again"; };
+            }
             case Do.DarkMode or Do.Wifi or Do.Bluetooth or Do.Airplane or Do.DesktopIcons:
                 return () => { _ = Execute(t.On is bool on ? t with { On = !on } : t); return "Switched back"; };
         }

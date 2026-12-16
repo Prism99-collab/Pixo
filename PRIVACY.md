@@ -1,8 +1,18 @@
 # Privacy policy
 
-*Pixo · updated 15 December 2026 (version 1.0.10)*
+*Pixo · updated 16 December 2026*
 
 Pixo has no account, no ads, no analytics and no telemetry. The network services it uses are listed below.
+
+## AI usage and actions
+
+The Cost view reads local usage records from Claude Code, Codex, Gemini CLI and OpenCode. Pixo also counts usage returned by its own Gemini, Groq and OpenRouter requests. You can choose which providers to display. Browser conversations without accessible usage records do not appear.
+
+Pixo keeps a seven-day usage window on this PC. The meter stores dates, model names, token counters and prices. It also caches hashed identifiers and file positions to avoid counting the same request twice. It does not copy prompts, responses or file paths into the usage cache. Prices use reported amounts where available and standard API rate estimates elsewhere. Subscription payments, credits and custom rates can differ. Unknown prices stay unpriced.
+
+The Limits view can contact the selected provider using your existing local sign-in to check subscription usage. Those percentages are separate from model costs.
+
+An explicit chat message command uses local Windows accessibility controls to check the recipient and draft. The message can appear in your Pixo chat history like any other request. If a send cannot be confirmed, check the destination chat before sending again.
 
 ## What it reads
 

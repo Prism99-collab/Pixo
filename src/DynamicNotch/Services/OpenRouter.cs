@@ -55,6 +55,7 @@ public static partial class OpenRouter
             ["model"] = model,
             ["messages"] = messages.DeepClone(),
             ["stream"] = true,
+            ["stream_options"] = new JsonObject { ["include_usage"] = true },
         };
         if (model == DefaultModel && !plain && FreeChain(messages) is { } chain) { body["model"] = chain[0]?.ToString(); body["models"] = chain; }
         CountFree(model);
@@ -127,6 +128,7 @@ public static partial class OpenRouter
         var calls = new SortedDictionary<int, ToolCall>();
         string? usedModel = null;
         int tokens = 0;
+        JsonNode? usage = null;
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
@@ -174,7 +176,12 @@ public static partial class OpenRouter
                     return new Turn(text.ToString(), new(), groq ? ExplainGroq(code, new JsonObject { ["error"] = e.DeepClone() }.ToJsonString()) : gemini ? ExplainGemini(code, e.ToJsonString()) : Friendly(code, e["message"]?.ToString() ?? "Something went wrong"), usedModel) { ErrorBody = e.ToJsonString(), Headers = rate };
                 }
                 usedModel ??= node["model"]?.ToString();
-                if (node["usage"]?["total_tokens"] is JsonValue tv && tv.TryGetValue(out int total)) tokens = total; // it grows as it writes: the last one counts
+                var meter = node["usage"] ?? node["x_groq"]?["usage"];
+                if (meter?["total_tokens"] is JsonValue tv && tv.TryGetValue(out int total) && total > 0)
+                {
+                    tokens = total;
+                    usage = meter;
+                } // it grows as it writes: the last one counts
                 if (node["choices"] is not JsonArray choices || choices.Count == 0) continue;
                 var delta = choices[0]?["delta"];
                 if (delta == null) continue;
@@ -207,6 +214,11 @@ public static partial class OpenRouter
         catch (OperationCanceledException) { return new Turn(text.ToString(), new(), $"No answer from {who} in time. Check your connection and try again.", usedModel); }
         catch (HttpRequestException) { return new Turn(text.ToString(), new(), $"Can't reach {who}. Check your internet connection.", usedModel); }
         catch (Exception ex) { AppLog.Write("ai: " + ex.Message); return new Turn(text.ToString(), new(), "Something went wrong: " + ex.Message, usedModel); }
+        finally
+        {
+            if (usage != null) UsageLedger.Record(groq ? "groq" : gemini ? "gemini" : "openrouter",
+                usedModel ?? body["model"]?.ToString() ?? "", usage);
+        }
     }
 
     /// <summary>One model from OpenRouter's list: what it takes in, what it gives back, whether it's free, its price per output token.</summary>
@@ -363,6 +375,7 @@ public static partial class OpenRouter
             if (!res.IsSuccessStatusCode) return (null, gemini ? ExplainGemini((int)res.StatusCode, text) : Explain((int)res.StatusCode, text));
             var json = JsonNode.Parse(text);
             if (json?["error"] is JsonObject e) return (null, Friendly(e["code"] is JsonValue ev && ev.TryGetValue(out int code) ? code : 0, e["message"]?.ToString() ?? "Something went wrong"));
+            UsageLedger.Record(gemini ? "gemini" : "openrouter", json?["model"]?.ToString() ?? body["model"]?.ToString() ?? "", json?["usage"]);
             return (json, null);
         }
         catch (Exception) when (cancel.IsCancellationRequested) { return (null, "Cancelled"); }

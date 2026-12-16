@@ -34,7 +34,7 @@ public partial class NotchWindow
                 string title = Regex.Match(body, @"""title"":\{""runs"":\[\{""text"":""(?<t>(?:[^""\\]|\\.)*)""") is { Success: true } t ? Unescape(t.Groups["t"].Value) : "";
                 if (title.Length == 0) continue;
                 string channel = Regex.Match(body, @"""(?:ownerText|longBylineText)"":\{""runs"":\[\{""text"":""(?<c>(?:[^""\\]|\\.)*)""") is { Success: true } c ? Unescape(c.Groups["c"].Value) : "";
-                bool isLive = body.Contains("BADGE_STYLE_TYPE_LIVE_NOW") || body.Contains("\"LIVE\"") || live && !body.Contains("lengthText");
+                bool isLive = body.Contains("BADGE_STYLE_TYPE_LIVE_NOW") || body.Contains("\"LIVE\"");
                 string id = m.Groups["id"].Value;
                 if (found.Any(f => f.Id == id)) continue;
                 found.Add(new Video(id, title, channel, isLive, "https://www.youtube.com/watch?v=" + id));
@@ -56,12 +56,15 @@ public partial class NotchWindow
         // a live search that finds no stream now: the latest videos instead, and said so
         bool fellBack = false;
         if (videos.Count == 0 && live) { videos = await YouTubeFind(query + " live", false, cancel); fellBack = true; }
-        if (videos.Count == 0) return $"No YouTube results for “{query}” right now.";
-        var pick = live ? videos.FirstOrDefault(v => v.Live) ?? videos[0] : videos[0];
+        if (videos.Count == 0) return $"Error: No YouTube results for “{query}” right now.";
+        var pick = videos.FirstOrDefault(v => (!live || v.Live) && CommandScope.VideoMatches(query, v.Title, v.Channel));
+        if (open && pick == null) return $"Error: I couldn’t verify a matching {(live ? "live stream" : "video")} for “{query}”. Nothing opened.";
+        pick ??= videos[0];
+        cancel.ThrowIfCancellationRequested();
         if (open) OpenLink(pick.Url);
         var sb = new StringBuilder();
         sb.AppendLine(open ? $"Opened: {pick.Title} — {pick.Channel}{(pick.Live ? " (LIVE now)" : "")} {pick.Url}" : "Found:");
-        if (fellBack) sb.AppendLine("(No live stream for that right now: these are the latest videos.)");
+        if (fellBack && !pick.Live) sb.AppendLine("(No live stream for that right now: these are the latest videos.)");
         foreach (var v in videos.Take(5)) sb.AppendLine($"- {v.Title} — {v.Channel}{(v.Live ? " · LIVE" : "")} · {v.Url}");
         sb.Append("These links are real: use only them.");
         return sb.ToString();

@@ -38,7 +38,7 @@ public partial class NotchWindow
     {
         _ws.Results += (q, items) => Dispatcher.InvokeAsync(() =>
         {
-            if (!_launcherOpen || _launchBox == null || !string.Equals(_wsAsked, q, StringComparison.Ordinal)) return;
+            if (!_launcherOpen || _chatMode || _launchBox == null || !string.Equals(_wsAsked, q, StringComparison.Ordinal)) return;
             _wsItems = items;
             _wsAnswered = q;
             if (_actionsFor == null) Search(merge: true); // the list grows in place; the line you're on stays picked

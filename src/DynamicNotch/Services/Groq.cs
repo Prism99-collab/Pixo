@@ -157,7 +157,6 @@ public static partial class OpenRouter
             If(@"news|headline|actu", "news");
             If(@"calendar|agenda|meeting|schedule|my day|appointment|rendez|r[ée]union|brief|free (today|tomorrow|at)|busy", "calendar");
             If(@"video|youtube|stream|watch|clip|live|vidéo|regarde", "youtube");
-            If(@"send|message|dm|tell|say|write|reply|envoie|écris|ecris|dis|b3at|sift|kteb|discord|whatsapp|teams|slack|telegram", "send_message");
             If(@"screen|écran|ecran|see|vois|look", "see_screen");
             If(@"remember|forget|souviens|oublie", "remember", "forget");
             If(@"send|message|dm|delete|remove|move|overwrite|replace|buy|post|which|envoie|supprime|d[ée]place|lequel|laquelle", "ask_user"); // where a choice can matter

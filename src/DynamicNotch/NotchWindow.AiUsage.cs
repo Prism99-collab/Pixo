@@ -25,14 +25,14 @@ public partial class NotchWindow
     UniformGrid? _aiuCards;
     Grid? _aiuChoose;
     string? _aiuBuiltFor;
-    readonly DispatcherTimer _aiuTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
+    readonly DispatcherTimer _aiuTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
     bool _aiuWired, _aiuQueued;
     long _aiuScanAfter;
-    (AiLimits.State? Claude, AiLimits.State? ChatGpt, AiLimits.Cost? Cost, long Minute) AiuSnapshot() =>
+    (AiLimits.State? Claude, AiLimits.State? ChatGpt, UsageLedger.Entry[]? Cost, long Minute) AiuSnapshot() =>
         (AiLimits.Shown("claude") ? AiLimits.Cached("claude") : null,
          AiLimits.Shown("chatgpt") ? AiLimits.Cached("chatgpt") : null,
-         AiLimits.CostNow, DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute);
-    (AiLimits.State?, AiLimits.State?, AiLimits.Cost?, long) _aiuDrawn;
+         AiLimits.Rows, DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute);
+    (AiLimits.State?, AiLimits.State?, UsageLedger.Entry[]?, long) _aiuDrawn;
 
     Color AiuInk => Skin.Lit;
     Color AiuSoft => Skin.Label;
@@ -70,9 +70,9 @@ public partial class NotchWindow
         foreach (var (id, _) in AiLimits.Providers)
             if (AiLimits.Shown(id)) Observe(AiLimits.ReadAsync(id));
 
-        if (AiLimits.Shown("claude") && Environment.TickCount64 >= _aiuScanAfter)
+        if (Environment.TickCount64 >= _aiuScanAfter)
         {
-            _aiuScanAfter = Environment.TickCount64 + 55_000;
+            _aiuScanAfter = Environment.TickCount64 + 12_000;
             Observe(AiLimits.CostAsync());
         }
         Schedule();
@@ -157,7 +157,7 @@ public partial class NotchWindow
         if (shown.Count == 0)
         {
             _aiuCards.Columns = 1;
-            _aiuCards.Children.Add(AiuEmpty(Loc.T("Pixo reads the Claude Code and Codex sign-ins on this PC, and nothing else. None is here yet: sign in to one of them, or pick one in Choose.")));
+            _aiuCards.Children.Add(AiuEmpty(Loc.T("Limits need Claude or Codex. Open Cost for usage from other providers.")));
             return;
         }
         // the provider closest to a limit first
@@ -186,16 +186,14 @@ public partial class NotchWindow
         var body = new StackPanel();
 
         var titleRow = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
-        if (id == "claude" && r != null && AiLimits.CostNow is { } spent)
+        var rows = AiLimits.Rows?.Where(e => e.Provider == id && e.Day >= DateTime.Today.AddDays(-6)).ToArray() ?? [];
+        var daily = UsageLedger.Sum(rows.Where(e => e.Day == DateTime.Today));
+        if (r != null && daily.Tokens > 0)
         {
-            // the limits fill the card: today's cost waits on the title row, the week in its tooltip
-            var today = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            today.Children.Add(AiuText(spent.TodayUsd.ToString("$#,0.00", System.Globalization.CultureInfo.InvariantCulture), 12, AiuInk, mono: true, weight: FontWeights.Medium));
-            today.Children.Add(AiuText(Loc.T("today"), 10.5, AiuSoft).Also(t => t.Margin = new Thickness(5, 1, 0, 0)));
-            today.ToolTip = string.Format(Loc.T("{0} tokens"), AiuTokens(spent.TodayTokens)) + "\n"
-                + string.Format(Loc.T("{0} in 7 days · {1} tokens"), spent.WeekUsd.ToString("$#,0.00", System.Globalization.CultureInfo.InvariantCulture), AiuTokens(spent.WeekTokens));
-            DockPanel.SetDock(today, Dock.Right);
-            titleRow.Children.Add(today);
+            var meter = AiuText((daily.HasPrice && !daily.Missing ? "≈" : "") + daily.Amount, 11, AiuInk, true, FontWeights.Medium);
+            meter.ToolTip = "Today\n" + UsageTip(rows.Where(e => e.Day == DateTime.Today));
+            DockPanel.SetDock(meter, Dock.Right);
+            titleRow.Children.Add(meter);
         }
         titleRow.Children.Add(AiuText(Cap(name), _cyber ? 10 : 13, AiuInk, weight: FontWeights.SemiBold));
         if (r?.Plan is { } plan)
@@ -221,20 +219,14 @@ public partial class NotchWindow
             body.Children.Add(t);
         }
 
-        if (id == "claude" && r == null && AiLimits.CostNow is { } c)
+        if (r == null && rows.Length > 0)
         {
-            // what it cost: today's figure is the card's one big number (bigger still when there are no limits to show),
-            // the week under it in a quiet line
-            static string Usd(double v) => v.ToString("$#,0.00", System.Globalization.CultureInfo.InvariantCulture);
-            bool hero = r == null;
-            var cost = new StackPanel { Margin = new Thickness(0, hero ? 12 : 6, 0, 0), ToolTip = Loc.T("What Claude Code used on this PC, from its own logs, at Anthropic's list prices") };
-            var today = new StackPanel { Orientation = Orientation.Horizontal };
-            today.Children.Add(AiuText(Usd(c.TodayUsd), hero ? 24 : 15, AiuInk, mono: true, weight: hero ? FontWeights.Light : FontWeights.Medium));
-            today.Children.Add(AiuText(Loc.T("today"), 10.5, AiuSoft).Also(t => { t.VerticalAlignment = VerticalAlignment.Bottom; t.Margin = new Thickness(6, 0, 0, hero ? 5 : 2); }));
-            cost.Children.Add(today);
-            cost.Children.Add(AiuText(string.Format(Loc.T("{0} tokens"), AiuTokens(c.TodayTokens)), 10.5, AiuSoft, mono: true));
-            cost.Children.Add(AiuText(string.Format(Loc.T("{0} in 7 days · {1} tokens"), Usd(c.WeekUsd), AiuTokens(c.WeekTokens)), 10.5, AiuSoft, mono: true).Also(t => t.Margin = new Thickness(0, hero ? 8 : 4, 0, 0)));
-            body.Children.Add(cost);
+            var week = UsageLedger.Sum(rows);
+            body.Children.Add(AiuText("Today · " + daily.Amount, 15, AiuInk, true).Also(t => t.Margin = new Thickness(0,8,0,1)));
+            body.Children.Add(AiuText(AiuTokens(daily.Tokens) + " tokens", 10.5, AiuSoft, true));
+            body.Children.Add(AiuText("7 days · " + week.Amount, 13, AiuInk, true).Also(t => t.Margin = new Thickness(0,6,0,1)));
+            body.Children.Add(AiuText(AiuTokens(week.Tokens) + " tokens · estimate", 10.5, AiuSoft, true));
+            body.ToolTip = UsageTip(rows);
         }
 
         var card = new Border
@@ -400,7 +392,7 @@ public partial class NotchWindow
         _aiuChoose.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         _aiuCards.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (_aiuAlt != null && on) _aiuAlt.Visibility = Visibility.Collapsed;
-        if (!on) { AiuRenderCards(); AiuRefresh(); return; }
+        if (!on) { _aiuScanAfter = 0; AiuRenderCards(); AiuRefresh(); return; }
         Border CheckBoxFrame(TextBlock mark)
         {
             mark.FontSize = 10;
@@ -411,18 +403,21 @@ public partial class NotchWindow
                 Width = 16, Height = 16, Margin = new Thickness(0, 0, 8, 0),
             };
         }
-        var list = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        list.Children.Add(AiuText(Loc.T("Show the limits of"), 12, AiuInk, weight: FontWeights.SemiBold).Also(t => t.Margin = new Thickness(0, 0, 0, 6)));
-        foreach (var (id, name) in AiLimits.Providers)
+        var list = new StackPanel();
+        var heading = AiuText(Loc.T("AI usage"), 12, AiuInk, weight: FontWeights.SemiBold);
+        heading.VerticalAlignment = VerticalAlignment.Top;
+        heading.Margin = new Thickness(0,8,0,0);
+        _aiuChoose.Children.Add(heading);
+        foreach (var (id, name) in AiLimits.CostProviders)
         {
             bool shown = AiLimits.Shown(id), found = AiLimits.Found(id);
             var check = new TextBlock { Text = shown ? "" : "", FontFamily = (FontFamily)FindResource("IconFont"), Foreground = Frozen(AiuAcc), VerticalAlignment = VerticalAlignment.Center };
-            var row = new Grid { Height = 28, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var row = new Grid { Height = 24, Background = Brushes.Transparent, Cursor = Cursors.Hand };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.Children.Add(CheckBoxFrame(check));
             var label = AiuText(name, 11.5, AiuInk);
-            var sub = AiuText(found ? Loc.T("signed in on this PC") : Loc.T("not found on this PC"), 11, AiuSoft);
+            var sub = AiuText(found ? (id is "claude" or "chatgpt" ? "Detected" : "Detected · Cost") : Loc.T("not found on this PC"), 11, AiuSoft);
             var texts = new DockPanel { Children = { label, sub.Also(s => { s.Margin = new Thickness(8, 1, 4, 0); s.HorizontalAlignment = HorizontalAlignment.Right; }) } };
             Grid.SetColumn(texts, 1);
             row.Children.Add(texts);
@@ -460,6 +455,6 @@ public partial class NotchWindow
         done.VerticalAlignment = VerticalAlignment.Top;
         _aiuChoose.Children.Add(done);
         Panel.SetZIndex(done, 1);
-        _aiuChoose.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
+        _aiuChoose.Children.Add(new ScrollViewer { Margin = new Thickness(0,32,0,0), Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
     }
 }

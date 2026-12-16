@@ -378,7 +378,7 @@ public partial class NotchWindow
     void Search(bool merge)
     {
         string q = _launchBox?.Text ?? "";
-        var plan = merge && _lastPlan != null && _lastPlan.Query == q ? _lastPlan : ComputePlan(q, _searchAsked);
+        var plan = merge && _lastPlan != null && _lastPlan.Gen == _searchAsked && _lastPlan.Query == q ? _lastPlan : ComputePlan(q, _searchAsked);
         ApplyPlanTimed(plan, merge);
     }
 
@@ -391,7 +391,7 @@ public partial class NotchWindow
     void ApplyPlan(SearchPlan plan, bool merge)
     {
         if (_launchBox == null || _launchList == null || _launchStarters == null || _launchHint == null || _launchScroll == null) return;
-        if (_chatMode) return; // the chat has the panel
+        if (_chatMode || plan.Gen != _searchAsked || plan.Query != _launchBox.Text) return;
         _searchDone = _searchAsked;
         _lastPlan = plan;
         if (!merge) _renderAll = false;
@@ -426,6 +426,22 @@ public partial class NotchWindow
         if (q.TrimStart().StartsWith("desktop:", StringComparison.OrdinalIgnoreCase))
         {
             DesktopResults(q.TrimStart()[8..].Trim());
+            return;
+        }
+        // A message body can contain command words or links. Keep it local, out of
+        // search providers, clipboard matching and launcher history.
+        if (CommandScope.IsMessage(q) || CommandScope.IsRetry(q))
+        {
+            _hits.Add(new Hit("Ask AI", _settings.AiChat ? "Review in Pixo before sending" : "Enable AI chat first",
+                "\uE8BD", null, () =>
+                {
+                    if (!_settings.AiChat) { Nudge(); return; }
+                    EnterChat(null, resume: true);
+                    EditMessage(q);
+                }, Key: "local|message"));
+            _launchSel = 0;
+            RenderHits(animate: !merge);
+            SetGhost(null);
             return;
         }
         EnsureFileIndex();
@@ -473,7 +489,7 @@ public partial class NotchWindow
             _ws.Inside = _settings.SearchInsideFiles;
             _ws.NamesToo = !_fileIndex.Ready;
             if (!string.Equals(_wsAsked, terms, StringComparison.Ordinal)) { _wsAsked = terms; _ws.Query(terms); }
-            foreach (var item in _wsItems)
+            foreach (var item in _wsItems.Where(_ => _wsAnswered == terms))
             {
                 if (IsShortcut(item.Path) && !OnDesktop(item.Path)) continue;
                 if (FileIndex.IsJunk(item.Name, item.Folder)) continue;
@@ -484,7 +500,7 @@ public partial class NotchWindow
                 if (s <= 0 && !inside) continue; // an older answer that no longer fits
                 if (inside) s = 170;
                 if (!item.Folder && DateTime.Now - item.Modified < TimeSpan.FromDays(14)) s += 30; // recent work first
-                Offer(EntryHit(e, terms, item, inside ? terms.Trim() : null), s + DesktopLift(e) + _index.Habit(e) + (_settings.SearchLearn ? _index.PickBoost(q, e) : 0));
+                Offer(EntryHit(e, terms, item, inside ? terms.Trim() : null), LauncherIndex.Ranked(e, terms, s, DesktopLift(e) + (_settings.SearchLearn ? _index.Habit(e) + _index.PickBoost(q, e) : 0)));
             }
         }
 
@@ -512,7 +528,8 @@ public partial class NotchWindow
             .GroupBy(x => x.Hit.Section ?? "")
             .Select(g => (Name: g.Key, Lines: g.OrderByDescending(x => x.Score).Take(filter != null ? 30 : SectionCap(g.Key)).ToList()))
             .Select(g => (g.Name, g.Lines, Best: g.Lines[0].Score))
-            .OrderBy(g => SectionRank(g.Name))
+            .OrderByDescending(g => g.Best >= 2000)
+            .ThenBy(g => SectionRank(g.Name))
             .ThenByDescending(g => g.Best)
             .ToList();
         double best = sections.Count > 0 ? sections.Max(g => g.Best) : 0;
@@ -534,7 +551,7 @@ public partial class NotchWindow
             ? new Hit(OpenRouter.HasKey ? $"Ask AI “{query}”" : "Ask AI · set it up", OpenRouter.HasKey ? "Answers here, and can do things on your PC  ·  Shift+Enter" : "A free OpenRouter key, pasted once",
                 "\uE8BD", null, () => EnterChat(query), Section: "AI", Key: "ai|ask")
             : null;
-        if (ai != null && (question && best < 650 || filter != null && pool.Count == 0)) { _hits.Insert(understoodCount, ai with { Section = null }); ai = null; }
+        if (ai != null && filter == null && question && best < 650) { _hits.Insert(understoodCount, ai with { Section = null }); ai = null; }
         if (ask != null && question && best < 650) { _hits.Add(ask with { Section = null }); ask = null; }
 
         foreach (var s in sections)
@@ -975,7 +992,7 @@ public partial class NotchWindow
 
     void Run(int index, bool reveal)
     {
-        if (index < 0 || index >= _hits.Count || _launchBox == null) return;
+        if (index < 0 || index >= _hits.Count || _launchBox == null || !SearchCurrent) return;
         var h = _hits[index];
         string typed = _launchBox.Text;
         var picked = _actionsFor?.Entry ?? h.Entry;
@@ -984,7 +1001,7 @@ public partial class NotchWindow
         if (reveal && h.Reveal != null) { CloseLauncher(giveBack: false); h.Reveal(); }
         else h.Run();
         // it did something (the search closed): remember what was typed, and what it meant
-        if (!_launcherOpen)
+        if (!_launcherOpen && h.Key != "local|message")
         {
             if (picked != null && _settings.SearchLearn) _index.Picked(typed, picked);
             if (_settings.SearchRecent) _index.Searched(typed);
@@ -995,14 +1012,25 @@ public partial class NotchWindow
     void OpenTarget(string target)
     {
         CloseLauncher(giveBack: false);
+        if (!StartTarget(target))
+            After(200, () => ShowOsd("launcher", "", null, "Couldn't open this item", "Check that it still exists", null, seconds: 2.2));
+    }
+
+    static bool StartTarget(string target)
+    {
         try
         {
             if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                 Process.Start(new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true });
             else
                 Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            return true;
         }
-        catch (Exception ex) { AppLog.Write("launcher: " + ex.Message); }
+        catch (Exception ex)
+        {
+            AppLog.Write("launcher: " + ex.GetType().Name);
+            return false;
+        }
     }
 
     /// <summary>A sum or a conversion: the result goes to the clipboard (and into its history), with a nod.</summary>

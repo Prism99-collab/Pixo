@@ -59,7 +59,7 @@ public partial class NotchWindow
                 Point? unique = null;
                 foreach (var (el, kind, name) in Elements(hwnd))
                 {
-                    if (kind != "list item") continue;
+                    if (kind is not ("list item" or "data item") || !el.Cached.IsEnabled) continue;
                     bool match = channel ? SwitcherChannel.Match(name) is { Success: true } c && Same(c.Groups["n"].Value) && ChatGuard.SameName(c.Groups["server"].Value, ChatGuard.Destination(who).Server ?? "")
                         : group ? SwitcherGroup.Match(name) is { Success: true } g && Same(g.Groups["n"].Value)
                         : SwitcherPerson.Match(name) is { Success: true } p && (Same(p.Groups["n"].Value) || p.Groups["u"].Success && Same(p.Groups["u"].Value));
@@ -77,15 +77,38 @@ public partial class NotchWindow
     }
 
     /// <summary>The app's main window, in front: restored if it was minimized, started (or brought back from the tray) if no window was showing.</summary>
-    async Task<IntPtr> AppWindowAsync(string app, string key)
+    async Task<IntPtr> AppWindowAsync(string app, string key, Func<bool>? ready = null)
     {
-        var hwnd = FindUiWindow(key);
+        IntPtr Find()
+        {
+            if (ready == null) return FindUiWindow(key);
+            var windows = RunningWindows(key).Where(w => ChatGuard.AppProcess(key,
+                System.IO.Path.GetFileNameWithoutExtension(w.Path))).ToList();
+            return windows.Count == 1 ? windows[0].Hwnd : IntPtr.Zero;
+        }
+        var hwnd = Find();
         bool waking = false;
         if (hwnd == IntPtr.Zero)
         {
             // closed to the tray, or not running: starting it brings its window back
-            try { await ToolDo("open " + app); } catch { }
-            for (int i = 0; i < 40 && hwnd == IntPtr.Zero; i++) { await Task.Delay(250); hwnd = FindUiWindow(key); }
+            if (ready != null)
+            {
+                if (!ready() || RunningWindows(key).Count != 0) return IntPtr.Zero;
+                // Never use fuzzy launcher ranking or the web to choose a messaging app.
+                var targets = _index.Entries.Where(e => e.Kind == LauncherIndex.Kind.App &&
+                    (e.Name.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                    key == "teams" && e.Name.Equals("Microsoft Teams", StringComparison.OrdinalIgnoreCase)))
+                    .Select(e => e.Target).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+                if (targets.Count != 1) return IntPtr.Zero;
+                if (!StartTarget(targets[0])) return IntPtr.Zero;
+            }
+            else try { await ToolDo("open " + app); } catch { }
+            for (int i = 0; i < 40 && hwnd == IntPtr.Zero; i++)
+            {
+                await Task.Delay(250);
+                if (ready != null && !ready()) return IntPtr.Zero;
+                hwnd = Find();
+            }
             waking = true;
         }
         if (hwnd == IntPtr.Zero) return IntPtr.Zero;
@@ -129,7 +152,7 @@ public partial class NotchWindow
     {
         var el = AutomationElement.FocusedElement;
         return el != null && FocusInside(hwnd, el) &&
-            (SearchBoxName.IsMatch(el.Current.Name ?? "") || Regex.IsMatch(el.Current.Name ?? "", @"^(where would you like to go|quick switcher|jump to|où voulez-vous aller|aller à)", RegexOptions.IgnoreCase))
+            (SearchBoxName.IsMatch(el.Current.Name ?? "") || Regex.IsMatch(el.Current.Name ?? "", @"^(where would you like to go|quick switcher|jump to|où (?:veux-tu|voulez-vous|souhaites-tu|souhaitez-vous) aller|aller à|sélecteur rapide)", RegexOptions.IgnoreCase))
             && ChatGuard.MatchesDraft(DraftOf(el), expected);
     }, false);
 
@@ -139,7 +162,7 @@ public partial class NotchWindow
         {
             if (!AtChat(hwnd) || !GetWindowRect(hwnd, out var wr)) return null;
             double w = wr.Right - wr.Left, h = wr.Bottom - wr.Top;
-            var els = Elements(hwnd);
+            var els = Elements(hwnd, fullNames: true);
             var fields = els.Where(e => e.Kind is "edit" or "document" && MessageBoxName.IsMatch(e.Name)
                 && e.El.Cached.IsEnabled && e.El.Cached.BoundingRectangle is var r
                 && r.Height < h * .4 && r.Width > w * .08 && r.Top > wr.Top + h * .35
@@ -154,7 +177,7 @@ public partial class NotchWindow
                 if (!ChatGuard.ComposerMatches(label, who)) return null;
                 if (key == "discord")
                 {
-                    if (!ChatGuard.DiscordTitle(title, who)) return null;
+                    if (!ChatGuard.DiscordConversation(title, label, who)) return null;
                 }
                 else
                 {
@@ -192,21 +215,28 @@ public partial class NotchWindow
         if (!Ready() || who.Trim().Length == 0 || who.Any(char.IsControl) || string.IsNullOrWhiteSpace(text)) return SendResult.Failed;
         if (key is not ("discord" or "whatsapp" or "slack" or "teams" or "telegram" or "signal" or "messenger" or "skype"))
             return Fallback();
-        var hwnd = await AppWindowAsync(key, key);
+        var hwnd = await AppWindowAsync(key, key, Ready);
         if (!Ready() || !AtChat(hwnd)) return Fallback();
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (!ChatGuard.AppProcess(key, System.IO.Path.GetFileNameWithoutExtension(ProcessPathById(pid)))) return Fallback();
+        bool Present() => Ready() && AtChat(hwnd) && GetWindowThreadProcessId(hwnd, out uint current) != 0 && current == pid;
+        if (!Present()) return Fallback();
         ReleaseHeldKeys();
-        bool Present() => Ready() && AtChat(hwnd);
         if (key == "discord" && who.TrimStart().StartsWith('#') && ChatGuard.Destination(who).Server == null)
             return Fallback();
-        bool already = key == "discord" ? ChatGuard.DiscordTitle(WindowTitle(hwnd), who)
-            : await ComposerAsync(hwnd, key, who, text, false) != null;
+        bool already = await ComposerAsync(hwnd, key, who, text, false) != null;
+        if (!already && key == "discord" && ChatGuard.DiscordTitle(WindowTitle(hwnd), who))
+            already = true; // already at the target, wait for the composer instead of opening search
         if (!already && key is "discord" or "slack" or "whatsapp" or "teams")
         {
             if (!Present()) return Fallback();
             PressCombo(key == "whatsapp" ? "ctrl+f" : "ctrl+k");
-            await Task.Delay(400, stop);
+            await Task.Delay(180, stop);
             string query = key == "discord" ? DiscordQuery(who) : who.TrimStart('@', '#');
-            if (query.Length == 0 || !await SearchFocused(hwnd, "") || !Present()) return Fallback();
+            if (query.Length == 0) return Fallback();
+            for (int i = 0; i < 9 && Present() && !await SearchFocused(hwnd, ""); i++)
+                await Task.Delay(150, stop);
+            if (!Present() || !await SearchFocused(hwnd, "") || !Present()) return Fallback();
             TypeText(query);
             await Task.Delay(700, stop);
             Point? spot = key == "discord" ? await DiscordResultAsync(hwnd, who)
@@ -229,6 +259,11 @@ public partial class NotchWindow
     static async Task<SendResult> ComposeAsync(IntPtr hwnd, string key, string? who, string text, Func<bool> ready, Func<SendResult> fallback)
     {
         var initial = await ComposerAsync(hwnd, key, who, text, false);
+        for (int i = 0; initial == null && i < 5 && ready(); i++)
+        {
+            await Task.Delay(180);
+            if (ready()) initial = await ComposerAsync(hwnd, key, who, text, false);
+        }
         if (initial == null || !ChatGuard.MatchesDraft(initial.Draft, "") || !ready()) return fallback();
         Click((int)initial.Center.X, (int)initial.Center.Y);
         await Task.Delay(160);
@@ -253,7 +288,7 @@ public partial class NotchWindow
             !await InspectChat(() => Automation.Compare(target.Element, current.Element), false) || !ready()) return SendResult.Typed;
         if (SendInput(2, [InKey(0x0D, false), InKey(0x0D, true)], System.Runtime.InteropServices.Marshal.SizeOf<In>()) != 2)
             return SendResult.Unconfirmed;
-        for (int attempt = 0; attempt < 2; attempt++)
+        for (int attempt = 0; attempt < 4; attempt++)
         {
             await Task.Delay(450);
             if (!ready()) break;

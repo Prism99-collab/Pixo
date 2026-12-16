@@ -7,6 +7,16 @@ internal static class ChatGuard
 {
     static string Normalize(string text) => Regex.Replace(Regex.Replace(text.Trim(), @"\s+", " "), @"\s*,\s*", ", ");
 
+    public static bool AppProcess(string app, string? exe) => (app, exe?.ToLowerInvariant()) switch
+    {
+        ("discord", "discord" or "discordptb" or "discordcanary") => true,
+        ("teams", "teams" or "ms-teams" or "msteams") => true,
+        ("whatsapp", "whatsapp" or "whatsapp.root") => true,
+        ("telegram", "telegram" or "telegramdesktop") => true,
+        ("slack" or "signal" or "messenger" or "skype" or "zoom", var process) => process == app,
+        _ => false
+    };
+
     public static bool SameName(string actual, string expected)
     {
         string a = Normalize(actual), b = Normalize(expected);
@@ -35,6 +45,19 @@ internal static class ChatGuard
         return parts.Length == 2 && (parts[0].StartsWith('@') || name.Contains(','));
     }
 
+    public static bool DiscordConversation(string title, string label, string recipient)
+    {
+        if (!ComposerMatches(label, recipient)) return false;
+        if (DiscordTitle(title, recipient)) return true;
+        // Some builds omit @ in the title. Require an explicit @name in the
+        // composer as an independent identity check in that case.
+        if (recipient.StartsWith('#') || recipient.Contains(',')) return false;
+        var named = Regex.Match(label.Trim(), @"^(?:message|envoyer un message à|send a message to)\s+(@.+)$", RegexOptions.IgnoreCase);
+        var parts = Regex.Split(Regex.Replace(title.Trim(), @"^\(\d+\)\s*", ""), @"\s+[|\-–—]\s+");
+        return named.Success && SameName(named.Groups[1].Value, recipient) && parts.Length == 2 &&
+            SameName(parts[0], recipient) && parts[1].Equals("Discord", StringComparison.OrdinalIgnoreCase);
+    }
+
     // Thread panes and the main conversation can have different recipients in the same window.
     public static bool ComposerMatches(string label, string recipient)
     {
@@ -50,5 +73,5 @@ internal static class ChatGuard
 
     public static bool SendRequested(string request) =>
         !Regex.IsMatch(request, @"\b(don['’]?t|do not|never|without|not yet|draft|unsent|how (do|can|to)|ne pas|n['’]envoie pas|brouillon)\b", RegexOptions.IgnoreCase)
-        && Regex.IsMatch(request.Trim(), @"(?:^|[.!?,]\s*|\b(?:please|can you|could you|would you|go ahead and|peux-tu|tu peux|and)\s+)(?:send|message|msg|dm|text|tell|reply|post|ping|envoie|envoyer|envoi|dis[- ]lui|réponds|reponds|b3at|sift|seft|ab3at|siftlo|b3atlo)\b", RegexOptions.IgnoreCase);
+        && Regex.IsMatch(request.Trim(), @"(?:^|[.!?,]\s*|\b(?:please|can you|could you|would you|go ahead and|peux-tu|tu peux|and)\s+)(?:send(?!\s+me\b)|message(?!\s+history\b)|msg|dm|text(?!\s+size\b)|tell(?!\s+(?:me|us|a story)\b)|reply|post|ping|envoie|envoyer|envoi|dis[- ]lui|réponds|reponds|b3at|sift|seft|ab3at|siftlo|b3atlo)\b", RegexOptions.IgnoreCase);
 }

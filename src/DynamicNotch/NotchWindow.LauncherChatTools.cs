@@ -60,7 +60,6 @@ public partial class NotchWindow
       {"type":"function","function":{"name":"run_powershell","description":"Run a PowerShell script on this PC and get its output. For anything Windows can do that the other tools don't cover: settings, system info, processes, services, files in bulk, network, apps (winget), registry reads. Prefer one clear script. Risky scripts are shown to the user to approve first.","parameters":{"type":"object","properties":{"script":{"type":"string","description":"PowerShell code"},"why":{"type":"string","description":"In a few words, what it does (shown to the user)"}},"required":["script","why"]}}},
       {"type":"function","function":{"name":"youtube","description":"Find real YouTube videos or live streams (titles, channels, real links) and open the best one. live: true for live streams. open: false to only list them. Use it for any video, clip, stream or 'watch' request. Never write a YouTube link yourself: only links this returns are real.","parameters":{"type":"object","properties":{"query":{"type":"string"},"live":{"type":"boolean"},"open":{"type":"boolean"}},"required":["query"]}}},
       {"type":"function","function":{"name":"play_music","description":"Play a song, artist, album, playlist, podcast or video in one step, and it's checked that it started. where: 'spotify' (opens Spotify on the search and plays the top result), 'youtube' (opens and plays the first video), or empty to pick (Spotify when it's installed). Always use this to play something: never open the app and click through it with use_app.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"What to play, as you'd search it: 'lofi beats', 'Daft Punk Get Lucky', 'chill jazz playlist'"},"where":{"type":"string","enum":["","spotify","youtube","liked"],"description":"liked = the user's Liked Songs / favourites on Spotify (query can be empty)"}},"required":["query"]}}},
-      {"type":"function","function":{"name":"send_message","description":"Send a message to someone in a chat app (Discord, WhatsApp, Teams, Slack, Telegram, Messenger, also when open in the browser). It opens the conversation, types in the real message box, sends, and checks the message is in the chat. Only when the user asked to send something. Always use this for messages, never use_app type.","parameters":{"type":"object","properties":{"app":{"type":"string","description":"discord, whatsapp, teams, slack, telegram..."},"to":{"type":"string","description":"The person, group or channel; empty for the conversation already open"},"text":{"type":"string","description":"The message, exactly as the user wants it"}},"required":["app","text"]}}},
       {"type":"function","function":{"name":"see_screen","description":"Take a picture of the whole screen and look at it (what's open, what's shown). Use it whenever the user asks what's on their screen, or you need to see something no tool can read.","parameters":{"type":"object","properties":{}}}},
       {"type":"function","function":{"name":"use_app","description":"Work any open app like a person, with its own buttons, boxes and lists (normal apps, browsers and web-based apps like Discord, Teams, WhatsApp, Spotify, Settings). action: 'look' lists what's on screen in the app, numbered (buttons, text boxes, list items, tabs, links) plus the text shown; 'click' presses one (target = its number from the last look, or its name); 'type' types text (target = the box's number or name, or leave it empty to type where the cursor is); 'keys' presses keys or shortcuts in order (text = 'ctrl+k' or 'ctrl+k, enter'); 'scroll' (text = up or down); 'see' gives you a picture of the window to check with your own eyes; 'focus' brings it to the front. Work in small steps and look or see after each action that changes something.","parameters":{"type":"object","properties":{"app":{"type":"string","description":"The app's name (discord, chrome, spotify, settings...); it must be open"},"action":{"type":"string","enum":["look","click","type","keys","scroll","see","focus"]},"target":{"type":"string","description":"For click/type: the number from the last look, or the name on it"},"text":{"type":"string","description":"For type: the text. For keys: the keys. For scroll: up or down"}},"required":["app","action"]}}},
       {"type":"function","function":{"name":"manage_window","description":"Focus, minimise, maximise, restore or close an app's windows.","parameters":{"type":"object","properties":{"app":{"type":"string","description":"The app's name, e.g. 'chrome', 'word', 'discord'"},"action":{"type":"string","enum":["focus","minimize","maximize","restore","close"]}},"required":["app","action"]}}},
@@ -82,9 +81,32 @@ public partial class NotchWindow
         JsonNode? args;
         try { args = JsonNode.Parse(argsJson.Length > 0 ? argsJson : "{}"); } catch { return "Error: the arguments weren't valid JSON."; }
         string Arg(string k) => args?[k]?.ToString() ?? "";
+        if (cancel.IsCancellationRequested || _actionStopped) return "Error: this action has stopped. Do not retry.";
+        if (args is not JsonObject) return "Error: the action requires named arguments.";
+        if (name == "send_message" || UserAskedToSend && CommandScope.ChangesPc(name, Arg("action")))
+            return "Error: For a message, ask for the exact instruction: tell @name on Discord: message. Do not switch tools.";
+        if (CommandScope.ChangesPc(name, Arg("action")))
+        {
+            if (MemoryTools.Contains(name) ? !_settings.AiMemory : !_settings.AiTools) return "Error: this tool is disabled.";
+            if ((name == "play_music" || name == "do_on_pc" && CommandScope.MayPlay(Arg("command"))) &&
+                !CommandScope.MayPlay(_chatLastUser))
+                return "Error: playback was not requested. Do not try another tool.";
+            // Only literal local commands bypass review. A generated desktop action may
+            // have come from stale history or untrusted content in a tool response.
+            if (name is "use_app" or "manage_window" && string.IsNullOrWhiteSpace(Arg("app")))
+                return "Error: name the exact app instead of reusing a previous window.";
+            bool reviewButton = name == "use_app" && Arg("action") is "click" or "press" or "open" or "select";
+            if (!reviewButton && name is ("use_app" or "manage_window" or "open" or "do_on_pc" or "play_music" or "youtube" or "clipboard"
+                or "write_file" or "undo_last" or "add_note" or "create_image" or "notify" or "notch_page"))
+            {
+                string detail = string.Join("\n", args!.AsObject().Select(p => p.Key + ": " + p.Value));
+                if (await ConfirmInChat("Review this step · " + name.Replace('_', ' '), detail, cancel, once: true) == 0 ||
+                    cancel.IsCancellationRequested) return "The user declined this action. Stop here.";
+            }
+        }
         switch (name)
         {
-            case "do_on_pc": return await ToolDo(Arg("command"));
+            case "do_on_pc": return await ToolDo(Arg("command"), cancel);
             case "find_files": return await ToolFind(Arg("query"));
             case "read_file": return await Task.Run(() => ReadAnyText(ExpandPath(Arg("path"))));
             case "list_folder":
@@ -191,9 +213,8 @@ public partial class NotchWindow
             case "pc_status": return PcStatus();
             case "notch_data": return NotchData(Arg("what"), Arg("filter"));
             case "run_powershell": return await RunPowerShell(Arg("script"), Arg("why"), cancel);
-            case "manage_window": return ManageWindow(Arg("app"), Arg("action"));
+            case "manage_window": return await ManageWindow(Arg("app"), Arg("action"), cancel);
             case "use_app": return await UseApp(Arg("app"), Arg("action"), Arg("target"), Arg("text"), cancel);
-            case "send_message": return await SendMessage(Arg("app"), Arg("to"), Arg("text"), cancel);
             case "see_screen":
             {
                 var shot = await CaptureScreen();
@@ -250,7 +271,7 @@ public partial class NotchWindow
     }
 
     /// <summary>The notch's own commands, the same ones the search understands, done at once.</summary>
-    async Task<string> ToolDo(string command)
+    async Task<string> ToolDo(string command, CancellationToken cancel = default)
     {
         var list = LauncherIntent.Parse(command, DateTime.Now);
         if (list.Count == 0) return "Not understood as a command. Use the plain forms from the tool's examples, one step at a time.";
@@ -259,7 +280,8 @@ public partial class NotchWindow
         var undos = new List<Func<string>>();
         foreach (var t in list)
         {
-            if (t.Kind is Do.Power or Do.Sleep && !asked) { said.Add("Skipped (the user didn't ask to " + (t.Kind == Do.Sleep ? "sleep" : "power off") + ")"); continue; }
+            cancel.ThrowIfCancellationRequested();
+            if (t.Kind is Do.Power or Do.Sleep && !asked) { said.Add("Skipped (the user didn't ask to " + (t.Kind == Do.Sleep ? "sleep" : "power off") + ")"); break; }
             if (t.Kind == Do.Reminders)
             {
                 said.Add(_reminders.Count == 0 ? "No reminders" : string.Join("; ", _reminders.Select(r => $"{r.Text} at {r.At:ddd d MMM HH:mm}")));
@@ -267,9 +289,33 @@ public partial class NotchWindow
             }
             var v = Describe(t);
             if (v.Done) { said.Add(v.Title + ": already so (" + v.Detail + ")"); continue; }
-            if (!v.Ready) { said.Add(v.Title + ": couldn't (" + v.Detail + ")"); continue; }
-            var undo = UndoFor(t, _reminders.ToList());
+            if (!v.Ready) { said.Add(v.Title + ": couldn't (" + v.Detail + ")"); break; }
+            if (t.Kind == Do.Open || t.Kind == Do.Close && t.Op != "force")
+            {
+                string result = t.Kind == Do.Open ? await OpenForChat(t, undos, cancel)
+                    : await ManageWindow(t.Text!, "close", cancel);
+                if (result.StartsWith("Error")) { said.Add(v.Title + ": couldn't (" + result[7..] + ")"); break; }
+                said.Add(result);
+                continue;
+            }
+            if (t.Kind == Do.Close)
+            {
+                var wins = ExactWindows(t.Text!);
+                if (wins.Count != 1 || !Regex.IsMatch(_chatLastUser, @"\b(?:force[- ]?(?:quit|close)|kill)\b", RegexOptions.IgnoreCase))
+                { said.Add("Error: force-quit requires an explicit request for a single exact app."); break; }
+                var w = wins[0];
+                if (await ConfirmInChat("Force-quit " + w.Name, "Unsaved work will be lost.\n" + w.Path, cancel, once: true) == 0)
+                    return "The user declined this action.";
+                cancel.ThrowIfCancellationRequested();
+                string status = await Execute(t, (w.Hwnd,w.Pid)) ?? "Error: window not found.";
+                said.Add(status);
+                if (status.StartsWith("Error")) break;
+                continue;
+            }
+            var before = _reminders.ToList();
+            var undo = t.Kind == Do.Remind ? null : UndoFor(t, before);
             string? r = await Execute(t);
+            if (t.Kind == Do.Remind) undo = UndoFor(t, before);
             if (undo != null) undos.Add(undo);
             if (t.Kind == Do.Volume) RefreshVolume();
             said.Add("Done: " + (r is { Length: > 0 } ? r : v.Title));
@@ -282,7 +328,7 @@ public partial class NotchWindow
     {
         if (query.Trim().Length == 0) return "Error: empty query.";
         EnsureFileIndex();
-        var plan = await Task.Run(() => ComputePlan(query, -1));
+        var plan = await Task.Run(() => ComputePlan(query, -1, literal: true));
         var entries = plan.Entries.Select(x => (x.E, x.S)).Concat(plan.Files.Select(x => (x.E, x.S)))
             .OrderByDescending(x => x.S).Select(x => x.E).DistinctBy(e => e.Target, StringComparer.OrdinalIgnoreCase).Take(15).ToList();
         Found(entries.Where(e => e.Kind is LauncherIndex.Kind.File or LauncherIndex.Kind.Folder or LauncherIndex.Kind.App && !e.Target.StartsWith("shell:") || e.Kind == LauncherIndex.Kind.App)
@@ -300,7 +346,7 @@ public partial class NotchWindow
                 }
                 return $"[{kind}] {e.Name} — {e.Target}{when}";
             }).ToList();
-        if (!_fileIndex.Ready) lines.Add("(The notch is still reading the drives: more files may appear later.)");
+        if (_settings.SearchWholePc && !_fileIndex.Ready) lines.Add("(The notch is still reading the drives: more files may appear later.)");
         return lines.Count == 0 ? "Nothing found." : string.Join("\n", lines);
     }
 
@@ -348,12 +394,16 @@ public partial class NotchWindow
         if (script.Trim().Length == 0) return "Error: empty script.";
         // typing through PowerShell lands in whatever window is in front: never (send_message and use_app check where they type)
         if (Regex.IsMatch(script, @"SendKeys|SendWait|keybd_event|SendInput|AppActivate|WScript\.Shell", RegexOptions.IgnoreCase))
-            return "Error: typing into apps through PowerShell isn't allowed (it can type into the wrong window). Use send_message for messages, use_app for anything else.";
-        if (NeedsOk(script, out string kinds))
+            return "Error: typing into apps through PowerShell isn't allowed (it can type into the wrong window). Ask for an explicit recipient and message in chat.";
+        // Keep the user's command policy for explicit PowerShell requests. Any script
+        // the model chose as its own route must be reviewed in full for this step.
+        bool generated = !Regex.IsMatch(_chatLastUser, @"\b(?:powershell|pwsh)\b", RegexOptions.IgnoreCase);
+        bool ask = NeedsOk(script, out string kinds);
+        if (generated || ask)
         {
-            int ok = await ConfirmInChat(why.Trim().Length > 0 ? why.Trim() : "Run a command", script, cancel);
-            if (ok == 0) return "The user declined: it was not run. Don't retry it another way; say what you'd need instead.";
-            if (ok == 2) Trust(kinds);
+            int ok = await ConfirmInChat(why.Trim().Length > 0 ? why.Trim() : "Run a command", script, cancel, once: generated);
+            if (ok == 0) return "The user declined: it was not run.";
+            if (!generated && ok == 2) Trust(kinds);
         }
         if (cancel.IsCancellationRequested) return "Cancelled by the user.";
         return await Task.Run(() =>
@@ -387,30 +437,91 @@ public partial class NotchWindow
         });
     }
 
-    string ManageWindow(string app, string action)
+    async Task<string> OpenForChat(LauncherIntent.Intent t, List<Func<string>> undos, CancellationToken cancel)
     {
-        if (app.Trim().Length == 0) return "Error: which app?";
-        var wins = RunningWindows(app);
-        if (wins.Count == 0) return $"No open window for “{app}”.";
-        foreach (var w in wins)
+        var names = t.Op == "switch" ? new List<string> { t.Text! } : OpenNames(t.Text!);
+        var results = new List<string>();
+        foreach (var name in names)
         {
-            switch (action)
+            cancel.ThrowIfCancellationRequested();
+            var windows = ExactWindows(name);
+            if (windows.Count > 1) return $"Error: several windows match {name}. Please select the one you want.";
+            if (windows.Count == 1)
             {
-                case "focus": FocusWindow(w.Hwnd); break;
-                case "minimize": Interop.Native.ShowWindow(w.Hwnd, 6); break;
-                case "maximize": Interop.Native.ShowWindow(w.Hwnd, 3); break;
-                case "restore": Interop.Native.ShowWindow(w.Hwnd, 9); break;
-                case "close": PostMessage(w.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); break;
-                default: return "Error: unknown action " + action;
+                if (!await Front(windows[0].Hwnd)) return $"Error: couldn't focus {name}.";
+                results.Add("Focused " + name);
+                continue;
             }
-            if (action == "focus") break;
+            var entry = ResolveEntry(name);
+            if (entry == null || (CommandScope.AppKey(entry.Name) != CommandScope.AppKey(name) && KnownApp(name) == null))
+                return $"Error: no exact app match for {name}. Select the item in Search.";
+            if (entry.Kind != LauncherIndex.Kind.App)
+            {
+                if (entry.Kind == LauncherIndex.Kind.File && RunsCode(entry.Target))
+                    return $"Error: select the executable in Search to run it.";
+                if (!StartTarget(entry.Target)) return $"Error: couldn't open {name}.";
+                results.Add("Asked Windows to open " + entry.Name);
+                continue;
+            }
+            if (!StartTarget(entry.Target)) return $"Error: couldn't start {name}.";
+            // Only a newly observed, unique window can be closed by this action's Undo.
+            for (int i = 0; i < 16 && windows.Count == 0; i++)
+            {
+                await Task.Delay(200, cancel);
+                windows = ExactWindows(name);
+            }
+            if (windows.Count != 1) return $"Error: asked Windows to start {name}, but couldn’t verify the window.";
+            var opened = windows[0];
+            undos.Add(() => ExactWindows(name).Any(w => w.Hwnd == opened.Hwnd && w.Pid == opened.Pid) &&
+                PostMessage(opened.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero) ? "Requested close" : "Original window unavailable");
+            results.Add("Opened " + name);
         }
-        if (action is "minimize" or "maximize")
+        return results.Count > 0 ? "Done: " + string.Join(", ",results) : "Error: no app specified.";
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsZoomed(IntPtr hwnd);
+
+    async Task<string> ManageWindow(string app, string action, CancellationToken cancel)
+    {
+        var wins = ExactWindows(app);
+        if (wins.Count != 1) return $"Error: expected one window for {app}, found {wins.Count}.";
+        var w = wins[0];
+        var hwnd = w.Hwnd;
+        cancel.ThrowIfCancellationRequested();
+        switch (action)
         {
-            var hwnds = wins.Select(w => w.Hwnd).ToList();
-            Undoable("the window", () => { foreach (var h in hwnds) Interop.Native.ShowWindow(h, 9); return "Window restored"; });
+            case "focus": return await Front(hwnd) ? $"Done: focused {w.Name}" : "Error: focus wasn't confirmed.";
+            case "minimize": Interop.Native.ShowWindow(hwnd, 6); break;
+            case "maximize": Interop.Native.ShowWindow(hwnd, 3); break;
+            case "restore": Interop.Native.ShowWindow(hwnd, 9); break;
+            case "close":
+                if (!PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero)) return "Error: couldn't request close.";
+                break;
+            default: return "Error: unknown action " + action;
         }
-        return $"Done: {action} {wins[0].Name} ({wins.Count} window{(wins.Count == 1 ? "" : "s")})";
+        for (int i = 0; i < 8; i++)
+        {
+            await Task.Delay(125, cancel);
+            bool visible = IsWindow(hwnd) && Interop.Native.IsWindowVisible(hwnd);
+            bool done = action switch
+            {
+                "close" => !visible,
+                "minimize" => visible && Interop.Native.IsIconic(hwnd),
+                "maximize" => visible && IsZoomed(hwnd),
+                _ => visible && !Interop.Native.IsIconic(hwnd) && !IsZoomed(hwnd)
+            };
+            if (!done) continue;
+            if (action is "minimize" or "maximize")
+                Undoable("the window", () =>
+                {
+                    if (!ExactWindows(app).Any(current => current.Hwnd == hwnd && current.Pid == w.Pid)) return "Window unavailable";
+                    Interop.Native.ShowWindow(hwnd, 9);
+                    return "Requested restore";
+                });
+            return $"Done: {action} {w.Name}";
+        }
+        return $"Error: {action} wasn't confirmed. Check {w.Name} before retrying.";
     }
 
     static string ExpandPath(string p)
@@ -599,7 +710,8 @@ public partial class NotchWindow
     static string ToolOutcome(string result)
     {
         if (result.StartsWith("Error")) return "failed";
-        if (result.StartsWith("The user declined")) return "not run";
+        if (result.StartsWith("The user declined") || result.StartsWith("Not run") || result.StartsWith("Cancelled")) return "not run";
+        if (result.Contains("\nError:") || result.Contains(": couldn't") || result.Contains("isn't confirmed") || result.Contains("Skipped (") || result.Contains("couldn't be started") || result.Contains("didn't load")) return "didn't work";
         string first = result.Split('\n')[0];
         if (first.StartsWith("Done: ")) return first[6..];
         return first.StartsWith("Not understood") || first.Contains("couldn't") ? "didn't work" : "done";

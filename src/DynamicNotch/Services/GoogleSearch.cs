@@ -41,15 +41,9 @@ public sealed class GoogleSearch
             _idle.Stop();
             var core = await Core();
             string url = "https://www.google.com/search?hl=en&num=" + Math.Clamp(max + 2, 5, 15) + "&q=" + Uri.EscapeDataString(query);
-            await Go(core, url, cancel);
-            // the cookie page some countries get: accepted once, then the search again
-            if (core.Source.Contains("consent.google"))
-            {
-                await core.ExecuteScriptAsync("(() => { const b = [...document.querySelectorAll('button, input[type=submit]')].find(x => /accept|agree|accepter|tout accepter|alle akzeptieren|aceptar/i.test(x.innerText || x.value)); if (b) b.click(); })()");
-                await Task.Delay(1500, cancel);
-                await Go(core, url, cancel);
-            }
-            if (core.Source.Contains("/sorry/")) return new(); // Google wants a captcha: the other engines answer instead
+            // A consent page, timeout or navigation for an earlier search is not a
+            // result. Leave consent decisions to the user and try the next engine.
+            if (!await Go(core, url, cancel) || !ForQuery(core.Source, query)) return new();
             // the results are drawn by the page: wait for them a moment
             string json = "[]";
             for (int i = 0; i < 12 && !cancel.IsCancellationRequested; i++)
@@ -65,6 +59,7 @@ public sealed class GoogleSearch
                 string again = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(Extract)) ?? "[]";
                 if (again.Length >= json.Length) json = again;
             }
+            if (cancel.IsCancellationRequested || !ForQuery(core.Source, query)) return new();
             var rows = (JsonNode.Parse(json)?.AsArray() ?? new JsonArray()).Take(max + 1).ToList();
             var addresses = await Task.WhenAll(rows.Select(r => r?["t"]?.ToString() == "Google answer" ? Task.FromResult(r?["u"]?.ToString() ?? "") : RealAddress(r?["u"]?.ToString() ?? "", r?["c"]?.ToString() ?? "", cancel)));
             var hits = new List<WebTools.Hit>();
@@ -76,11 +71,12 @@ public sealed class GoogleSearch
             }
             return hits;
         }
-        catch (Exception ex) { AppLog.Write("google search: " + ex.Message); return new(); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return new(); }
+        catch (Exception ex) { AppLog.Write("google search: " + ex.GetType().Name); return new(); }
         finally
         {
+            _idle.Start();
             _one.Release();
-            _ui.BeginInvoke(() => { _idle.Stop(); _idle.Start(); });
         }
     }
 
@@ -88,7 +84,7 @@ public sealed class GoogleSearch
     {
         if (_controller?.CoreWebView2 is { } ready) return ready;
         string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pixo", "WebView");
-        _env ??= await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions("--mute-audio --disable-features=msSmartScreenProtection"));
+        _env ??= await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions("--mute-audio"));
         _controller = await _env.CreateCoreWebView2ControllerAsync(_parent);
         _controller.IsVisible = false;
         _controller.Bounds = new System.Drawing.Rectangle(0, 0, 1024, 768);
@@ -108,17 +104,40 @@ public sealed class GoogleSearch
         return core;
     }
 
-    static async Task Go(CoreWebView2 core, string url, CancellationToken cancel)
+    internal static bool ForQuery(string source, string query)
     {
-        var done = new TaskCompletionSource<bool>();
-        void Finished(object? s, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(e.IsSuccess);
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            uri.Host != "www.google.com" || uri.AbsolutePath != "/search") return false;
+        var values = uri.Query.TrimStart('?').Split('&').Where(s => s.StartsWith("q=", StringComparison.Ordinal)).ToArray();
+        return values.Length == 1 && Uri.UnescapeDataString(values[0][2..].Replace('+',' ')) == query;
+    }
+
+    static async Task<bool> Go(CoreWebView2 core, string url, CancellationToken cancel)
+    {
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ulong? navigation = null;
+        void Started(object? sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (!e.IsRedirected && new Uri(url) == new Uri(e.Uri)) navigation = e.NavigationId;
+        }
+        void Finished(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (navigation == e.NavigationId) done.TrySetResult(e.IsSuccess);
+        }
+        core.NavigationStarting += Started;
         core.NavigationCompleted += Finished;
         try
         {
+            cancel.ThrowIfCancellationRequested();
             core.Navigate(url);
-            await Task.WhenAny(done.Task, Task.Delay(9000, cancel));
+            return await done.Task.WaitAsync(TimeSpan.FromSeconds(9), cancel);
         }
-        finally { core.NavigationCompleted -= Finished; }
+        finally
+        {
+            core.NavigationStarting -= Started;
+            core.NavigationCompleted -= Finished;
+            if (!done.Task.IsCompleted) core.Stop();
+        }
     }
 
     /// <summary>

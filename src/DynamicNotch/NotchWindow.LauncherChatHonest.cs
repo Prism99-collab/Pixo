@@ -29,35 +29,45 @@ public partial class NotchWindow
     static readonly Regex MessageBoxName = new(@"^(message\b|type a message|write a message|send a message|enter a message|new message|reply|écrire|ecrire|écris|tapez|taper un message|saisi(r|ssez) un message|envoyer un message|rédiger|escribe|escribir un mensaje|mensaje|nachricht|scrivi|messaggio)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex SearchBoxName = new(@"^(search|rechercher|recherche|buscar|suchen|cerca|pesquisar|find|search or start)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    readonly HashSet<(string App, string To, string Text)> _sentThisTurn = new();
+    bool _actionStopped;
 
-    async Task<string> SendMessage(string app, string to, string text, CancellationToken cancel)
+    async Task RunMessageIntent(ChatSession session, System.Text.Json.Nodes.JsonObject user,
+        System.Text.Json.Nodes.JsonObject? previous, (CommandScope.Message? Request, string? Stop) intent, bool attached, bool retry)
     {
-        if (!UserAskedToSend) return "Error: the user didn't ask to send a message. Never write to people unless asked.";
-        text = text.Trim();
-        to = to.Trim();
-        if (text.Length == 0) return "Error: what should the message say?";
-        string key = ChatAppKey(app);
-        if (to.Length == 0)
+        user["localOnly"] = true;
+        var request = intent.Request;
+        string? stop = intent.Stop;
+        if (request == null && stop == null)
+            stop = retry ? "Please repeat the exact request. I can’t verify which action to retry."
+                : "Use “tell @username on Discord: your exact message” or “message #channel (server) on Discord: your message”.";
+        if (!_settings.AiTools) stop = "PC actions are off. Enable tools in AI chat settings before asking me to send.";
+        if (attached) stop = "I can only send plain text. Remove the attachment and repeat the request.";
+        _chatCancel?.Dispose();
+        _chatCancel = new CancellationTokenSource();
+        var cancel = _chatCancel.Token;
+        var args = new System.Text.Json.Nodes.JsonObject { ["app"] = request?.App, ["to"] = request?.To }.ToJsonString();
+        if (retry && previous != null)
         {
-            var window = FindUiWindow(key);
-            if (window == IntPtr.Zero || PlaceFromTitle(Interop.Native.WindowTitle(window), key) is not { } place)
-                return "Error: I couldn't identify the open conversation. Ask for the recipient before sending.";
-            to = place;
+            user["originalSend"] = previous["originalSend"]?.ToString() ?? previous["shown"]?.ToString();
+            user["dispatch"] = previous["dispatch"]?.ToString();
         }
-        var message = (key, to.ToUpperInvariant(), text);
-        if (!_sentThisTurn.Add(message)) return "Already attempted this message. Do not repeat it. Check the chat.";
-        var result = await DispatchAsync(() => SendToChatAsync(app, to, text, cancel, assistant: true));
-        if (result is SendResult.Busy or SendResult.Failed) _sentThisTurn.Remove(message);
-        _actUnchecked = result != SendResult.Sent;
-        return result switch
+        await RunInstant(session, "send_message", args, async () =>
         {
-            SendResult.Sent => $"The new message appeared in the conversation with {to}.",
-            SendResult.Unconfirmed => "Enter was submitted but the message could not be confirmed. Do not retry. Ask the user to check the chat.",
-            SendResult.Typed => "Draft only. Check the composer before sending. Do not retry.",
-            SendResult.Busy => "A message is already in progress. Do not retry.",
-            _ => "Error: unable to verify the recipient and empty message box. Nothing was submitted. Do not use another tool to send."
-        };
+            if (stop != null || request == null) return "Error: " + stop;
+            user["dispatch"] = "Started";
+            var result = await DispatchAsync(() => SendToChatAsync(request.App, request.To, request.Body, cancel, assistant: true));
+            user["dispatch"] = result.ToString();
+            string target = $"{request.To} on {request.App}";
+            return result switch
+            {
+                SendResult.Sent => $"I saw your new message in the chat with {target}.",
+                SendResult.Typed => $"Error: Check the draft in {target}. I stopped before pressing Enter.",
+                SendResult.Unconfirmed => $"Error: I pressed Enter in {target} but couldn’t verify the message. Check the chat before sending again.",
+                SendResult.Busy => "Error: A message is already in progress. Check the chat before sending again.",
+                _ when cancel.IsCancellationRequested => "Error: Stopped. Check the chat before trying again.",
+                _ => $"Error: I couldn’t verify {target} and an empty message box. Open the exact chat, clear any draft and type “try again”."
+            };
+        }, stop == null ? request?.Body : null);
     }
 
     // ───────────────────────────── the screen, as a picture ─────────────────────────────

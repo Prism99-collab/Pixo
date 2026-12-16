@@ -275,11 +275,17 @@ public partial class NotchWindow
             if (PointerMoving && plate.Tag is int i && i != _launchSel) { _launchSel = i; PaintSelection(scroll: false); }
         };
         plate.MouseLeave += (_, _) => { if (ReferenceEquals(_hovered, parts)) { _hovered = null; PaintSlots(); } };
-        plate.MouseLeftButtonUp += (_, e) => { if (plate.Tag is int i) { e.Handled = true; Run(i, reveal: Keyboard.Modifiers.HasFlag(ModifierKeys.Control)); } };
-        plate.MouseRightButtonUp += (_, e) => { if (plate.Tag is int i) { e.Handled = true; _launchSel = i; EnterActions(); } };
+        // Rows are recycled. A late Windows result between mouse-down and
+        // mouse-up must never retarget the click to another file or action.
+        Hit? pressed = null;
+        plate.PreviewMouseDown += (_, _) => pressed = SearchCurrent ? parts.Hit : null;
+        bool SameRow(int i) => SearchCurrent && i >= 0 && i < _hits.Count &&
+            pressed != null && ReferenceEquals(pressed, parts.Hit) && ReferenceEquals(parts.Hit, _hits[i]);
+        plate.MouseLeftButtonUp += (_, e) => { if (plate.Tag is int i && SameRow(i)) { e.Handled = true; Run(i, reveal: Keyboard.Modifiers.HasFlag(ModifierKeys.Control)); } };
+        plate.MouseRightButtonUp += (_, e) => { if (plate.Tag is int i && SameRow(i)) { e.Handled = true; _launchSel = i; EnterActions(); } };
         slot.MouseLeftButtonUp += (_, e) =>
         {
-            if (plate.Tag is not int i) return;
+            if (plate.Tag is not int i || !SameRow(i)) return;
             e.Handled = true;
             _launchSel = i;
             if (parts.Hit?.Actions != null && _actionsFor == null) EnterActions(); else Run(i, reveal: false);
