@@ -458,7 +458,7 @@ public partial class NotchWindow
 
     void LoadShelf()
     {
-        var items = SafeFile.Load(ShelfFile, t => JsonSerializer.Deserialize<List<ShelfItem>>(t), out _shelfUnreadable, "shelf");
+        var items = SafeFile.LoadList<ShelfItem>(ShelfFile, out _shelfUnreadable, "shelf");
         if (items != null) _shelf.AddRange(items.Where(i => (i.Path != null || i.Text != null) && !i.Gone).Take(ShelfMax));
     }
 

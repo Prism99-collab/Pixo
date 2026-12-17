@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.3.0] — 2026-12-17
+
+If you use Pixo to switch songs, send a quick message or move a file to your phone, this update is for you.
+
+### A steadier notch
+
+Home has a new row of quick controls, and Prism has a new background and animations. Pages stay lined up as you scroll, even when you change direction quickly. Hardware, Music and AI Usage stop their timers as soon as you leave.
+
+### Ask AI remembers the conversation
+
+You can tell Pixo who to message, which app to use and what to say in separate replies. If a name matches more than one account, Pixo can ask you to choose. You’ll also get clearer feedback when a player or Windows control refuses a command.
+
+### Small fixes that matter every day
+
+- Switching players while adjusting volume won’t send the last change to the wrong player.
+- A delayed mute or hang-up is tied to the call you started it on.
+- Phone keeps both files when two uploads use the same name. Incomplete transfers no longer look successful.
+- Queued downloads remember the folder and format you chose when you added them.
+- Terminal can recover from an unfinished command, and Toolbox cleans up interrupted ZIP operations.
+- Weather switches cities without waiting for the old forecast. Converter saves your last valid value even if you quit right away.
+
+If you’re already using Pixo, open **Settings → Updates** to check for the release. If your version doesn’t have that page, run the installer for your PC below. You can keep your existing installation and settings.
+
 ## [2.2.0] — 2026-12-16
 
 All your pages are still on the bottom bar when you open Pixo. Now you can give the ones you use most a little more room.

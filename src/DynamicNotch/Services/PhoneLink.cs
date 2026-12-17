@@ -263,7 +263,7 @@ public sealed class PhoneLink
     {
         string p = Path.Combine(dir, name);
         string stem = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
-        for (int i = 2; File.Exists(p) || File.Exists(p + ".part"); i++) p = Path.Combine(dir, $"{stem} ({i}){ext}");
+        for (int i = 2; File.Exists(p) || Directory.Exists(p) || File.Exists(p + ".part"); i++) p = Path.Combine(dir, $"{stem} ({i}){ext}");
         return p;
     }
 
@@ -352,45 +352,17 @@ public sealed class PhoneLink
                     long length = headers.TryGetValue("Content-Length", out var cl) && long.TryParse(cl, out var n) ? n : -1;
                     if (length < 0) { await Respond(net, 411, "text/plain", "Length needed"u8.ToArray(), ct); return; }
                     string name = NiceName(SafeName(query.GetValueOrDefault("n")), 0); // (named and dated by when it arrives)
-                    string dir = Folder();
-                    Directory.CreateDirectory(dir);
-                    string final = Free(dir, name), part = final + ".part";
-                    string id = NewToken()[..10];
-                    FileStarted?.Invoke(id, Path.GetFileName(final), length);
-                    long written = 0, lastTold = 0;
-                    try
-                    {
-                        await using (var file = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true))
-                        {
-                            if (already.Length > 0) { await file.WriteAsync(already.AsMemory(0, (int)Math.Min(already.Length, length)), ct); written = Math.Min(already.Length, length); }
-                            var chunk = new byte[1 << 16];
-                            while (written < length)
-                            {
-                                int r = await net.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, length - written)), ct);
-                                if (r <= 0) throw new IOException("the phone stopped sending");
-                                await file.WriteAsync(chunk.AsMemory(0, r), ct);
-                                written += r;
-                                if (written - lastTold > Math.Max(256 * 1024, length / 100)) { lastTold = written; FileProgress?.Invoke(id, written); LastActivity = DateTime.UtcNow; }
-                            }
-                        }
-                        File.Move(part, final); // (its date: now, when it arrived)
-                        FileDone?.Invoke(id, final);
-                        await Respond(net, 200, "application/json", "{\"ok\":true}"u8.ToArray(), ct);
-                    }
-                    catch (Exception ex)
-                    {
-                        try { File.Delete(part); } catch { }
-                        FileFailed?.Invoke(id, ex.Message);
-                    }
+                    await ReceiveFileAsync(net, already, name, length, ct);
+                    // A lost acknowledgement cannot turn a committed file into a failed transfer.
+                    await Respond(net, 200, "application/json", "{\"ok\":true}"u8.ToArray(), ct);
                 }
                 else if (method == "POST" && action == "text")
                 {
-                    long length = headers.TryGetValue("Content-Length", out var cl) && long.TryParse(cl, out var n) ? Math.Min(n, 1_000_000) : 0;
-                    var body = new MemoryStream();
-                    body.Write(already, 0, (int)Math.Min(already.Length, length));
-                    var chunk = new byte[8192];
-                    while (body.Length < length) { int r = await net.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, length - body.Length)), ct); if (r <= 0) break; body.Write(chunk, 0, r); }
-                    string said = Encoding.UTF8.GetString(body.ToArray()).Trim();
+                    if (!headers.TryGetValue("Content-Length", out var cl) || !long.TryParse(cl, out var length) || length < 0)
+                    { await Respond(net, 411, "text/plain", "Length needed"u8.ToArray(), ct); return; }
+                    if (length > MaxTextBytes)
+                    { await Respond(net, 413, "text/plain", "Text too long"u8.ToArray(), ct); return; }
+                    string said = await ReadTextAsync(net, already, (int)length, ct);
                     if (said.Length > 0) TextArrived?.Invoke(said);
                     await Respond(net, 200, "application/json", "{\"ok\":true}"u8.ToArray(), ct);
                 }
@@ -399,6 +371,70 @@ public sealed class PhoneLink
             catch (Exception ex) when (ex is not OperationCanceledException) { AppLog.Write("phone link: " + ex.GetType().Name + " " + ex.Message); }
             catch { }
         }
+    }
+
+    internal const int MaxTextBytes = 1_000_000;
+
+    internal static async Task<string> ReadTextAsync(Stream input, byte[] initial, int length, CancellationToken ct)
+    {
+        if (length is < 0 or > MaxTextBytes) throw new InvalidDataException();
+        var body = new byte[length];
+        int copied = Math.Min(initial.Length, length);
+        initial.AsSpan(0, copied).CopyTo(body);
+        await input.ReadExactlyAsync(body.AsMemory(copied), ct);
+        ct.ThrowIfCancellationRequested();
+        return new UTF8Encoding(false, true).GetString(body).Trim();
+    }
+
+    internal async Task ReceiveFileAsync(Stream input, byte[] initial, string name, long length, CancellationToken ct)
+    {
+        string id = NewToken()[..10];
+        FileStarted?.Invoke(id, name, length);
+        string? owned = null;
+        string final;
+        try
+        {
+            string dir = Folder();
+            Directory.CreateDirectory(dir);
+            // Two clients can upload the same name together. Own a private staging
+            // file and claim the final name atomically only after the full body arrives.
+            string part = Path.Combine(dir, $".pixo-{Guid.NewGuid():N}.part");
+            await using (var file = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true))
+            {
+                owned = part;
+                long written = Math.Min(initial.Length, length), lastTold = 0;
+                await file.WriteAsync(initial.AsMemory(0, (int)written), ct);
+                var chunk = new byte[1 << 16];
+                while (written < length)
+                {
+                    int r = await input.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, length - written)), ct);
+                    if (r <= 0) throw new EndOfStreamException("The phone stopped sending");
+                    await file.WriteAsync(chunk.AsMemory(0, r), ct);
+                    written += r;
+                    if (written - lastTold > Math.Max(256 * 1024, length / 100))
+                    {
+                        lastTold = written;
+                        LastActivity = DateTime.UtcNow;
+                        FileProgress?.Invoke(id, written);
+                    }
+                }
+            }
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                final = Free(dir, name);
+                try { File.Move(part, final); break; }
+                catch (IOException) when (File.Exists(final) || Directory.Exists(final)) { }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (owned != null) try { File.Delete(owned); } catch { }
+            FileFailed?.Invoke(id, ex.Message);
+            throw;
+        }
+        LastActivity = DateTime.UtcNow;
+        FileDone?.Invoke(id, final);
     }
 
     static async Task Respond(NetworkStream net, int code, string type, byte[] body, CancellationToken ct)

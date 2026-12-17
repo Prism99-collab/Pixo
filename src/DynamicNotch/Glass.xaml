@@ -69,49 +69,6 @@
         </Setter>
     </Style>
 
-    <!-- control-center toggles: glass discs; on, the colour pours in under the glass -->
-    <Style x:Key="GlQuickToggle" TargetType="{x:Type c:QuickToggle}">
-        <Setter Property="Focusable" Value="False" />
-        <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="{x:Type c:QuickToggle}">
-                    <StackPanel Background="Transparent">
-                        <Grid x:Name="Disc" Width="54" Height="40" RenderTransformOrigin="0.5,0.5">
-                            <Grid.RenderTransform>
-                                <ScaleTransform />
-                            </Grid.RenderTransform>
-                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Fill="{DynamicResource LookTile}" />
-                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" x:Name="On" Fill="{TemplateBinding OnBrush}" Opacity="0" />
-                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Fill="{DynamicResource LookSheen}" Margin="3,2,3,20" IsHitTestVisible="False" />
-                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" Stroke="{DynamicResource LookEdge}" StrokeThickness="1" />
-                            <Rectangle RadiusX="{DynamicResource LookDiscRadius}" RadiusY="{DynamicResource LookDiscRadius}" x:Name="Hover" Fill="White" Opacity="0" />
-                            <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="17"
-                                       Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Grid>
-                        <TextBlock Text="{TemplateBinding Label}" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource LookLabel}" Margin="0,5,0,0"
-                                   HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="64" />
-                    </StackPanel>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsOn" Value="True">
-                            <Setter TargetName="On" Property="Opacity" Value="0.92" />
-                        </Trigger>
-                        <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Hover" Property="Opacity" Value="0.07" />
-                        </Trigger>
-                        <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Disc" Property="RenderTransform">
-                                <Setter.Value>
-                                    <ScaleTransform ScaleX="0.88" ScaleY="0.88" />
-                                </Setter.Value>
-                            </Setter>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
     <!-- tool tiles: glass keys. The face sits on a darker lip and goes down onto it when pressed; the icon keeps the
          tool's colour, which warms the face under the pointer; a tool with a shortcut shows it in place of its label. -->
     <Style x:Key="GlActionTile" TargetType="{x:Type c:QuickToggle}">

@@ -48,13 +48,20 @@ public partial class NotchWindow
         // the mixer tab follows a device change without being rebuilt from scratch (it rebuilds itself if its apps changed)
         _audio.DevicesChanged += () => { if (!_devicesOpen) return; if (_devicesMixer) _ = LoadMixerAsync(rebuild: false); else RenderDevices(); };
         BriSlider.ValueChanged += v => { _lastUserChange = _briTouchedAt = DateTime.UtcNow; _bri.Set((int)Math.Round(v * 100)); BriText.Text = $"{(int)Math.Round(v * 100)}"; BrightnessGlyphs(); };
-        AppVolSlider.ValueChanged += v => { _audio.SetAppVolume((float)v); AppVolGlyph.Text = GlyphForLevel(v); VolumeTick(ref _appVolTickAt, v); };
+        AppVolSlider.ValueChanged += v =>
+        {
+            if (_homePlayer != _media.SourceApp || !_media.HasSession) return;
+            _appVolVersion++;
+            _audio.SetAppVolume(_homePlayer, (float)v);
+            AppVolGlyph.Text = GlyphForLevel(v);
+            VolumeTick(ref _appVolTickAt, v);
+        };
         ExtBriSlider.ValueChanged +=v => { _lastUserChange = DateTime.UtcNow; _extBri.Set((int)Math.Round(v * 100)); ExtBriText.Text = $"{(int)Math.Round(v * 100)}"; BrightnessGlyphs(); };
         _extBri.Changed += RefreshExtBrightness;
 
-        WifiTile.Click += async (_, _) => { bool on = WifiTile.IsOn = !WifiTile.IsOn; await _radio.SetWifiAsync(on); await ConfirmToggleAsync(() => _radio.WifiOn, on); };
-        BtTile.Click += async (_, _) => { bool on = BtTile.IsOn = !BtTile.IsOn; await _radio.SetBluetoothAsync(on); await ConfirmToggleAsync(() => _radio.BluetoothOn, on); };
-        AirTile.Click += async (_, _) => { bool on = AirTile.IsOn = !AirTile.IsOn; await _radio.SetAirplaneAsync(on); await ConfirmToggleAsync(() => _radio.AirplaneOn, on); };
+        WireRadio(WifiTile, _radio.SetWifiAsync, () => _radio.WifiOn);
+        WireRadio(BtTile, _radio.SetBluetoothAsync, () => _radio.BluetoothOn);
+        WireRadio(AirTile, _radio.SetAirplaneAsync, () => _radio.AirplaneOn);
         FocusTile.Click += (_, _) => _focus.Toggle();
         MicTile.Click += (_, _) => { _audio.ToggleMic(); RefreshToggles(); };
         PowerTile.Click += (_, _) => { _power.CycleMode(); RefreshToggles(); };
@@ -90,13 +97,25 @@ public partial class NotchWindow
         catch (Exception ex) { AppLog.Write("open player: " + ex.Message); }
     }
 
-    /// <summary>Windows refused to switch a radio (hardware switch, driver, policy): flip the tile back with a small shiver.</summary>
-    async Task ConfirmToggleAsync(Func<bool> isOn, bool wanted)
+    // Radio state notifications can arrive slightly after Windows accepts a change.
+    internal static async Task<bool> RadioReachedAsync(Func<bool> read, bool wanted)
     {
-        await Task.Delay(800);
-        if (isOn() == wanted) return;
-        RefreshToggles();
-        Tremble(((SolidColorBrush)Red).Color);
+        for (int i = 0; i < 8 && read() != wanted; i++) await Task.Delay(100);
+        return read() == wanted;
+    }
+
+    void WireRadio(Controls.QuickToggle tile, Func<bool, Task> set, Func<bool> read)
+    {
+        int revision = 0;
+        tile.Click += async (_, _) =>
+        {
+            int request = ++revision;
+            bool on = tile.IsOn = !tile.IsOn;
+            await set(on);
+            if (request != revision || await RadioReachedAsync(read, on) || request != revision) return;
+            RefreshToggles();
+            if (_mode == Mode.Expanded && _page == 0) Tremble(((SolidColorBrush)Red).Color);
+        };
     }
 
     void OpenUri(string uri, MouseButtonEventArgs? e = null)
@@ -215,14 +234,18 @@ public partial class NotchWindow
 
     /// <summary>The small slider under the media buttons: volume of only the app that's playing.</summary>
     int _appVolVersion;
+    string? _homePlayer;
 
     async void RefreshAppVolume()
     {
-        if (AppVolSlider.IsDragging) return;
+        string? player = _media.HasSession ? _media.SourceApp : null;
+        if (_homePlayer != player) AppVolRow.Visibility = Visibility.Collapsed;
+        else if (AppVolSlider.IsDragging) return;
         int version = ++_appVolVersion;
         // looked up off the UI thread; only the newest answer is applied
-        float? v = _media.HasSession ? await _audio.FindAppVolumeAsync(_media.SourceApp) : null;
-        if (version != _appVolVersion || AppVolSlider.IsDragging) return;
+        float? v = await _audio.FindAppVolumeAsync(player);
+        if (version != _appVolVersion || player != (_media.HasSession ? _media.SourceApp : null)) return;
+        _homePlayer = player;
         if (_media.SourceApp != _appVolLogged)
         {
             _appVolLogged = _media.SourceApp;
@@ -241,6 +264,9 @@ public partial class NotchWindow
         WifiTile.Visibility = _radio.HasWifi ? Visibility.Visible : Visibility.Collapsed;
         WifiTile.IsOn = _radio.WifiOn;
         WifiTile.Label = !_radio.WifiOn ? "Wi-Fi off" : (_settings.ShowWifiName ? _radio.NetworkName : null) ?? "Wi-Fi";
+
+        WifiTile.ToolTip = _settings.ShowWifiName && _radio.WifiOn && !string.IsNullOrEmpty(_radio.NetworkName)
+            ? $"{_radio.NetworkName} · {Loc.T("Wi-Fi · hold for networks")}" : Loc.T("Wi-Fi · hold for networks");
 
         BtTile.Visibility = _radio.HasBluetooth ? Visibility.Visible : Visibility.Collapsed;
         BtTile.IsOn = _radio.BluetoothOn;
@@ -267,6 +293,7 @@ public partial class NotchWindow
         PowerTile.OnBrush = mode == PowerMode.Efficiency ? Green : Orange;
         PowerTile.Glyph = mode switch { PowerMode.Efficiency => "", PowerMode.Performance => "", _ => "" };
         PowerTile.Label = Loc.T(mode switch { PowerMode.Efficiency => "Efficiency", PowerMode.Performance => "Performance", _ => "Balanced" });
+        PowerTile.ToolTip = $"{Loc.T("Power mode")} · {PowerTile.Label}";
         ColorTiles();
     }
 

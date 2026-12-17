@@ -82,20 +82,31 @@ public sealed class RadioService
         catch { return null; }
     }
 
-    public async Task SetWifiAsync(bool on)
+    // The Home tiles, radio sheet and commands all control the same hardware.
+    // Serialize changes, including the two-radio fallback for airplane mode.
+    readonly SemaphoreSlim _changes = new(1, 1);
+    int _airplaneRead;
+
+    static async Task SetRadioAsync(Radio? radio, bool on)
     {
-        if (_wifi == null) return;
-        try { await _wifi.SetStateAsync(on ? RadioState.On : RadioState.Off); } catch { }
+        if (radio == null) return;
+        try { await radio.SetStateAsync(on ? RadioState.On : RadioState.Off); } catch { }
     }
 
-    public async Task SetBluetoothAsync(bool on)
+    async Task ChangeAsync(Func<Task> change)
     {
-        if (_bt == null) return;
-        try { await _bt.SetStateAsync(on ? RadioState.On : RadioState.Off); } catch { }
+        await _changes.WaitAsync();
+        try { await change(); }
+        finally { _changes.Release(); }
     }
+
+    public Task SetWifiAsync(bool on) => ChangeAsync(() => SetRadioAsync(_wifi, on));
+    public Task SetBluetoothAsync(bool on) => ChangeAsync(() => SetRadioAsync(_bt, on));
+    public Task SetAirplaneAsync(bool on) => ChangeAsync(() => ApplyAirplaneAsync(on));
 
     public async Task RefreshAirplaneAsync()
     {
+        int request = ++_airplaneRead;
         bool? on = await Task.Run<bool?>(() =>
         {
             try
@@ -105,12 +116,13 @@ public sealed class RadioService
             catch { }
             return null;
         });
+        if (request != _airplaneRead) return;
         AirplaneOn = on ?? (!WifiOn && !BluetoothOn && (HasWifi || HasBluetooth));
     }
 
-    public async Task SetAirplaneAsync(bool on)
+    async Task ApplyAirplaneAsync(bool on)
     {
-        AirplaneOn = on;
+        ++_airplaneRead;
         bool done = await Task.Run(() =>
         {
             try { return _rm != null && _rm.SetSystemRadioState(on ? 0 : 1) == 0; }
@@ -119,8 +131,8 @@ public sealed class RadioService
         if (!done)
         {
             // fallback: airplane = every radio off
-            await SetWifiAsync(!on);
-            await SetBluetoothAsync(!on);
+            await SetRadioAsync(_wifi, !on);
+            await SetRadioAsync(_bt, !on);
         }
         await Task.Delay(300);
         await RefreshAirplaneAsync();

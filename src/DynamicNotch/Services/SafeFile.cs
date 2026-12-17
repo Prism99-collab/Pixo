@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 
 namespace DynamicNotch.Services;
 
@@ -72,6 +73,18 @@ public static class SafeFile
             }
         }
     }
+
+    // JSON can be syntactically valid while containing unusable entries. Validate
+    // before Load accepts it so the backup and read-only protections still apply.
+    internal static readonly JsonSerializerOptions CheckedJson = new() { RespectNullableAnnotations = true };
+
+    internal static List<T>? LoadList<T>(string path, out bool unreadable, string what, JsonSerializerOptions? options = null)
+        where T : class =>
+        Load(path, text =>
+        {
+            var items = JsonSerializer.Deserialize<List<T>>(text, options ?? CheckedJson);
+            return items != null && items.All(item => item != null) ? items : null;
+        }, out unreadable, what);
 
     /// <summary>
     /// Reads and understands a file. Missing: default, and fine to save. There but unreadable: it's tried again, then the

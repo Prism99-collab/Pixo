@@ -124,6 +124,7 @@ internal static class PrecisionChecks
             }
         }
         finally { Loc.Set(language); }
+        ConversationChecks(check);
         var journal = new ActionJournal();
         for(int i=0;i<52;i++) journal.Add("send_message","private-body",false,false,"Unconfirmed");
         journal.Add("private-command","private-error",false,true);
@@ -254,5 +255,59 @@ internal static class PrecisionChecks
                 throw new IOException("Could not populate temporary usage fixture");
         }
         finally { sqlite3_close(db); }
+    }
+
+    static void ConversationChecks(Action<bool, string> check)
+    {
+        var note = MessageDialogue.Read("open whatsapp and send to my selfe a note message here is it : early tomorrow", null);
+        check(note is { Send: null, Pending: { App: "whatsapp", To: "myself", Body: "early tomorrow" } }, "WhatsApp self-note typo and opening clause");
+        var changed = MessageDialogue.Read("not discord its whatsapp: Sam Lee", note?.Pending);
+        check(changed is { Send: null, Pending: { App: "whatsapp", To: "Sam Lee", Body: "early tomorrow" } }, "correction preserves only the draft");
+        check(MessageDialogue.Read("yes now send me a message to him as i told u", changed?.Pending)?.Send ==
+            new CommandScope.Message("whatsapp", "Sam Lee", "early tomorrow"), "contextual approval matches the reviewed recipient");
+        check(MessageDialogue.Read("send it", null)?.Send == null, "no cross-session confirmation");
+        check(MessageDialogue.Read("cancel", changed?.Pending) is { Send:null, Pending:null }, "cancel drops the draft");
+        check(MessageDialogue.Read("what is the weather?", changed?.Pending) == null, "unrelated question ends the exchange");
+        check(MessageDialogue.Read("play a song", changed?.Pending) == null, "unrelated action ends the exchange");
+        check(MessageDialogue.Read("use Signal instead", changed?.Pending)?.Pending is {App:"signal", To:"Sam Lee", Body:"early tomorrow"}, "change app only");
+        check(MessageDialogue.Read("say bring milk", changed?.Pending)?.Pending is {To:"Sam Lee", Body:"bring milk"}, "change body only");
+        check(MessageDialogue.Read("actually to Morgan", changed?.Pending)?.Pending is {To:"Morgan", Body:"early tomorrow"}, "change recipient only");
+        var partial = MessageDialogue.Read("send a message", null);
+        partial = MessageDialogue.Read("WhatsApp", partial?.Pending);
+        partial = MessageDialogue.Read("Sam", partial?.Pending);
+        partial = MessageDialogue.Read("See you at 10:30", partial?.Pending);
+        check(partial is { Send:null, Pending: {App:"whatsapp", To:"Sam", Body:"See you at 10:30"} }, "ask for details one at a time");
+        check(MessageDialogue.Read("send it", partial?.Pending)?.Send?.To == "Sam","approve filled draft");
+        foreach (string app in new[]{"discord","whatsapp","teams","slack","telegram","signal","messenger","skype"})
+        {
+            var ask = $"Can you open {app} and send a message to Alex saying meet at 8:15?";
+            var draft = MessageDialogue.Read(ask,null);
+            check(CommandScope.IsMessage(ask) && draft?.Pending == new MessageDialogue.Draft(app,"Alex","meet at 8:15?"), $"natural request on {app}");
+            check(MessageDialogue.Read("send it", draft?.Pending)?.Send == new CommandScope.Message(app,"Alex","meet at 8:15?"), $"confirmation on {app}");
+            check(MessageDialogue.Read($"send a message to Alex via {app}: hello",null)?.Send == new CommandScope.Message(app,"Alex","hello"), $"explicit direct request on {app}");
+            check(MessageDialogue.Read($"send hello to Alex on {app}",null)?.Pending == new MessageDialogue.Draft(app,"Alex","hello"), $"body first on {app}");
+            check(MessageDialogue.Read($"open {app} and message Sam: play Mozart on Spotify",null)?.Pending?.Body == "play Mozart on Spotify",$"literal body on {app}");
+        }
+        foreach(var text in new[]{"don't send a message to Alex on Telegram: hey", "how to send a message on slack", "open WhatsApp", "tell me about Discord", "play Message in a Bottle", "message history on Teams", "draft a message to Lin on Slack"})
+            check(MessageDialogue.Read(text,null) == null, $"no dispatch for {text}");
+        check(MessageDialogue.Read("send a message on WhatsApp to Zoe: hello", null)?.Send ==
+            new CommandScope.Message("whatsapp","Zoe","hello"), "explicit app before recipient still works");
+        check(!MessageDialogue.SendFollowUp("send a message") && MessageDialogue.SendFollowUp("send it"), "a fresh message is not a confirmation");
+        foreach (string phrase in new[] { "send a WhatsApp message to Zoe saying hello", "send Zoe a WhatsApp message: hello",
+            "can u open WhatsApp and send Zoe a message saying hello" })
+            check(MessageDialogue.Read(phrase, null)?.Pending == new MessageDialogue.Draft("whatsapp","Zoe","hello"), "word order: " + phrase);
+        check(MessageDialogue.Read("send it to Jo on Slack",changed?.Pending)?.Pending ==
+            new MessageDialogue.Draft("slack","Jo","early tomorrow"), "change contact and platform together");
+        check(MessageDialogue.Read("play music",new("telegram","Zoe",""))?.Pending?.Body=="play music", "body answer cannot run a PC action");
+        check(MessageDialogue.Read("open Teams and tell Alex saying talk to Sam", null)?.Pending ==
+            new MessageDialogue.Draft("teams","Alex","talk to Sam"), "a name in the body is not the recipient");
+        var web = MessageDialogue.Read("open WhatsApp Web and send to Alex: hello",null);
+        check(web?.Pending?.Web == true && MessageDialogue.Read("yes",web.Pending)?.Send == null, "no silent switch from web to desktop");
+        check(ChatGuard.Recipient("whatsapp","Alex (You)","myself") && ChatGuard.Recipient("whatsapp","Alex (vous)","myself") &&
+            !ChatGuard.Recipient("whatsapp","Alex","myself") && !ChatGuard.Recipient("whatsapp","Me","myself") &&
+            !ChatGuard.Recipient("discord","Alex (You)","myself"), "self-chat needs an app-specific marker");
+        check(ChatGuard.Recipient("telegram","Saved Messages","myself") && ChatGuard.Recipient("signal","Note to Self","myself"), "native self-note labels");
+        check(DynamicNotch.NotchWindow.WithoutPlaceholder("Hello! >> a | b | c") == "Hello!" &&
+            DynamicNotch.NotchWindow.WithoutPlaceholder("a >> b") == "a >> b", "strip inline suggestion template without changing code");
     }
 }

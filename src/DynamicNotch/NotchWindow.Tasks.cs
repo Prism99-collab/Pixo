@@ -273,8 +273,15 @@ public partial class NotchWindow
         foreach (var t in list)
         {
             if (list.Count > 1 && Describe(t).Done) continue; // that one's that way already
-            try { if (await Execute(t) is { Length: > 0 } s) said.Add(s); }
-            catch (Exception ex) { AppLog.Write("task " + t.Kind + ": " + ex.Message); failed = true; }
+            try
+            {
+                if (await Execute(t) is { Length: > 0 } s)
+                {
+                    if (s.StartsWith("Error:", StringComparison.Ordinal)) { failed = true; said.Add(s[6..].Trim()); break; }
+                    said.Add(s);
+                }
+            }
+            catch (Exception ex) { AppLog.Write("task " + t.Kind + ": " + ex.Message); failed = true; said.Add("Couldn’t complete that action"); break; }
             if (list.Count > 1) await Task.Delay(t.Kind == Do.Open ? 700 : 160);
         }
         if (list.Count == 1 && list[0].Kind == Do.Volume) { RefreshVolume(); ShowVolumeOsd(); return; }
@@ -282,7 +289,8 @@ public partial class NotchWindow
         if (failed) FeelSound(Services.Sfx.Cue.Oops);
         if (said.Count == 0) return;
         if (!failed) FeelSound(Services.Sfx.Cue.Done); // the pop-up's face is proud; a warm chime with it
-        ShowOsd("task", G.Check, null, said[0], said.Count > 1 ? string.Join(" · ", said.Skip(1)) : "Done", null, glyphBrush: Blue, seconds: 2.4, force: true);
+        ShowOsd("task", failed ? G.Info : G.Check, null, said[0], said.Count > 1 ? string.Join(" · ", said.Skip(1)) : failed ? "Couldn’t complete that action" : "Done",
+            null, glyphBrush: failed ? Orange : Blue, seconds: 2.4, force: true);
     }
 
     /// <summary>Does one step; returns what to say about it (null: it speaks for itself).</summary>
@@ -315,35 +323,40 @@ public partial class NotchWindow
                 return $"Brightness {to}%";
             }
             case Do.Media:
-                switch (t.Op)
+                bool sent = t.Op switch
                 {
-                    case "play": if (!_media.IsPlaying) await _media.TogglePlayPauseAsync(); break;
-                    case "pause": if (_media.IsPlaying) await _media.TogglePlayPauseAsync(); break;
-                    case "next": await _media.NextAsync(); break;
-                    case "prev": await _media.PreviousAsync(); break;
-                    default: await _media.TogglePlayPauseAsync(); break;
-                }
+                    "play" => _media.IsPlaying || await _media.TogglePlayPauseAsync(),
+                    "pause" => !_media.IsPlaying || await _media.TogglePlayPauseAsync(),
+                    "next" => await _media.NextAsync(),
+                    "prev" => await _media.PreviousAsync(),
+                    _ => await _media.TogglePlayPauseAsync(),
+                };
+                if (!sent) return "Error: the player didn’t accept the command.";
                 RefreshMedia();
                 return null; // the song's own pop-up says it
             case Do.NowPlaying:
-                try { Clipboard.SetText(_media.Title + (_media.Artist.Length > 0 ? " — " + _media.Artist : "")); } catch { }
+                if (!_media.HasSession || _media.Title.Length == 0) return "Error: nothing is playing.";
+                try { Clipboard.SetText(_media.Title + (_media.Artist.Length > 0 ? " — " + _media.Artist : "")); } catch { return "Error: the clipboard is busy."; }
                 return "Copied the song's name";
             case Do.Wifi:
             {
                 bool on = t.On ?? !_radio.WifiOn;
                 await _radio.SetWifiAsync(on);
+                if (!await RadioReachedAsync(() => _radio.WifiOn, on)) return "Error: Windows couldn’t change Wi-Fi.";
                 return $"Wi-Fi {(on ? "on" : "off")}";
             }
             case Do.Bluetooth:
             {
                 bool on = t.On ?? !_radio.BluetoothOn;
                 await _radio.SetBluetoothAsync(on);
+                if (!await RadioReachedAsync(() => _radio.BluetoothOn, on)) return "Error: Windows couldn’t change Bluetooth.";
                 return $"Bluetooth {(on ? "on" : "off")}";
             }
             case Do.Airplane:
             {
                 bool on = t.On ?? !_radio.AirplaneOn;
                 await _radio.SetAirplaneAsync(on);
+                if (!await RadioReachedAsync(() => _radio.AirplaneOn, on)) return "Error: Windows couldn’t change airplane mode.";
                 return $"Airplane mode {(on ? "on" : "off")}";
             }
             case Do.DarkMode:
@@ -427,7 +440,7 @@ public partial class NotchWindow
                     _ => $"/s /t {(int)(t.For ?? TimeSpan.FromSeconds(30)).TotalSeconds}",
                 };
                 try { Process.Start(new ProcessStartInfo("shutdown.exe", args) { CreateNoWindow = true, UseShellExecute = false }); }
-                catch (Exception ex) { AppLog.Write("shutdown: " + ex.Message); return null; }
+                catch (Exception ex) { AppLog.Write("shutdown: " + ex.Message); return "Error: Windows couldn’t start the power command."; }
                 if (t.Op == "cancel") return "Shutdown cancelled";
                 if (t.Op == "signout") return null;
                 var d = t.For ?? TimeSpan.FromSeconds(30);
@@ -437,13 +450,13 @@ public partial class NotchWindow
                 After(500, () => SetSuspendState(false, false, false));
                 return null;
             case Do.Lock:
-                LockWorkStation();
+                if (!LockWorkStation()) return "Error: Windows couldn’t lock this PC.";
                 return null;
             case Do.Screenshot:
                 After(350, () => Launch("ms-screenclip:"));
                 return null;
             case Do.RecycleBin:
-                await Task.Run(() => SHEmptyRecycleBin(IntPtr.Zero, null, 0x7));
+                if (await Task.Run(() => SHEmptyRecycleBin(IntPtr.Zero, null, 0x7)) < 0) return "Error: Windows couldn’t empty the Recycle Bin.";
                 return "Recycle Bin emptied";
             case Do.DesktopIcons:
                 if ((DesktopIcons.Shown ?? true) != (t.On ?? true)) DesktopIcons.Toggle();
@@ -451,9 +464,10 @@ public partial class NotchWindow
                 return t.On == false ? "Desktop icons hidden" : "Desktop icons showing";
             case Do.ClipText:
             {
-                if (t.Op == "clear") { try { Clipboard.Clear(); } catch { } return "Clipboard cleared"; }
-                if (ClipText() is not { } text || t.Op == "count") return null;
-                try { Clipboard.SetText(ClipTransform(text, t.Op)); } catch { return null; }
+                if (t.Op == "clear") { try { Clipboard.Clear(); } catch { return "Error: the clipboard is busy."; } return "Clipboard cleared"; }
+                if (ClipText() is not { } text) return "Error: there’s no text on the clipboard.";
+                if (t.Op == "count") return null;
+                try { Clipboard.SetText(ClipTransform(text, t.Op)); } catch { return "Error: the clipboard is busy."; }
                 return "Clipboard changed";
             }
         }
@@ -619,7 +633,7 @@ public partial class NotchWindow
 
     void LoadReminders()
     {
-        if (SafeFile.Load(RemindersFile, t => JsonSerializer.Deserialize<List<ReminderItem>>(t), out _remindersUnreadable, "reminders") is { } list)
+        if (SafeFile.LoadList<ReminderItem>(RemindersFile, out _remindersUnreadable, "reminders") is { } list)
             _reminders.AddRange(list.Where(r => r.Text.Length > 0));
         // the PC was off when one was due: say so a few seconds after the notch is up
         if (_reminders.Any(r => r.At <= DateTime.Now)) After(6000, CheckReminders);

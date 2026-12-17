@@ -52,7 +52,7 @@ public partial class NotchWindow
     void LoadClips()
     {
         // a file that's there but can't be read: kept as it is, and nothing (no picture) is cleaned up after it
-        var items = SafeFile.Load(ClipFile, t => JsonSerializer.Deserialize<List<ClipEntry>>(t), out _clipsUnreadable, "clipboard");
+        var items = SafeFile.LoadList<ClipEntry>(ClipFile, out _clipsUnreadable, "clipboard");
         if (items != null)
             foreach (var c in items)
                 if (c.Text is { Length: > 0 } || c.Image != null && File.Exists(Path.Combine(ClipFolder, c.Image)))

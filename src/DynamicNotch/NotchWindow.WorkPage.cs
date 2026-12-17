@@ -74,7 +74,7 @@ public partial class NotchWindow
         _workGlyphs.Clear();
         var acc = WorkAcc;
         // a slim rail on the left: four tabs, a highlight that glides to the one you're on, and Pixo resting at the bottom
-        var root = new Grid { Margin = new Thickness(7, 2, 14, 4) };
+        var root = new Grid { Margin = _cyber ? new Thickness(7, 2, 14, 4) : new Thickness(12, 2, 16, 4) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(67) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 

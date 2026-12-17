@@ -119,7 +119,7 @@ public partial class NotchWindow
                 // Never use fuzzy launcher ranking or the web to choose a messaging app.
                 var targets = _index.Entries.Where(e => e.Kind == LauncherIndex.Kind.App &&
                     (e.Name.Equals(key, StringComparison.OrdinalIgnoreCase) ||
-                    key == "teams" && e.Name.Equals("Microsoft Teams", StringComparison.OrdinalIgnoreCase)))
+                    CommandScope.AppKey(e.Name) == key))
                     .Select(e => e.Target).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
                 if (targets.Count != 1) return IntPtr.Zero;
                 if (!StartTarget(targets[0])) return IntPtr.Zero;
@@ -196,7 +196,8 @@ public partial class NotchWindow
             if (who != null)
             {
                 string title = WindowTitle(hwnd);
-                if (!ChatGuard.ComposerMatches(label, who)) return null;
+                if (who == "myself" && key == "discord") return null;
+                if (!ChatGuard.ComposerMatches(label, who, key)) return null;
                 if (key == "discord")
                 {
                     if (!ChatGuard.DiscordConversation(title, label, who)) return null;
@@ -204,12 +205,12 @@ public partial class NotchWindow
                 else
                 {
                     var name = Regex.Replace(label, @"^(message|send a message to|envoyer un message à|reply to)\s+", "", RegexOptions.IgnoreCase);
-                    bool named = name != label && ChatGuard.SameName(name, who);
+                    bool named = name != label && ChatGuard.Recipient(key, name, who);
                     bool header = els.Any(e => e.Kind is "text" or "button" or "header" or "heading"
                         && e.El.Cached.BoundingRectangle is var b && b.Top < wr.Top + h * .20
-                        && b.Left > wr.Left + w * .23 && ChatGuard.SameName(e.Name, who));
+                        && b.Left > wr.Left + w * .23 && ChatGuard.Recipient(key, e.Name, who));
                     string first = Regex.Split(Regex.Replace(title, @"^\(\d+\)\s*", ""), @"\s+[|\-–—]\s+")[0];
-                    if (!named && !header && !ChatGuard.SameName(first, who)) return null;
+                    if (!named && !header && !ChatGuard.Recipient(key, first, who)) return null;
                 }
             }
             string line = Regex.Replace(text, @"\s+", " ");
@@ -217,6 +218,19 @@ public partial class NotchWindow
                 && e.El.Cached.BoundingRectangle.Bottom <= r.Top);
             return new Composer(el, new Point(r.Left + r.Width / 2, r.Top + r.Height / 2), DraftOf(el), matches);
         }, null);
+
+    static Task<Point?> ChatRow(IntPtr hwnd, string key, string who) => InspectChat<Point?>(() =>
+    {
+        if (!AtChat(hwnd) || !GetWindowRect(hwnd, out var wr)) return null;
+        var rows = Elements(hwnd, fullNames: true).Where(e =>
+            e.Kind is "list item" or "tree item" or "data item" or "hyperlink" &&
+            ChatGuard.Recipient(key, e.Name, who) && e.El.Cached.IsEnabled).ToList();
+        if (rows.Count != 1) return null;
+        var b = rows[0].El.Cached.BoundingRectangle;
+        if (b.IsEmpty || b.Width <= 0 || b.Height <= 0 || b.Left < wr.Left || b.Right > wr.Right ||
+            b.Top < wr.Top || b.Bottom > wr.Bottom) return null;
+        return new Point(b.Left + b.Width / 2, b.Top + b.Height / 2);
+    }, null);
 
     bool _dispatching;
     async Task<SendResult> DispatchAsync(Func<Task<SendResult>> action)
@@ -249,7 +263,17 @@ public partial class NotchWindow
         bool already = await ComposerAsync(hwnd, key, who, text, false) != null;
         if (!already && key == "discord" && ChatGuard.DiscordTitle(WindowTitle(hwnd), who))
             already = true; // already at the target, wait for the composer instead of opening search
-        if (!already && key is "discord" or "slack" or "whatsapp" or "teams")
+        // Some clients expose a list of conversations but no safe search shortcut.
+        // Select only a unique fully visible row. ComposeAsync rechecks the header,
+        // focus and draft independently before any text is typed.
+        if (!already && (who == "myself" || key is "telegram" or "signal" or "messenger" or "skype"))
+        {
+            var row = await ChatRow(hwnd, key, who);
+            if (row is not { } point || !Present()) return Fallback();
+            Click((int)point.X, (int)point.Y);
+            await Task.Delay(500, stop);
+        }
+        else if (!already && key is "discord" or "slack" or "whatsapp" or "teams")
         {
             if (!Present()) return Fallback();
             PressCombo(key == "whatsapp" ? "ctrl+f" : "ctrl+k");
@@ -263,14 +287,7 @@ public partial class NotchWindow
             await Task.Delay(700, stop);
             Point? spot;
             if (key == "discord") (spot,who) = await DiscordResultAsync(hwnd,who,assistant,Present,stop);
-            else spot = await InspectChat<Point?>(() =>
-                {
-                    var rows = Elements(hwnd).Where(e => e.Kind is "list item" or "tree item" or "data item" or "hyperlink"
-                        && ChatGuard.SameName(e.Name, who)).ToList();
-                    if (rows.Count != 1) return null;
-                    var bounds = rows[0].El.Cached.BoundingRectangle;
-                    return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-                }, null);
+            else spot = await ChatRow(hwnd, key, who);
             if (spot is not { } at || !await SearchFocused(hwnd, query) || !Present()) return Fallback();
             Click((int)at.X, (int)at.Y);
             await Task.Delay(600, stop);

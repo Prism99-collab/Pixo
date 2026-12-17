@@ -39,7 +39,7 @@ public partial class NotchWindow
         string? stop = intent.Stop;
         if (request == null && stop == null)
             stop = retry ? "Please repeat the exact request. I can’t verify which action to retry."
-                : "Use “tell @username on Discord: your exact message” or “message #channel (server) on Discord: your message”.";
+                : "Which app, exact chat name and message should I use?";
         if (!_settings.AiTools) stop = "PC actions are off. Enable tools in AI chat settings before asking me to send.";
         if (attached) stop = "I can only send plain text. Remove the attachment and repeat the request.";
         _chatCancel?.Dispose();
@@ -60,7 +60,9 @@ public partial class NotchWindow
             user["dispatch"] = attempt = "Started";
             var result = await DispatchAsync(() => SendToChatAsync(request.App, request.To, request.Body, cancel, assistant: true));
             user["dispatch"] = attempt = result.ToString();
-            string target = $"{request.To} on {request.App}";
+            if (result == SendResult.Failed && !cancel.IsCancellationRequested && _session == session)
+                KeepDraft(session, new(request.App, request.To, request.Body));
+            string target = $"{(request.To == "myself" ? "yourself" : request.To)} on {MessageDialogue.Display(request.App)}";
             return result switch
             {
                 SendResult.Sent => $"I saw your new message in the chat with {target}.",
@@ -68,7 +70,8 @@ public partial class NotchWindow
                 SendResult.Unconfirmed => $"Error: I pressed Enter in {target} but couldn’t verify the message. Check the chat before sending again.",
                 SendResult.Busy => "Error: A message is already in progress. Check the chat before sending again.",
                 _ when cancel.IsCancellationRequested => "Error: Stopped. Check the chat before trying again.",
-                _ => $"Error: I couldn’t verify {target} and an empty message box. Open the exact chat, clear any draft and type “try again”."
+                _ when request.To == "myself" => $"Error: I couldn’t verify your self-chat in {MessageDialogue.Display(request.App)}. Open it in the desktop app and say “try again”, or give me the exact chat name using “to” followed by the name.",
+                _ => $"Error: I couldn’t verify {target} and an empty message box. Open that chat in the desktop app and say “try again”, or change the name with “to” followed by the name."
             };
         }, stop == null ? request?.Body : null, () => attempt);
     }

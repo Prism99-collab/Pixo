@@ -107,7 +107,7 @@ public static class AiMemory
     static List<string> Load()
     {
         if (_facts != null) return _facts;
-        _facts = SafeFile.Load(FilePath, t => JsonSerializer.Deserialize<List<string>>(t), out _unreadable, "ai memory") ?? new();
+        _facts = SafeFile.LoadList<string>(FilePath, out _unreadable, "ai memory") ?? new();
         return _facts;
     }
 

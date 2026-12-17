@@ -43,9 +43,7 @@ internal static class CommandScope
     public static bool IsRetry(string text) => Regex.IsMatch(text,
         Prefix + @"(?:try (?:it )?again|retry|re-?try (?:it|that)|send (?:it )?again|do (?:it|that) again|réessaie|reessaie|réessaye|عاود)[.!?\s]*$", Options);
 
-    public static bool IsMessage(string text) => Regex.IsMatch(text, Prefix + Verb + @"\b", Options)
-        && !Regex.IsMatch(text, Prefix + @"(?:tell\s+(?:me|us|a story)|message\s+history|text\s+size|send\s+me)\b", Options)
-        && Regex.IsMatch(text, @"\b" + App + @"\b", Options);
+    public static bool IsMessage(string text) => MessageDialogue.Begins(text);
 
     // A retry belongs only to the immediately preceding user turn, never to an older
     // message found by searching the transcript. Unknown outcomes cannot be replayed.
@@ -101,6 +99,7 @@ internal static class CommandScope
             "google chrome" => "chrome", "microsoft edge" or "edge" => "msedge",
             "mozilla firefox" => "firefox", "microsoft teams" or "ms-teams" => "teams",
             "file explorer" or "windows explorer" => "explorer", "visual studio code" => "code",
+            "whatsapp desktop" => "whatsapp", "signal desktop" => "signal",
             "spotify music" => "spotify", "telegram desktop" => "telegram",
             _ => key
         };

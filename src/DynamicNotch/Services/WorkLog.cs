@@ -178,8 +178,12 @@ public static class WorkLog
     static (string Folder, Store? Work, bool WorkBad, List<Meta>? Metas, bool MetaBad) ReadFiles(string folder)
     {
         // a file that's there but can't be read is never replaced by an empty one (Services/SafeFile)
-        var s = SafeFile.Load(System.IO.Path.Combine(folder, "work.json"), t => JsonSerializer.Deserialize<Store>(t), out bool workBad, "work");
-        var metas = SafeFile.Load(System.IO.Path.Combine(folder, "work-projects.json"), t => JsonSerializer.Deserialize<List<Meta>>(t), out bool metaBad, "projects");
+        var s = SafeFile.Load(System.IO.Path.Combine(folder, "work.json"), text =>
+        {
+            var store = JsonSerializer.Deserialize<Store>(text, SafeFile.CheckedJson);
+            return store != null && store.Items.All(i => i != null) && store.Sessions.All(s => s != null) ? store : null;
+        }, out bool workBad, "work");
+        var metas = SafeFile.LoadList<Meta>(System.IO.Path.Combine(folder, "work-projects.json"), out bool metaBad, "projects");
         return (folder, s, workBad, metas, metaBad);
     }
 

@@ -70,7 +70,8 @@ public partial class NotchWindow
         _audio.OutputChanged += () =>
         {
             RefreshVolume();
-            if (_mode == Mode.Expanded) RefreshAppVolume(); // the player's sound moved to the new device
+            if (MusicVisible) MuVolumeRefresh();
+            else if (_mode == Mode.Expanded) RefreshAppVolume(); // the player's sound moved to the new device
             if (_mode != Mode.Expanded)
                 ShowOsd("output", _audio.OutputIsHeadphones ? "" : "", null, _audio.OutputName, "Sound output · click to change", null,
                     onClick: () => { ExpandTo(0); ShowDevices(true); });

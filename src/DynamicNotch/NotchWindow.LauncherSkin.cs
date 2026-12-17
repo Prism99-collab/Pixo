@@ -1,3 +1,4 @@
+using DynamicNotch.Controls;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,7 +10,7 @@ namespace DynamicNotch;
 /// The search dressed for each theme, so it always belongs to the notch around it:
 ///  • Original: dark glass, your accent colour, lines that ease up into place;
 ///  • Neon: a night-black HUD with a cyan rim, yellow type, lines that flicker on, a scan and corner brackets;
-///  • Prism: tinted glass going from teal to violet, a two-colour rim, a gradient highlight, lines that land like drops;
+///  • Prism: smoked opal with an ice highlight and a fine spectrum edge;
 ///  • Crystal: amethyst, its rim split like a cut gem, a frosted-pane highlight with a glint (NotchWindow.Crystal);
 ///  • Coffee: dark roast lit from below, a crema rim, the brew of the hour (NotchWindow.Coffee);
 ///  • Abyss: the deep sea, a glow rising from below, a bioluminescent edge, lines that rise slowly like bubbles.
@@ -70,16 +71,11 @@ public partial class NotchWindow
 
     static LaunchSkin PrismSkin()
     {
-        Color teal = Color.FromRgb(0x7F, 0xE7, 0xD9), violet = Color.FromRgb(0xA7, 0x8B, 0xFA);
-        var panel = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-        panel.GradientStops.Add(new GradientStop(Color.FromArgb(0xFC, 0x0C, 0x1A, 0x1F), 0));
-        panel.GradientStops.Add(new GradientStop(Color.FromArgb(0xFC, 0x10, 0x14, 0x20), 0.55));
-        panel.GradientStops.Add(new GradientStop(Color.FromArgb(0xFC, 0x17, 0x11, 0x26), 1));
-        var rim = new LinearGradientBrush(Color.FromArgb(0x90, teal.R, teal.G, teal.B), Color.FromArgb(0x90, violet.R, violet.G, violet.B), 0);
-        var sel = new LinearGradientBrush(Color.FromArgb(0x34, teal.R, teal.G, teal.B), Color.FromArgb(0x26, violet.R, violet.G, violet.B), 0);
-        return new LaunchSkin("liquid", Frozen(panel), Frozen(rim), 1, teal, Frozen(sel), null, new Thickness(0), 11,
-            Color.FromRgb(0xB2, 0xF7, 0xEE), Color.FromArgb(0xCF, teal.R, teal.G, teal.B), Color.FromArgb(0x60, teal.R, teal.G, teal.B), teal,
-            Color.FromArgb(0xE0, 0xC9, 0xF3, 0xEE), teal, Arrival.Drop, 11);
+        var panel = PrismArt.Band(.72,(A(C(30,20,46),226),0),(A(C(11,11,26),232),.45),(A(C(27,27,60),217),1));
+        var selected = PrismArt.Band(.12,(A(PrismArt.Rose,47),0),(A(PrismArt.Iris,61),.55),(A(PrismArt.Ice,48),1));
+        return new LaunchSkin("liquid", panel, PrismArt.Edge, 1, PrismArt.Ice, selected, PrismArt.Edge, new Thickness(1), 10,
+            C(250,242,255), C(200,197,225), A(PrismArt.Iris,95), PrismArt.Ice,
+            C(220,218,252), PrismArt.Rose, Arrival.Glint, 10);
     }
 
     static LaunchSkin AbyssSkin()
@@ -169,7 +165,7 @@ public partial class NotchWindow
         _launchBox.CaretBrush = Frozen(s.Accent);
         _launchBox.SelectionBrush = Frozen(s.Accent);
         if (_launchLine != null) _launchLine.Background = s.Key == "liquid"
-            ? Frozen(new LinearGradientBrush(Color.FromArgb(0x70, 0x7F, 0xE7, 0xD9), Color.FromArgb(0x70, 0xA7, 0x8B, 0xFA), 0))
+            ? PrismArt.Edge
             : Frozen(s.Line);
         if (_selScan != null && s.Scan is { } scan) _selScan.Fill = Frozen(scan);
         if (_scrollThumb != null) _scrollThumb.Background = Frozen(Color.FromArgb(0x70, s.Accent.R, s.Accent.G, s.Accent.B));

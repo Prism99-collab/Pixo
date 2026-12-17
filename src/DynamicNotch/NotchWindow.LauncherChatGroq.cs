@@ -29,9 +29,9 @@ public partial class NotchWindow
         sb.AppendLine("Use only the exact app, person, song or file requested in the current turn. Stop if a step fails or the target is unclear. Ask for a missing detail. Never substitute another action on retry. Never print tool calls as text.");
         sb.AppendLine("Answer: the first line is the answer itself, no preamble; numbers, dates and prices only from tools or the user, with as of when; nothing they didn't ask for.");
         sb.AppendLine("Truth: never make up links, video IDs, paths, names or numbers; use only what a tool returned or the user gave. Videos and live streams: the youtube tool. Stay on topic: mention LIVE NOW details only when asked about them.");
-        sb.AppendLine("Honesty: say sent/played/done only when a tool result says so. Messaging is local. Ask for a precise instruction like tell @name on Discord: message. Never try other tools to send. After typing or clicking, look before saying it worked. Answer in the user's language and alphabet (Darija in Latin letters → Latin letters).");
+        sb.AppendLine("Honesty: say sent/played/done only when a tool result says so. Messaging is local. Keep the requested app and ask only for missing details (app, recipient or text). Never try other tools to send. After typing or clicking, look before saying it worked. Answer in the user's language and alphabet (Darija in Latin letters → Latin letters).");
         sb.AppendLine("After acting: one short line saying what changed.");
-        sb.AppendLine("End answers that lead somewhere with a last line '>> a | b | c': 2-3 short next steps in the user's words. Device batteries: put [[card:batteries]]. PC load now: [[card:pc]].");
+        sb.AppendLine("Only when useful, add a separate final line starting with >> and two real next steps separated by |. Skip greetings. Device batteries: put [[card:batteries]]. PC load now: [[card:pc]].");
         sb.AppendLine("LIVE NOW:\n" + LiveNow());
         if (_settings.AiMemory)
         {

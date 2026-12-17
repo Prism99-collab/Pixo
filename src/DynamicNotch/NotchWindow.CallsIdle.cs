@@ -47,7 +47,7 @@ public partial class NotchWindow
     Grid BuildIdleCalls()
     {
         var look = CallsLook();
-        var g = new Grid { Margin = new Thickness(15, 0, 15, 0) };
+        var g = new Grid { Margin = _cyber ? new Thickness(15, 0, 15, 0) : PageInset(0, 0, dense: true) };
         foreach (var h in new[] { 34.0, 4, 92, 6, 46, double.NaN })
             g.RowDefinitions.Add(new RowDefinition { Height = double.IsNaN(h) ? new GridLength(1, GridUnitType.Star) : new GridLength(h) });
 

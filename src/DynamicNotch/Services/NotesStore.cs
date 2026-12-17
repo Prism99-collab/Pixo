@@ -36,7 +36,7 @@ public static class NotesStore
     public static List<Note> Load()
     {
         // missing: no notes yet; there but broken: its backup (notes.json.bak); nothing readable: kept as it is
-        var list = SafeFile.Load(FilePath, t => JsonSerializer.Deserialize<List<Note>>(t, Json), out bool bad, "notes");
+        var list = SafeFile.LoadList<Note>(FilePath, out bool bad, "notes");
         Unreadable = bad;
         return list ?? new();
     }

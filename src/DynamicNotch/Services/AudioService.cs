@@ -788,17 +788,33 @@ public sealed class AudioService : IMMNotificationClient
     readonly List<AudioSessionControl> _appSessions = new();
     MMDeviceEnumerator? _appEnum;
     MMDevice? _appDevice;
-    int _appPending = -1, _appBusy;
+    sealed record VolumeChange(string Player, float Level);
+    VolumeChange? _appPending;
+    int _appBusy;
+    string? _appOwner;
+    volatile string? _requestedPlayer;
+
+    internal static bool MatchesPlayer(string? player, string? requested, string? owner) =>
+        !string.IsNullOrWhiteSpace(player) && player == requested && player == owner;
 
     /// <summary>
     /// Finds the audio sessions of the app behind a media session (Spotify, a browser, Media Player...).
     /// Returns its volume 0–1, or null when it has no sound session on the current output.
     /// </summary>
-    public Task<float?> FindAppVolumeAsync(string? mediaAppId) => Task.Run(() =>
+    public Task<float?> FindAppVolumeAsync(string? mediaAppId)
+    {
+        _requestedPlayer = mediaAppId;
+        return Task.Run(() => FindAppVolume(mediaAppId));
+    }
+
+    float? FindAppVolume(string? mediaAppId)
     {
         lock (_appGate)
         {
+            // A slower lookup from a previous player must not replace the live sessions.
+            if (mediaAppId != _requestedPlayer) return null;
             ReleaseAppSessions();
+            _appOwner = mediaAppId;
             var keys = AppKeys(mediaAppId);
             if (keys.Count == 0) return (float?)null;
             try
@@ -833,7 +849,7 @@ public sealed class AudioService : IMMNotificationClient
                 try { var sv = s.SimpleAudioVolume; float x = sv.Mute ? 0 : sv.Volume; v = Math.Max(v ?? 0, x); } catch { }
             return v;
         }
-    });
+    }
 
     /// <summary>
     /// How loud the media app (found by <see cref="FindAppVolumeAsync"/>) sounds right now, 0–1. A browser with several
@@ -852,19 +868,21 @@ public sealed class AudioService : IMMNotificationClient
     }
 
     /// <summary>Called continuously while dragging; only the latest value is ever written.</summary>
-    public void SetAppVolume(float v)
+    public void SetAppVolume(string? player, float v)
     {
-        Interlocked.Exchange(ref _appPending, (int)Math.Round(Math.Clamp(v, 0f, 1f) * 1000));
+        if (string.IsNullOrWhiteSpace(player) || player != _requestedPlayer || !float.IsFinite(v)) return;
+        Interlocked.Exchange(ref _appPending, new VolumeChange(player, Math.Clamp(v, 0f, 1f)));
         if (Interlocked.Exchange(ref _appBusy, 1) == 1) return;
         Task.Run(() =>
         {
             while (true)
             {
-                int p = Interlocked.Exchange(ref _appPending, -1);
-                if (p >= 0)
+                if (Interlocked.Exchange(ref _appPending, null) is { } change)
                 {
-                    float level = p / 1000f;
+                    float level = change.Level;
                     lock (_appGate)
+                    {
+                        if (!MatchesPlayer(change.Player, _requestedPlayer, _appOwner)) continue;
                         foreach (var s in _appSessions)
                         {
                             try
@@ -875,11 +893,12 @@ public sealed class AudioService : IMMNotificationClient
                             }
                             catch { }
                         }
+                    }
                     continue;
                 }
                 Interlocked.Exchange(ref _appBusy, 0);
                 // a value may have arrived between the check and releasing the flag
-                if (Volatile.Read(ref _appPending) < 0 || Interlocked.Exchange(ref _appBusy, 1) == 1) return;
+                if (Volatile.Read(ref _appPending) == null || Interlocked.Exchange(ref _appBusy, 1) == 1) return;
             }
         });
     }

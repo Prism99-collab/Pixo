@@ -32,6 +32,21 @@ public partial class NotchWindow
     UIElement PageElement(int page) => _pageEls[page];
     const double PageWidth = 440;
 
+    // Match Home on ordinary pages. Wide grids use a second, tighter inset.
+    // Neon has its own frame and keeps its cut-corner layout.
+    static Thickness PageInset(double top, double bottom, bool dense = false)
+    {
+        double side = dense ? 16 : 22;
+        return new Thickness(side, top, side, bottom);
+    }
+
+    void AlignPageGrids()
+    {
+        ToolsBody.Margin = _cyber ? new Thickness(14, 0, 14, 0) : PageInset(0, 0, dense: true);
+        ClipboardBody.Margin = _cyber ? new Thickness(12, 0, 12, 4) : PageInset(0, 4, dense: true);
+        SettingsBody.Margin = _cyber ? new Thickness(14, 0, 14, 3) : PageInset(0, 3, dense: true);
+    }
+
     int _page;
     readonly List<Border> _dots = new();
 
@@ -107,7 +122,7 @@ public partial class NotchWindow
             if (_pageEls[p] is not FrameworkElement el) continue;
             int at = PagesStrip.Children.IndexOf(el);
             if (at >= 0) PagesStrip.Children.RemoveAt(at);
-            var cell = new Border { Width = PageWidth, Child = el };
+            var cell = new Border { Width = PageWidth, Height = 216, Child = el };
             _pageCells[p] = cell;
             PagesStrip.Children.Insert(Math.Max(0, Math.Min(at, PagesStrip.Children.Count)), cell);
         }
@@ -240,7 +255,13 @@ public partial class NotchWindow
         int from = _page;
         int dir = PagePos(page) > PagePos(_page) ? 1 : -1;
         if (changed) HideTip();
-        if (changed && _page == 2) CloseStrainLog();
+        if (changed && _page == 2) { CancelSleepConfirm(); CloseStrainLog(); }
+        // Refresh of the destination can wait until scrolling settles. Stop the old
+        // page immediately, including on a fast round trip to the very same page.
+        if (changed && _page == 1) HardwareHidden();
+        if (changed && _page == MusicPage) MusicHidden();
+        if (changed && _page == AiUsagePage) _aiuTimer.Stop();
+        if (changed && _page == 0) MicLive(false);
         if (changed && _page == PhonePage) PhBreathe(false);
         if (changed && _page == SearchPage) FlushNote(); // a note being written is saved as you leave
         if (changed && (_page == WorkPage || _page == 5 || _page == SearchPage || _page == TerminalPage || _page == ConverterPage || _page == WeatherPage || _page == DownloadsPage)) EndWorkTyping(giveBack: true); // the Work page's, Settings' or a note's box had the keyboard
@@ -253,9 +274,10 @@ public partial class NotchWindow
         bool quick = changed && !instant && (_scrubbing || (nowAt - _lastPageAt).TotalMilliseconds < 200);
         if (changed) { _lastPageAt = nowAt; _lastPageDir = dir; }
         _page = page;
+        if (changed && !instant && !quick && _opal != null && PrismMotion) _opal.Flash(reverse: dir < 0);
         HeaderPage(); // the quick buttons fold or open, the page's name refits
-        _pageX.Configure(SpringStyle.Page);
-        if (MinimalOn) _pageX.Configure(0.28, 1.0); // (Minimal: the page lands without a bounce)
+        // A full page must stop at the viewport edge, even on a high-velocity release.
+        _pageX.Configure(MinimalOn ? 0.28 : 0.25, 1.0);
         _pageX.Active = true;
         int passing = PageAtPos(Math.Clamp(PagePos(page) - dir, 0, VisiblePageCount - 1));
         // fading in place (a click, a key, the wheel) only the page you go to is seen: the one beside it stays asleep
@@ -270,8 +292,8 @@ public partial class NotchWindow
         // out of view, and the move starts once the page is laid out. It arrives complete and moves as one piece:
         // nothing in it redraws or slides into place once it has landed (the refresh used to wait for the landing,
         // then redrew the page in view: it changed shape a moment after it stopped)
-        bool readyFirst = !instant && changed && !quick && !_swipeLanding && !_scrubbing
-            && (page != WorkPage || !_pagesShownOnce.Contains(page));
+        bool readyFirst = !instant && changed && !_swipeLanding && !_scrubbing
+            && (!_pagesShownOnce.Contains(page) || (!quick && page != WorkPage));
         if (readyFirst)
         {
             _pageShowSoon.Stop();
@@ -281,28 +303,26 @@ public partial class NotchWindow
             try { OnPageShown(page); } finally { _lateShow = false; }
             if (FrameLog != null && prep.ElapsedMilliseconds >= 12) Services.AppLog.Write($"page {PageNames[page]}: ready in {prep.ElapsedMilliseconds} ms");
         }
-        if (!instant && changed)
+        // With a crossfade the pages never move. Keep live text on the same
+        // pixel grid throughout, including at fractional Windows scaling.
+        if (fadeInPlace) PageCache(false);
+        else if (!instant && changed)
         {
             // A scrub may pass every tab before a single spring settles. Keep
             // bitmaps for the viewport and the two endpoints, not the trail.
             if (_pageCached.Count > 2) TrimPageCache(from, page);
-            if (fadeInPlace || _swipeLanding) PageCache(true, page, from);
+            if (_swipeLanding) PageCache(true, page, from);
             else if (farSlide) PageCache(true, page);
             else PageCache(true, passing, page);
         }
         if (instant) { PageCache(false); _pageX.Snap(-PagePos(page) * PageWidth); PagesShift.X = _pageX.Value; PagesSleep(); }
-        else if (fadeInPlace)
-        {
-            if (readyFirst) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (token == _fadeToken && _page == page) FadeTo(page, dir); });
-            else FadeTo(page, dir);
-        }
+        else if (fadeInPlace) FadeTo(page);
         else
         {
             void Slide()
             {
                 ProxyEnd();
                 _pageX.Value = PagesShift.X;
-                _pageX.Velocity = Math.Clamp(velocity, -5000, 5000);
                 _pageX.Target = -PagePos(page) * PageWidth;
                 if (farSlide)
                 {
@@ -311,6 +331,11 @@ public partial class NotchWindow
                     int to = PagePos(page), next = (int)Math.Round(at) + Math.Sign(to - at);
                     if (next != to && ProxyLend(page, next, fade: false)) _pageX.Target = -next * PageWidth;
                 }
+                // Near the end of a drag a large flick can carry even a critically
+                // damped spring past its target. Limit the forward speed by distance.
+                double remaining = _pageX.Target - _pageX.Value;
+                double limit = Math.Min(5000, Math.Abs(remaining) * 20);
+                _pageX.Velocity = Math.Clamp(velocity, -limit, limit);
                 StartAnimating();
             }
             // ready first: the slide starts on the next frame, once the page is laid out, so its first frames aren't
@@ -400,7 +425,12 @@ public partial class NotchWindow
         _proxySlide = !fade;
         int there = PageAtPos(pos);
         _proxyHid = there != page && there >= 0 && there < _pageCells.Length ? _pageCells[there] : null;
-        if (_proxyHid != null && !fade) { _proxyHid.BeginAnimation(OpacityProperty, null); _proxyHid.Opacity = 0; }
+        // Opacity alone doesn't remove the departing page from WPF hit testing.
+        if (_proxyHid != null)
+        {
+            _proxyHid.IsHitTestVisible = false;
+            if (!fade) { _proxyHid.BeginAnimation(OpacityProperty, null); _proxyHid.Opacity = 0; }
+        }
         return true;
     }
 
@@ -408,14 +438,17 @@ public partial class NotchWindow
     void ProxyEnd()
     {
         if (_proxy == null || _proxyT == null) return;
-        // Discard the decorative fade offset before restoring the real slot.
-        _proxyT.BeginAnimation(TranslateTransform.XProperty, null);
         double dx = _proxyT.X;
         _proxySlide = false;
         _proxy.RenderTransform = null;
         _proxy.BeginAnimation(OpacityProperty, null);
         _proxy.Opacity = 1;
-        if (_proxyHid != null) { _proxyHid.BeginAnimation(OpacityProperty, null); _proxyHid.Opacity = 1; }
+        if (_proxyHid != null)
+        {
+            _proxyHid.ClearValue(IsHitTestVisibleProperty);
+            _proxyHid.BeginAnimation(OpacityProperty, null);
+            _proxyHid.Opacity = 1;
+        }
         PagesShift.X += dx;
         _pageX.Value += dx;
         _pageX.Target += dx;
@@ -424,9 +457,9 @@ public partial class NotchWindow
 
     /// <summary>
     /// A page appears where you look: lent to the slot in view, it fades in over the page you leave (which fades out under
-    /// it) with a small glide from its side. Both are the real pages, live; only opacity and one transform move.
+    /// it). Only opacity changes, including when navigation interrupts a previous fade.
     /// </summary>
-    void FadeTo(int page, int dir)
+    void FadeTo(int page)
     {
         ProxyEnd();
         int at = Math.Clamp((int)Math.Round(-PagesShift.X / PageWidth), 0, VisiblePageCount - 1);
@@ -441,13 +474,11 @@ public partial class NotchWindow
             return;
         }
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        double home = _proxyT!.X;
-        _proxyT.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(home + dir * 36, home, TimeSpan.FromMilliseconds(300)) { EasingFunction = ease });
-        _proxy!.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-        _proxyHid?.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+        _proxy!.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(165)) { EasingFunction = ease });
+        _proxyHid?.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
         var lent = _proxy;
         int token = _fadeToken;
-        After(320, () =>
+        After(175, () =>
         {
             if (token != _fadeToken || !ReferenceEquals(_proxy, lent)) return;
             ProxyEnd();
@@ -527,7 +558,7 @@ public partial class NotchWindow
         foreach (int p in pages)
         {
             if (p < 0 || p >= _pageEls.Length || _pageEls[p] is not { } el || _pageCached.Contains(el)) continue;
-            el.CacheMode = new BitmapCache { SnapsToDevicePixels = true, EnableClearType = false, RenderAtScale = Math.Max(1, _scale * _k) };
+            el.CacheMode = new BitmapCache { SnapsToDevicePixels = false, EnableClearType = false, RenderAtScale = Math.Max(1, _scale * _k) };
             _pageCached.Add(el);
         }
     }
@@ -591,6 +622,11 @@ public partial class NotchWindow
             _barPlate.BorderBrush = Frozen(A(lit, (byte)(white ? 0x58 : 0xCC)));
             _barPlate.BorderThickness = new Thickness(1);
             _barPlate.CornerRadius = new CornerRadius(cy ? 0 : 8.5);
+            if (_opal != null && CustomAccent == null)
+            {
+                _barPlate.Background = Controls.PrismArt.Tile;
+                _barPlate.BorderBrush = Controls.PrismArt.Edge;
+            }
             _barPlate.RenderTransform = cy ? new SkewTransform(-18, 0) : null;
         }
         if (_barTag != null)

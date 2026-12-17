@@ -84,7 +84,7 @@ public partial class NotchWindow
         if (cancel.IsCancellationRequested || _actionStopped) return "Error: this action has stopped. Do not retry.";
         if (args is not JsonObject) return "Error: the action requires named arguments.";
         if (name == "send_message" || UserAskedToSend && CommandScope.ChangesPc(name, Arg("action")))
-            return "Error: For a message, ask for the exact instruction: tell @name on Discord: message. Do not switch tools.";
+            return "Error: I couldn’t verify the messaging request. Please specify the app, exact chat name and message. Nothing was sent.";
         if (CommandScope.ChangesPc(name, Arg("action")))
         {
             if (MemoryTools.Contains(name) ? !_settings.AiMemory : !_settings.AiTools) return "Error: this tool is disabled.";
@@ -147,11 +147,22 @@ public partial class NotchWindow
                 try
                 {
                     Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-                    // a web page: ready once the browser's window is there (it may be starting), so the next step finds it
-                    if (url && DefaultBrowser() is { } browser)
+                    if (url)
                     {
-                        for (int i = 0; i < 20 && RunningWindows(browser).Count == 0; i++) await Task.Delay(300, cancel);
-                        return $"Opened {path} in {BrowserName(browser)} (use_app app \"{browser}\" to work in it).";
+                        // ShellExecute can return before a browser window exists or even when
+                        // no window appears. Check the same identity that use_app requires.
+                        if (DefaultBrowser() is not { } browser)
+                            return "Error: Windows received the link, but I couldn’t identify the browser. Check it before retrying.";
+                        for (int i = 0; i <= 20; i++)
+                        {
+                            cancel.ThrowIfCancellationRequested();
+                            var windows = ExactWindows(browser);
+                            if (windows.Count > 1) return $"Error: More than one {BrowserName(browser)} window is open. I couldn’t verify the target tab.";
+                            if (windows.Count == 1)
+                                return $"Asked Windows to open {path}. {BrowserName(browser)} has a window, but the page is not confirmed. Check it with use_app look before continuing.";
+                            if (i < 20) await Task.Delay(300, cancel);
+                        }
+                        return $"Error: I couldn’t find a {BrowserName(browser)} window after requesting the link. Check the browser before retrying.";
                     }
                     return "Opened " + path;
                 }
@@ -315,6 +326,7 @@ public partial class NotchWindow
             var before = _reminders.ToList();
             var undo = t.Kind == Do.Remind ? null : UndoFor(t, before);
             string? r = await Execute(t);
+            if (r?.StartsWith("Error:", StringComparison.Ordinal) == true) { said.Add(r); break; }
             if (t.Kind == Do.Remind) undo = UndoFor(t, before);
             if (undo != null) undos.Add(undo);
             if (t.Kind == Do.Volume) RefreshVolume();

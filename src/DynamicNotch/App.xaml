@@ -86,68 +86,84 @@
             </Setter>
         </Style>
 
-        <!-- Control-center toggle -->
+        <!-- Home, six controls sharing a single surface. "Disc" hosts the mic meter. -->
         <Style TargetType="{x:Type c:QuickToggle}">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding Label, RelativeSource={RelativeSource Self}}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type c:QuickToggle}">
-                        <StackPanel Background="Transparent">
-                            <Grid x:Name="Disc" Width="54" Height="40" RenderTransformOrigin="0.5,0.5">
-                                <Grid.RenderTransform>
-                                    <ScaleTransform />
-                                </Grid.RenderTransform>
-                                <Rectangle RadiusX="14" RadiusY="14" x:Name="Bg" Fill="#1AFFFFFF" Stroke="#16FFFFFF" StrokeThickness="1" />
-                                <Rectangle RadiusX="14" RadiusY="14" x:Name="On" Fill="{TemplateBinding OnBrush}" Opacity="0" />
-                                <Rectangle RadiusX="14" RadiusY="14" x:Name="Hover" Fill="White" Opacity="0" />
-                                <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="17"
-                                           Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Grid Background="Transparent">
+                            <Grid x:Name="Disc" Margin="3" IsHitTestVisible="False">
+                                <Border x:Name="State" CornerRadius="{DynamicResource HomeKeyRadius}"
+                                        Background="{TemplateBinding OnBrush}" Opacity="0" />
+                                <Border x:Name="Hover" CornerRadius="{DynamicResource HomeKeyRadius}"
+                                        Background="White" Opacity="0" />
+                                <Grid x:Name="ContentFace">
+                                    <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
+                                    <Grid Width="22" Height="22" VerticalAlignment="Top" Margin="0,8,0,0"
+                                          SnapsToDevicePixels="False">
+                                        <Path x:Name="Mark" Stroke="#EBECF1" StrokeThickness="1.7"
+                                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M2,8 Q11,0.4 20,8 M5,11.2 Q11,6.1 17,11.2 M8,14.4 Q11,11.8 14,14.4 M10.55,17.5 L11.45,17.5" />
+                                    </Grid>
+                                    <Grid Margin="3,32,3,0" Height="16" VerticalAlignment="Top">
+                                        <Viewbox VerticalAlignment="Center" StretchDirection="DownOnly">
+                                            <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="11.5"
+                                                       FontWeight="Medium" Foreground="{DynamicResource HomeKeyLabel}" Opacity=".94"
+                                                       MaxWidth="71" TextTrimming="CharacterEllipsis" />
+                                        </Viewbox>
+                                    </Grid>
+                                </Grid>
+                                <Border x:Name="Lamp" Background="{TemplateBinding OnBrush}" CornerRadius="1.25"
+                                        Width="15" Height="2.5" VerticalAlignment="Bottom" Margin="0,0,0,4" Opacity="0" />
                             </Grid>
-                            <TextBlock Text="{TemplateBinding Label}" FontSize="11.5" FontWeight="Medium" Foreground="#E2FFFFFF" Margin="0,5,0,0"
-                                       HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="64" />
-                        </StackPanel>
+                        </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="Glyph" Value="&#xE702;">
+                                <Setter TargetName="Mark" Property="Data" Value="M5.5,5.5 L16.2,15.5 10.5,20 10.5,2 16.2,6.5 5.5,16.5" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xE709;">
+                                <Setter TargetName="Mark" Property="Data" Value="M2.4,9.9 L9,6.6 9.6,3.5 Q11,.1 12.4,3.5 L13,6.6 19.6,9.9 19.6,12.1 13,10.7 12.6,16.1 15,18 15,19.4 11,18.6 7,19.4 7,18 9.4,16.1 9,10.7 2.4,12.1 Z" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xE708;">
+                                <Setter TargetName="Mark" Property="Data" Value="M19.5,12.9 A8.7,8.7 0 1 1 9.1,2.5 A7.9,7.9 0 0 0 19.5,12.9 Z" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xE720;">
+                                <Setter TargetName="Mark" Property="Data" Value="M8,5.5 A3,3 0 0 1 14,5.5 V10 A3,3 0 0 1 8,10 Z M4.6,10 A6.4,6.4 0 0 0 17.4,10 M11,16.4 V19.5 M8,19.5 H14" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xEC54;">
+                                <Setter TargetName="Mark" Property="Data" Value="M8,5.4 A3,3 0 0 1 14,5.4 V9 M8,8 V10 A3,3 0 0 0 12.8,12.4 M4.6,10 A6.4,6.4 0 0 0 15.3,14.8 M17.1,12 Q17.4,11 17.4,10 M11,16.4 V19.5 M8,19.5 H14 M3,3 L19,19" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xEC48;">
+                                <Setter TargetName="Mark" Property="Data" Value="M3.6,17.2 A8.8,8.8 0 1 1 18.4,17.2 M4.4,7.6 L5.4,8.4 M11,4.3 V5.6 M17.6,7.6 L16.6,8.4 M11,14.5 L6.4,10.8 M10.6,14.5 H11.4" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xEC49;">
+                                <Setter TargetName="Mark" Property="Data" Value="M3.6,17.2 A8.8,8.8 0 1 1 18.4,17.2 M4.4,7.6 L5.4,8.4 M11,4.3 V5.6 M17.6,7.6 L16.6,8.4 M11,14.5 L11,8.9 M10.6,14.5 H11.4" />
+                            </Trigger>
+                            <Trigger Property="Glyph" Value="&#xEC4A;">
+                                <Setter TargetName="Mark" Property="Data" Value="M3.6,17.2 A8.8,8.8 0 1 1 18.4,17.2 M4.4,7.6 L5.4,8.4 M11,4.3 V5.6 M17.6,7.6 L16.6,8.4 M11,14.5 L15.6,10.8 M10.6,14.5 H11.4" />
+                            </Trigger>
                             <Trigger Property="IsOn" Value="True">
-                                <Trigger.EnterActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.EnterActions>
-                                <Trigger.ExitActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.ExitActions>
+                                <Setter TargetName="State" Property="Opacity" Value=".32" />
+                                <Setter TargetName="Mark" Property="Stroke" Value="White" />
+                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
+                                <Setter TargetName="Caption" Property="Foreground" Value="White" />
+                                <Setter TargetName="Lamp" Property="Opacity" Value="1" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Hover" Property="Opacity" Value="0.08" />
+                                <Setter TargetName="Hover" Property="Opacity" Value=".075" />
+                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Trigger.EnterActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="Disc" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.88" Duration="0:0:0.09" />
-                                            <DoubleAnimation Storyboard.TargetName="Disc" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.88" Duration="0:0:0.09" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.EnterActions>
-                                <Trigger.ExitActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="Disc" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.4">
-                                                <DoubleAnimation.EasingFunction><c:SpringEase Damping="0.5" /></DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
-                                            <DoubleAnimation Storyboard.TargetName="Disc" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.4">
-                                                <DoubleAnimation.EasingFunction><c:SpringEase Damping="0.5" /></DoubleAnimation.EasingFunction>
-                                            </DoubleAnimation>
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.ExitActions>
+                                <Setter TargetName="Hover" Property="Opacity" Value=".14" />
+                                <Setter TargetName="ContentFace" Property="RenderTransform">
+                                    <Setter.Value><TranslateTransform Y="1" /></Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Disc" Property="Opacity" Value=".48" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

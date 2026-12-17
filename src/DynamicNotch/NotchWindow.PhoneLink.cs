@@ -235,7 +235,7 @@ public partial class NotchWindow
         string token = _settings.PhoneKeepCode && _settings.PhoneToken.Length >= 16 ? _settings.PhoneToken : PhoneLink.NewToken();
         if (_settings.PhoneKeepCode && token != _settings.PhoneToken) { _settings.PhoneToken = token; _settings.Save(); }
         try { _phone.Start(token, _settings.PhonePort); }
-        catch (Exception ex) { AppLog.Write("phone: start: " + ex.Message); return; }
+        catch (Exception ex) { AppLog.Write("phone: start: " + ex.Message); Toast(Loc.T("Could not start phone transfers")); return; }
         if (_phone.Port != _settings.PhonePort) { _settings.PhonePort = _phone.Port; _settings.Save(); }
         _phPhoneHere = false;
         PhResetAddress();
@@ -262,6 +262,7 @@ public partial class NotchWindow
     void PhShare(string? path, string? text)
     {
         if (!_phone.Running) { _settings.PhoneOn = true; _settings.Save(); PhStart(); }
+        if (!_phone.Running) return;
         var s = path != null ? _phone.ShareFile(path) : _phone.ShareText(text!);
         var it = new PhoneItem { Id = s.Id, Name = s.Name, Path = path, Text = text, Size = s.Size, Done = true, Incoming = false };
         _phItems.Insert(0, it);

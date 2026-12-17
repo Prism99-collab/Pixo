@@ -502,14 +502,14 @@
                                                 </StackPanel>
                                             </Grid>
 
-                                            <UniformGrid x:Name="TogglesRow" Grid.Row="2" Rows="1">
+                                            <c:HomeToggleRow x:Name="TogglesRow" Grid.Row="2" Rows="1">
                                                 <c:QuickToggle x:Name="WifiTile" Glyph="&#xE701;" Label="Wi-Fi" ToolTip="Wi-Fi · right-click for settings" />
                                                 <c:QuickToggle x:Name="BtTile" Glyph="&#xE702;" Label="Bluetooth" ToolTip="Bluetooth · right-click for settings" />
                                                 <c:QuickToggle x:Name="AirTile" Glyph="&#xE709;" Label="Airplane" OnBrush="#FF9F0A" />
                                                 <c:QuickToggle x:Name="FocusTile" Glyph="&#xE708;" Label="Focus" OnBrush="#5E5CE6" ToolTip="Focus · do not disturb" />
                                                 <c:QuickToggle x:Name="MicTile" Glyph="&#xE720;" Label="Mic on" OnBrush="#FF453A" />
                                                 <c:QuickToggle x:Name="PowerTile" Glyph="&#xEC49;" Label="Balanced" ToolTip="Power mode" />
-                                            </UniformGrid>
+                                            </c:HomeToggleRow>
 
                                             <Grid x:Name="DevicesPanel" Grid.RowSpan="3" Visibility="Collapsed" Opacity="0">
                                                 <Grid.RowDefinitions>
@@ -605,7 +605,7 @@
                                     <!-- A bench: the timer on the left (its ring the one thing in colour), the tools on the right as quiet keys in
                                          the same glass, the two you reach for most (Snip, Keep awake) larger, Lock and Sleep side by side. -->
                                     <Grid Width="440" Height="216">
-                                        <Grid Margin="14,0">
+                                        <Grid x:Name="ToolsBody" Margin="14,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="182" />
                                                 <ColumnDefinition Width="10" />
@@ -764,7 +764,7 @@
 
                                     <!-- ================= PAGE 4 · CLIPBOARD & FILES ================= -->
                                     <Grid Width="440" Height="216">
-                                        <Grid Margin="12,0,12,4">
+                                        <Grid x:Name="ClipboardBody" Margin="12,0,12,4">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition />
                                                 <ColumnDefinition Width="14" />
@@ -829,7 +829,7 @@
 
                                     <!-- ================= PAGE 6 · SETTINGS: Display · Behaviour · Smart, one page ================= -->
                                     <Grid Width="440" Height="216">
-                                        <Grid Margin="14,0,14,3">
+                                        <Grid x:Name="SettingsBody" Margin="14,0,14,3">
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="30" />
                                                 <RowDefinition Height="*" />

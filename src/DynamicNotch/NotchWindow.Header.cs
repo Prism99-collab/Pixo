@@ -117,6 +117,8 @@ public partial class NotchWindow
     /// <summary>A page changed: the buttons fold or open, the name refits.</summary>
     void HeaderPage()
     {
+        // Reserve the face and title together before the next measure pass.
+        if (!_cyber) FitTitle();
         if (_headFace != null)
         {
             HeadFaceFit(); // in the middle on Home, beside the name elsewhere (NotchWindow.FaceFeel)

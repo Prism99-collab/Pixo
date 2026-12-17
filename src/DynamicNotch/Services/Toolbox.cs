@@ -130,6 +130,8 @@ public static class Toolbox
     public static Task<Done> RunAsync(string key, string? option, IReadOnlyList<string> files, string? text, IProgress<double>? progress, CancellationToken ct) =>
         Task.Run(async () =>
         {
+            if (files.Count == 0 && (text == null || key is not ("json" or "case" or "count" or "b64" or "qr")))
+                throw new Refused("Pick a file first");
             string? body = files.Count == 0 ? text : null;
             if (body == null && key is "json" or "case" or "count" or "b64" or "qr")
             {
@@ -151,9 +153,9 @@ public static class Toolbox
                 "count" => Count(body!),
                 "b64" => Base64(body!, option),
                 "qr" => Qr(body!, files.Count > 0 ? files[0] : null),
-                "zip" => Zip(files, ct),
-                "unzip" => Unzip(files[0]),
-                "hash" => Hash(files[0], ct),
+                "zip" => await Zip(files, ct),
+                "unzip" => await Unzip(files[0], ct),
+                "hash" => await Hash(files[0], ct),
                 _ => throw new Refused("Unknown action"),
             };
         }, ct);
@@ -736,51 +738,68 @@ public static class Toolbox
 
     // ───────────────────────────── any file ─────────────────────────────
 
-    static Done Zip(IReadOnlyList<string> files, CancellationToken ct)
+    static async Task<Done> Zip(IReadOnlyList<string> files, CancellationToken ct)
     {
         string first = files[0].TrimEnd('\\', '/');
         string stem = Path.GetFileNameWithoutExtension(first) + (files.Count > 1 ? $" + {files.Count - 1}" : "");
-        string made = FreeName(OutFolder(first), stem, ".zip");
+        string dir = OutFolder(first);
+        string made = FreeName(dir, stem, ".zip");
+        string part = Path.Combine(dir, $".pixo-{Guid.NewGuid():N}.part");
+        bool owned = false;
         try
         {
-            using var zip = ZipFile.Open(made, ZipArchiveMode.Create);
-            foreach (var f in files)
+            using (var zip = ZipFile.Open(part, ZipArchiveMode.Create))
             {
-                string p = f.TrimEnd('\\', '/');
-                if (Directory.Exists(p))
-                {
-                    string root = Path.GetDirectoryName(p) ?? p;
-                    foreach (var file in Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        zip.CreateEntryFromFile(file, Path.GetRelativePath(root, file).Replace('\\', '/'), CompressionLevel.Optimal);
-                    }
-                }
-                else
+                owned = true;
+                foreach (var f in files)
                 {
                     ct.ThrowIfCancellationRequested();
-                    zip.CreateEntryFromFile(p, Path.GetFileName(p), CompressionLevel.Optimal);
+                    string p = Path.TrimEndingDirectorySeparator(Path.GetFullPath(f));
+                    if (Directory.Exists(p))
+                    {
+                        string root = Path.GetDirectoryName(p) ?? p;
+                        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+                        foreach (var file in Directory.EnumerateFiles(p, "*", options))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (string.Equals(file, part, StringComparison.OrdinalIgnoreCase)) continue;
+                            await zip.CreateEntryFromFileAsync(file, Path.GetRelativePath(root, file).Replace('\\', '/'), CompressionLevel.Optimal, ct);
+                        }
+                    }
+                    else await zip.CreateEntryFromFileAsync(p, Path.GetFileName(p), CompressionLevel.Optimal, ct);
                 }
             }
+            ct.ThrowIfCancellationRequested();
+            File.Move(part, made);
         }
-        catch { try { File.Delete(made); } catch { } throw; }
+        catch { if (owned) try { File.Delete(part); } catch { } throw; }
         return new Done(new[] { made }, Note(made));
     }
 
-    static Done Unzip(string src)
+    static async Task<Done> Unzip(string src, CancellationToken ct)
     {
-        string folder = FreeName(OutFolder(src), Path.GetFileNameWithoutExtension(src), "");
-        try { ZipFile.ExtractToDirectory(src, folder); } // (.NET refuses entries that would land outside the folder)
-        catch (InvalidDataException) { try { Directory.Delete(folder, true); } catch { } throw new Refused("This zip is damaged or locked"); }
-        catch (IOException ex) when (ex.Message.Contains("outside")) { try { Directory.Delete(folder, true); } catch { } throw new Refused("This zip tries to write outside its folder"); }
-        int n = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Count();
-        return new Done(new[] { folder }, $"{Path.GetFileName(folder)} · {n} files");
+        string dir = OutFolder(src);
+        string folder = FreeName(dir, Path.GetFileNameWithoutExtension(src), "");
+        string staging = Path.Combine(dir, $".pixo-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            // The framework checks that each entry stays inside the staging folder.
+            await ZipFile.ExtractToDirectoryAsync(src, staging, ct);
+            int n = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Count();
+            ct.ThrowIfCancellationRequested();
+            Directory.Move(staging, folder);
+            return new Done(new[] { folder }, $"{Path.GetFileName(folder)} · {n} files");
+        }
+        catch (InvalidDataException) { throw new Refused("This zip is damaged or locked"); }
+        catch (IOException ex) when (ex.Message.Contains("outside")) { throw new Refused("This zip tries to write outside its folder"); }
+        finally { if (Directory.Exists(staging)) try { Directory.Delete(staging, true); } catch { } }
     }
 
-    static Done Hash(string src, CancellationToken ct)
+    static async Task<Done> Hash(string src, CancellationToken ct)
     {
         using var s = File.OpenRead(src);
-        string hex = Convert.ToHexString(SHA256.HashData(s)).ToLowerInvariant();
+        string hex = Convert.ToHexString(await SHA256.HashDataAsync(s, ct)).ToLowerInvariant();
         ct.ThrowIfCancellationRequested();
         return new Done(Array.Empty<string>(), $"SHA-256 {hex[..8]}…{hex[^8..]} copied", hex);
     }

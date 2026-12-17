@@ -49,8 +49,8 @@ public partial class NotchWindow
         PlayBtn.Margin = new Thickness(0);
         PrevBtn.Width = NextBtn.Width = 32;
         SongIdBtn.Margin = new Thickness(3,0,1,0);
-        _transportPlate.Background = Frozen(A(Colors.White,0x10));
-        foreach (var plate in _levelPlates) plate.Background = Frozen(A(Colors.White,0x0C));
+        _transportPlate.Background = _opal != null ? Controls.PrismArt.Tile : Frozen(A(Colors.White,0x10));
+        foreach (var plate in _levelPlates) plate.Background = _opal != null ? Frozen(A(C(16,15,31),150)) : Frozen(A(Colors.White,0x0C));
         VolSlider.Margin = BriSlider.Margin = ExtBriSlider.Margin = new Thickness(6,0,6,0);
         VolSlider.TrackHeight = 7;
         BriSlider.TrackHeight = ExtBriSlider.TrackHeight = 5;
@@ -63,7 +63,7 @@ public partial class NotchWindow
     {
         if (!_homeStyled || _cyber) return;
         var ink = PlayBtn.IsEnabled ? Frozen(Color.FromRgb(15,16,20)) : Brushes.White;
-        TransportDisc.Fill = PlayBtn.IsEnabled ? Frozen(Lighten(_accent, .78)) : Frozen(A(Colors.White,0x24));
+        TransportDisc.Fill = _opal != null && PlayBtn.IsEnabled && CustomAccent == null ? Controls.PrismArt.Pearl : PlayBtn.IsEnabled ? Frozen(Lighten(_accent, .78)) : Frozen(A(Colors.White,0x24));
         PlayIcon.Fill = PlayIcon.Stroke = PauseIcon.Fill = PauseIcon.Stroke = ink;
         PlayBtn.ToolTip = Loc.T(_media.IsPlaying ? "Pause" : "Play");
         PrevBtn.ToolTip = Loc.T("Previous track");
@@ -124,7 +124,7 @@ public partial class NotchWindow
             panel.Children.Add(_line);
         }
 
-        public void Set(double? fraction, Color color, bool animate)
+        public void Set(double? fraction, Color color, bool animate, bool spectrum = false)
         {
             if (fraction == null || !double.IsFinite(fraction.Value))
             {
@@ -135,7 +135,8 @@ public partial class NotchWindow
                 }
                 return;
             }
-            if (_color != color) { _ink.Background = Frozen(color); _color = color; }
+            if (spectrum) { _ink.Background = Controls.PrismArt.Spectrum; _color = null; }
+            else if (_color != color) { _ink.Background = Frozen(color); _color = color; }
             var value = Math.Clamp(fraction.Value,0,1);
             bool smooth = animate && _line.Visibility == Visibility.Visible && Math.Abs(_length.ScaleX-value)<0.10;
             _line.Visibility = Visibility.Visible;
@@ -159,7 +160,7 @@ public partial class NotchWindow
         _mediaLine ??= new CompactLine(CompactMedia);
         double duration = _media.Duration.TotalSeconds;
         _mediaLine.Set(_media.HasSession && duration > 0 ? _media.Position.TotalSeconds/duration : null,
-            Lighten(_accent,.25), EaseCompact && _media.IsPlaying);
+            Lighten(_accent,.25), EaseCompact && _media.IsPlaying, _opal != null && CustomAccent == null);
     }
 
     void CompactTask()
@@ -180,7 +181,7 @@ public partial class NotchWindow
             LiveActivity.Download => DownloadShareNow,
             _ => null
         };
-        _activityLine.Set(share, ActText.Foreground is SolidColorBrush color ? color.Color : _accent, !changed && EaseCompact);
+        _activityLine.Set(share, ActText.Foreground is SolidColorBrush color ? color.Color : _accent, !changed && EaseCompact, _opal != null && CustomAccent == null);
         if (changed && EaseCompact) EnterCompact(CompactActivity);
     }
 

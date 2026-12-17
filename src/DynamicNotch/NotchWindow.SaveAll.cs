@@ -31,6 +31,9 @@ public partial class NotchWindow
             catch (Exception ex) { AppLog.Write($"saving on exit ({what}): {ex.Message}"); }
         }
         Try("notes", SaveNotesOnExit);
+        Try("downloads", () => DlSave(closing: true));
+        if (_cvSave?.IsEnabled == true) Try("converter", () => CvSaveNow(null, EventArgs.Empty));
+        if (!_wxSaved.IsCompleted) Try("weather", () => _wxSaved.Wait(TimeSpan.FromSeconds(1)));
         Try("clipboard", () =>
         {
             if (_clipsUnreadable) return;

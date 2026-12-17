@@ -10,6 +10,7 @@ int failed = 0, passed = 0;
 void Check(bool ok, string what) { if (ok) passed++; else { failed++; Console.WriteLine("FAIL " + what); } }
 
 PrecisionChecks.Run(Check);
+BackendChecks.Run(Check);
 
 // No external app, clipboard or live recipient involved.
 {

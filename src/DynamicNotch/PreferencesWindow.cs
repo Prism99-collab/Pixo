@@ -97,7 +97,7 @@ public sealed partial class PreferencesWindow : Window
 
     Color AccentColor => Hex(_s.ColorAccent) ?? _s.Theme switch
     {
-        "neon" => Color.FromRgb(0xFE, 0xE8, 0x01), "liquid" => Color.FromRgb(0x7F, 0xE7, 0xD9),
+        "neon" => Color.FromRgb(0xFE, 0xE8, 0x01), "liquid" => PrismArt.Iris,
         "crystal" => Color.FromRgb(0xB9, 0x8C, 0xFF), "abyss" => Color.FromRgb(0x2E, 0xE6, 0xD6), "g6" => Color.FromRgb(0xFF, 0x4F, 0x9A), "coffee" => Color.FromRgb(0xDD, 0xA5, 0x6B),
         _ => Color.FromRgb(0x0A, 0x84, 0xFF),
     };
@@ -695,7 +695,7 @@ public sealed partial class PreferencesWindow : Window
     {
         (Sec.General, "Language", "english french arabic français العربية langue"),
         (Sec.Themes, "Window", "window settings light dark white black mode look system follow"),
-        (Sec.Themes, "Theme", "themes look mono minimal original neon liquid glass crystal abyss dusk coffee"),
+        (Sec.Themes, "Theme", "themes look mono minimal original neon liquid prism glass crystal abyss dusk coffee"),
         (Sec.Themes, "Colours", "color colour accent wheel paint palette preset shuffle"),
         (Sec.Appearance, "Font", "font type typeface text letters"),
         (Sec.Appearance, "Sharpness", "sharp crisp soft smooth blurry text clear"),
@@ -848,7 +848,7 @@ public sealed partial class PreferencesWindow : Window
         ["original"] = (Hex6("0B0B0F"), Hex6("F2F2F7"), Hex6("0A84FF"), Hex6("FF9F0A"), Hex6("FF453A")),
         ["minimal"] = (Hex6("0E0E0F"), Hex6("ECEBE8"), Hex6("ECEBE8"), Hex6("8A8A8E"), Hex6("5A5A5E")),
         ["neon"] = (Hex6("00060E"), Hex6("E9F6FF"), Hex6("FEE801"), Hex6("00F0FF"), Hex6("FF2A6D")),
-        ["liquid"] = (Hex6("0A1220"), Hex6("EAF4FF"), Hex6("7FE7D9"), Hex6("9B7BFF"), Hex6("3FE0C5")),
+        ["liquid"] = (Hex6("0D0C1B"), Hex6("F7F4FF"), PrismArt.Ice, PrismArt.Rose, PrismArt.Iris),
         ["crystal"] = (Hex6("0B0614"), Hex6("F1EAFF"), Hex6("B98CFF"), Hex6("FF9CD8"), Hex6("8FA8FF")),
         ["abyss"] = (Hex6("010610"), Hex6("DDFBFF"), Hex6("2EE6D6"), Hex6("7CF5FF"), Hex6("2EE6D6")),
         ["g6"] = (Hex6("140A1E"), Hex6("FFE3CF"), Hex6("FF4F9A"), Hex6("FFC857"), Hex6("22E1D1")),
@@ -860,7 +860,7 @@ public sealed partial class PreferencesWindow : Window
     {
         bool on = _s.Theme == key;
         var (bg, ink, accent, d1, d2) = ThemeInks[key];
-        var stage = new Grid { Height = 40, Background = Frozen(bg), FlowDirection = FlowDirection.LeftToRight };
+        var stage = new Grid { Height = 40, Background = key == "liquid" ? PrismArt.Sample : Frozen(bg), FlowDirection = FlowDirection.LeftToRight };
         stage.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         stage.ColumnDefinitions.Add(new ColumnDefinition());
         stage.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

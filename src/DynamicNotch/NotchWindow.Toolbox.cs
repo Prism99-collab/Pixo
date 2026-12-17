@@ -220,7 +220,7 @@ public partial class NotchWindow
         _tbPage.Children.Clear();
         _tbDropCard = null;
         _tbLit = false;
-        var root = new Grid { Margin = new Thickness(20, 4, 20, 6) };
+        var root = new Grid { Margin = _cyber ? new Thickness(20, 4, 20, 6) : PageInset(4, 6) };
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _tbBody = new Grid();

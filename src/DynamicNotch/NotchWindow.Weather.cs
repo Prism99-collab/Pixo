@@ -77,23 +77,33 @@ public partial class NotchWindow
         if (_wx.Place != null && (_wx.Last == null || shortCache || (DateTime.UtcNow - _wx.Last.FetchedUtc).TotalMinutes > 15)) WxFetch();
     }
 
-    async void WxFetch()
+    CancellationTokenSource? _wxFetch;
+    async void WxFetch(bool replace = false)
     {
-        if (_wx?.Place is not { } place || _wxBusy) return;
+        if (_wx?.Place is not { } place || (_wxBusy && !replace)) return;
+        using var request = new CancellationTokenSource();
+        var previous = _wxFetch;
+        _wxFetch = request;
+        previous?.Cancel();
         _wxBusy = true;
         _wxFailed = false;
         if (_wxFound == null && !_wxSearching && _page == WeatherPage) WxRender();
         try
         {
-            var f = await Task.Run(() => Wx.FetchAsync(place, CancellationToken.None));
-            if (_wx.Place == place)
+            var f = await Task.Run(() => Wx.FetchAsync(place, request.Token));
+            if (ReferenceEquals(request, _wxFetch) && _wx.Place == place)
             {
                 _wx.Last = f;
                 SaveWeather();
             }
         }
+        catch (Exception) when (request.IsCancellationRequested) { return; }
         catch (Exception ex) { _wxFailed = true; AppLog.Write("weather: " + ex.GetBaseException().Message); }
-        finally { _wxBusy = false; }
+        finally
+        {
+            if (ReferenceEquals(request, _wxFetch)) { _wxBusy = false; _wxFetch = null; }
+        }
+        if (request.IsCancellationRequested) return;
         if (_wx.Place != place) { WxFetch(); return; }
         // Background widget refreshes must never replace the city search field or steal focus.
         if (_wxFound == null && !_wxSearching)
@@ -138,7 +148,7 @@ public partial class NotchWindow
         int first = selected >= 7 ? 7 : 0;
         string Deg(double c) => $"{Math.Round(fh ? Wx.ToF(c) : c):0}°";
 
-        var root = new Grid { Margin = new Thickness(12, 2, 14, 10) };
+        var root = new Grid { Margin = _cyber ? new Thickness(12, 2, 14, 10) : PageInset(4, 8, dense: true) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(152) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
@@ -704,7 +714,7 @@ public partial class NotchWindow
         _wx.Last = null;
         _wxFound = null;
         SaveWeather();
-        if (_wxBusy) WxRender(); else WxFetch();
+        WxFetch(replace: true);
     }
 
     // ───────────── small pieces ─────────────

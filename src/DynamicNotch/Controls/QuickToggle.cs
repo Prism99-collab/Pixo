@@ -1,10 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace DynamicNotch.Controls;
 
-/// <summary>Round control-center toggle (Wi-Fi, Bluetooth, ...). Look is defined in App.xaml.</summary>
+/// <summary>Button shared by Home switches and Tools actions. Templates live in App.xaml.</summary>
 public sealed class QuickToggle : Button
 {
     public static readonly DependencyProperty GlyphProperty =
@@ -14,7 +15,20 @@ public sealed class QuickToggle : Button
         DependencyProperty.Register(nameof(Label), typeof(string), typeof(QuickToggle), new PropertyMetadata(""));
 
     public static readonly DependencyProperty IsOnProperty =
-        DependencyProperty.Register(nameof(IsOn), typeof(bool), typeof(QuickToggle), new PropertyMetadata(false));
+        DependencyProperty.Register(nameof(IsOn), typeof(bool), typeof(QuickToggle), new PropertyMetadata(false,
+            (d, e) => ((QuickToggle)d).FadeState((bool)e.NewValue)));
+
+    // Animate the tint only. Feedback from the icon and the indicator is immediate.
+    void FadeState(bool on)
+    {
+        if (!IsVisible || Parent is not HomeToggleRow || Window.GetWindow(this) is not NotchWindow { ReduceMotion: false } ||
+            GetTemplateChild("State") is not Border fill) return;
+        fill.BeginAnimation(OpacityProperty, new DoubleAnimation(on ? 0 : .32, on ? .32 : 0, TimeSpan.FromMilliseconds(135))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop
+        });
+    }
 
     public static readonly DependencyProperty OnBrushProperty =
         DependencyProperty.Register(nameof(OnBrush), typeof(Brush), typeof(QuickToggle),

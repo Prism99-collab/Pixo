@@ -36,9 +36,12 @@ public partial class NotchWindow
     }
 
     /// <summary>The "&gt;&gt;" line isn't part of the answer (also while it's still arriving).</summary>
+    internal static string WithoutPlaceholder(string text) =>
+        Regex.Replace(text, @"[ \t]*>>[ \t]*a\s*\|\s*b\s*\|\s*c[.!]?\s*\z", "", RegexOptions.IgnoreCase).TrimEnd();
+
     static string WithoutFollowUps(string s, bool streaming)
     {
-        s = FollowUpLine.Replace(s.TrimEnd(), "");
+        s = FollowUpLine.Replace(WithoutPlaceholder(s), "");
         if (streaming) s = Regex.Replace(s, @"\n[ \t]*>?[ \t]*$", "");
         return s;
     }

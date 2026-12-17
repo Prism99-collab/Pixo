@@ -153,20 +153,30 @@ public partial class NotchWindow
         bool switched = _call != null;
         bool answered = !switched && (Ringing || (DateTime.UtcNow - _answeredAt).TotalSeconds < 20 || (DateTime.UtcNow - _ringEndedAt).TotalSeconds < 20);
         if (!switched) { ResetPriority(); StopRinging(); } // a new call takes the front; the ringing is over
+        var previous = _call;
         _call = new CallState(key, name, icon, path, switched ? _call!.Started : DateTime.UtcNow);
+        var startedCall = _call;
         _callTick.Start();
         if (!switched) LearnCallPlace(_call); // which conversation it's in (NotchWindow.ChatSend)
         RefreshPrivacyStatus(); UpdatePrivacyBubble(); // the status line's mic shows on a call
         UpdateCallUi();
         RefreshBase();
-        if (switched) { BuildCallButtons(); UpdateCallsPage(); return; }
+        if (previous != null)
+        {
+            ResetCallControls(previous);
+            BuildCallButtons();
+            _ = FindCallMixAsync();
+            if (_settings.CallQuietOthers) _ = SetQuietOthersAsync(true);
+            UpdateCallsPage();
+            return;
+        }
         OnCallBegan();
         RememberCallPeople(); // who it's with, from the call window's title
         AppLog.Write($"call started: {name}");
         // End call works in any app: its own leave button, else its shortcut, else its window (NotchWindow.CallsLeave)
         var endLook = !_settings.CallButtons ? null : new ToastLook(null, null, null, 0, null, null, null, new List<CardAction>
         {
-            new("", Loc.T("End call"), () => { if (!_leaving) { _leaving = true; _ = LeaveCallAsync(); } }, Primary: true, Tone: Color.FromRgb(0xFF, 0x45, 0x3A)),
+            new("", Loc.T("End call"), () => { if (!_leaving && ReferenceEquals(startedCall, _call)) { _leaving = true; _ = LeaveCallAsync(); } }, Primary: true, Tone: Color.FromRgb(0xFF, 0x45, 0x3A)),
             new("", Loc.T("Calls page"), () => ExpandTo(CallsPage)),
         }, null);
         if ((DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < 20) return; // already going when Pixo started: nothing to tell
@@ -201,6 +211,7 @@ public partial class NotchWindow
         var (hwnd, _) = await Task.Run(() => FindAppWindow(p => call.Path != null
             ? string.Equals(p, call.Path, StringComparison.OrdinalIgnoreCase)
             : parts.All(part => p.Contains(part, StringComparison.OrdinalIgnoreCase))));
+        if (!ReferenceEquals(call, _call)) return;
         if (hwnd != IntPtr.Zero) FocusWindow(hwnd);
         else Tremble(((SolidColorBrush)Red).Color); // the call's window is gone
     }

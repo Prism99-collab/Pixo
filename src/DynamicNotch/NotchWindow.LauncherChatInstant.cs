@@ -156,16 +156,21 @@ public partial class NotchWindow
         finally
         {
             _chatBusy = false;
-            session.Updated = DateTime.Now;
-            if (_settings.AiHistory && session.UserTurns > 0)
-            {
-                var copy = new ChatSession { Id = session.Id, Title = session.Title, Created = session.Created, Updated = session.Updated, Model = session.Model, Messages = ForDisk(session.Messages) };
-                _ = Task.Run(() => ChatStore.Save(copy));
-            }
-            ChatKeys();
-            FollowChat();
-            ContinueQueue();
+            FinishLocalChat(session);
         }
         return true;
+    }
+
+    void FinishLocalChat(ChatSession session)
+    {
+        session.Updated = DateTime.Now;
+        if (_settings.AiHistory && session.UserTurns > 0)
+        {
+            var copy = new ChatSession { Id = session.Id, Title = session.Title, Created = session.Created, Updated = session.Updated, Model = session.Model, Messages = ForDisk(session.Messages) };
+            _ = Task.Run(() => ChatStore.Save(copy));
+        }
+        ChatKeys();
+        FollowChat();
+        ContinueQueue();
     }
 }

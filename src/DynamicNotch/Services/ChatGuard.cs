@@ -17,6 +17,22 @@ internal static class ChatGuard
         _ => false
     };
 
+    // A self-note needs the app's own self-chat marker. A contact simply named
+    // "Me", "You" or "myself" is insufficient. Never guess from the PC username.
+    internal static bool Recipient(string app, string label, string recipient)
+    {
+        if (recipient != "myself") return SameName(label, recipient);
+        var name = Normalize(label);
+        return app switch
+        {
+            "whatsapp" or "slack" or "teams" => Regex.IsMatch(name,
+                @"^.+\s+\((?:you|vous|toi|tú|você|du|أنت)\)$", RegexOptions.IgnoreCase),
+            "telegram" => name.ToLowerInvariant() is "saved messages" or "messages enregistrés" or "الرسائل المحفوظة",
+            "signal" => name.ToLowerInvariant() is "note to self" or "notes perso" or "ملاحظة لنفسي",
+            _ => false
+        };
+    }
+
     public static bool SameName(string actual, string expected)
     {
         string a = Normalize(actual), b = Normalize(expected);
@@ -67,10 +83,10 @@ internal static class ChatGuard
     }
 
     // Thread panes and the main conversation can have different recipients in the same window.
-    public static bool ComposerMatches(string label, string recipient)
+    public static bool ComposerMatches(string label, string recipient, string app = "")
     {
         var named = Regex.Match(label.Trim(), @"^(?:message\s+([@#].+)|(?:reply to|send a message to|envoyer un message à|mensaje a|enviar mensaje a|nachricht an|messaggio a)\s+(.+))$", RegexOptions.IgnoreCase);
-        return !named.Success || SameName(named.Groups[1].Success ? named.Groups[1].Value : named.Groups[2].Value, Destination(recipient).Name);
+        return !named.Success || Recipient(app, named.Groups[1].Success ? named.Groups[1].Value : named.Groups[2].Value, Destination(recipient).Name);
     }
 
     public static bool MatchesDraft(string? draft, string text) =>

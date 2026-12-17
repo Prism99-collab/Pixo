@@ -189,15 +189,19 @@ public partial class NotchWindow
         string? app = CallKeys.AppOf(call.Key, call.Name);
         OrbHint(Loc.T("Leaving…"), MutedColor, 4000);
         var windows = await Task.Run(() => CallWindows(call, browser: app == "meet"));
-        string? pressed = windows.Count > 0 ? await Task.Run(() => CallLeave.Press(windows)) : null;
+        bool Current() => ReferenceEquals(call, System.Threading.Volatile.Read(ref _call));
+        if (!Current()) return;
+        string? pressed = windows.Count > 0 ? await Task.Run(() => CallLeave.Press(windows, Current)) : null;
+        if (!Current()) return;
         AppLog.Write($"leave call ({call.Name}): {(pressed != null ? "pressed \"" + pressed + "\"" : "no leave button found")}");
         if (pressed == null && !await CallShortcutAsync(CallKeys.Act.HangUp, keepFocus: true))
         {
+            if (!Current()) return;
             OrbHint(Loc.T("Couldn't find the leave button"), MutedColor, 2500);
-            After(900, async () => { await BackToCallAsync(); Collapse(); });
+            After(900, async () => { if (!Current()) return; await BackToCallAsync(); if (Current()) Collapse(); });
         }
         // the call ending is noticed by the usual check (a few seconds); if it doesn't end, the button is usable again
-        After(6000, () => { _leaving = false; if (_leaveRing != null) _leaveRing.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(_leaveUnits, TimeSpan.FromMilliseconds(300))); });
+        After(6000, () => { if (!Current()) return; _leaving = false; if (_leaveRing != null) _leaveRing.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(_leaveUnits, TimeSpan.FromMilliseconds(300))); });
     }
 
     /// <summary>Every window of the call's app (for a browser, only windows whose tab in front is a call).</summary>
@@ -266,8 +270,8 @@ public partial class NotchWindow
         {
             _hintedNoise = true;
             if (_mode == Mode.Expanded && _page == CallsPage) OrbHint(Loc.T("Steady noise on your mic"), Tint(CallBtn.Quiet), 4000);
-            else ShowOsd("open-mic", "", null, Loc.T("Your mic hears steady noise"), Loc.T("Click to mute the call"), null, glyphBrush: Orange, seconds: 3.5, prio: Prio.High,
-                motion: Motion.Pulse, onClick: () => _ = SetCallMutedAsync(true));
+            else if (_call is { } warnedCall) ShowOsd("open-mic", "", null, Loc.T("Your mic hears steady noise"), Loc.T("Click to mute the call"), null, glyphBrush: Orange, seconds: 3.5, prio: Prio.High,
+                motion: Motion.Pulse, onClick: () => { if (ReferenceEquals(warnedCall, _call)) _ = SetCallMutedAsync(true); });
         }
         if (!_hintedSilence && _silence >= 60)
         {

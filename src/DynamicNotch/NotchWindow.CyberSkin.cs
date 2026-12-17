@@ -192,7 +192,7 @@ public partial class NotchWindow
             else if (fe is ButtonBase && fe.TemplatedParent == null)
             {
                 var local = fe.ReadLocalValue(StyleProperty);
-                string? key = local is Style st ? CyKeyFor(st) : fe is QuickToggle && local == DependencyProperty.UnsetValue ? _skinPrefix + "QuickToggle" : null;
+                string? key = local is Style st ? CyKeyFor(st) : _skinCuts && fe is QuickToggle && local == DependencyProperty.UnsetValue ? "CyQuickToggle" : null;
                 if (key != null) PutStyle(fe, key);
             }
         }

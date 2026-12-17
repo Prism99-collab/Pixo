@@ -416,6 +416,8 @@ sealed class SliderArt : FrameworkElement
     /// </summary>
     Color Ramp(double t, bool light)
     {
+        if (ReferenceEquals(_s.FillBrush, PrismArt.Spectrum))
+            return PillSlider.Mix(PrismArt.SpectrumAt(t), Colors.White, light ? .12 : .035);
         var baseC = _s.ColorAt(1);
         ToHsl(baseC, out double h, out double sat, out double l);
         bool grey = sat < 0.18;

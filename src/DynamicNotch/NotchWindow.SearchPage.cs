@@ -334,7 +334,7 @@ public partial class NotchWindow
             if (usual.Count > 0)
             {
                 stack.Children.Add(Label(Loc.T("Your usual")));
-                var row = new UniformGrid { Columns = 6, Rows = 1 };
+                var row = new UniformGrid { Columns = _cyber ? 6 : Math.Min(6, usual.Count), Rows = 1 };
                 foreach (var e in usual.Take(6)) row.Children.Add(UsualTile(e));
                 stack.Children.Add(row);
             }

@@ -102,7 +102,7 @@ public partial class NotchWindow
         if (_aiuPage == null) return;
         _aiuBuiltFor = Skin.Key + "|" + _accent;
         _aiuPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(20, 0, 20, 6) };
+        var root = new Grid { Margin = _cyber ? new Thickness(20, 0, 20, 6) : PageInset(2, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(27) });
         root.RowDefinitions.Add(new RowDefinition());
         root.Children.Add(new Border { Height = 1, Background = Frozen(AiuLine), VerticalAlignment = VerticalAlignment.Bottom });

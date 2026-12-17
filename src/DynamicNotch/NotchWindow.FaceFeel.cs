@@ -250,7 +250,9 @@ public partial class NotchWindow
         bool appearing = want && _headFace.Visibility != vis;
         if (_headFace.Visibility != vis) { _headFace.Visibility = vis; FitTitle(); }
         double x = PageTitle.ActualWidth > 0 && PageTitle.Visibility == Visibility.Visible ? PageTitle.Margin.Left / 2 - (PageTitle.ActualWidth / 2 + (_cyber ? 13 : 15)) : 0;
-        // it slides beside a new name (a jump when it first shows, or in Eco)
+        // Anchor to the measured title in the same layout pass. The eyes still
+        // follow navigation, but the icon no longer drifts through the text.
+        if (!_cyber) { _headFaceAt.X = x; return; }
         if (Math.Abs(_headFaceAt.X - x) > .5) _headFaceAt.X = appearing || Eco || !_feelLook.IsEnabled ? x : _headFaceAt.X + (x - _headFaceAt.X) * 0.4;
         else if (_headFaceAt.X != x) _headFaceAt.X = x;
     }

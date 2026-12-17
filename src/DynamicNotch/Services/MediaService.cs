@@ -754,25 +754,45 @@ public sealed class MediaService
         return Color.FromRgb((byte)((rr + m) * 255), (byte)((gg + m) * 255), (byte)((bb + m) * 255));
     }
 
-    public async Task TogglePlayPauseAsync()
+    int _playRequest;
+
+    public async Task<bool> TogglePlayPauseAsync()
     {
-        if (_session == null && _webFront == null) return;
-        IsPlaying = !IsPlaying; // optimistic: UI reacts instantly
+        var session = _session;
+        var web = _webFront;
+        if (session == null && web == null) return false;
+        int request = ++_playRequest;
+        bool target = !IsPlaying;
+        IsPlaying = target;
         Changed?.Invoke();
-        if (_webFront?.Web is { } t) { _link?.Send(t, IsPlaying ? "play" : "pause"); return; }
-        try { await _session!.TryTogglePlayPauseAsync(); } catch { }
+        try
+        {
+            if (web?.Web is { } tab)
+            {
+                if (_link != null && await _link.SendAsync(tab, target ? "play" : "pause")) return true;
+            }
+            else if (session != null && await session.TryTogglePlayPauseAsync()) return true;
+        }
+        catch { }
+        if (request == _playRequest && ReferenceEquals(web, _webFront) && ReferenceEquals(session, _session))
+        {
+            if (web != null) IsPlaying = web.Playing;
+            else ReadPlayback();
+            Changed?.Invoke();
+        }
+        return false;
     }
 
-    public async Task NextAsync()
+    public async Task<bool> NextAsync()
     {
-        if (_webFront?.Web is { } t) { _link?.Send(t, "next"); return; }
-        try { if (_session != null) await _session.TrySkipNextAsync(); } catch { }
+        if (_webFront?.Web is { } t) return _link != null && await _link.SendAsync(t, "next");
+        try { return _session != null && await _session.TrySkipNextAsync(); } catch { return false; }
     }
 
-    public async Task PreviousAsync()
+    public async Task<bool> PreviousAsync()
     {
-        if (_webFront?.Web is { } t) { _link?.Send(t, "prev"); return; }
-        try { if (_session != null) await _session.TrySkipPreviousAsync(); } catch { }
+        if (_webFront?.Web is { } t) return _link != null && await _link.SendAsync(t, "prev");
+        try { return _session != null && await _session.TrySkipPreviousAsync(); } catch { return false; }
     }
 
     /// <summary>Shuffle on or off (the app's own; shown at once, the app confirms with its next update).</summary>
@@ -783,7 +803,8 @@ public sealed class MediaService
         bool to = !(Shuffle ?? false);
         Shuffle = to;
         Changed?.Invoke();
-        try { await s.TryChangeShuffleActiveAsync(to); } catch { }
+        try { if (await s.TryChangeShuffleActiveAsync(to)) return; } catch { }
+        if (ReferenceEquals(s, _session) && _webFront == null && Shuffle == to) { ReadPlayback(); Changed?.Invoke(); }
     }
 
     /// <summary>Repeat: off, then the whole list, then this song, then off again.</summary>
@@ -799,7 +820,8 @@ public sealed class MediaService
         };
         Repeat = next;
         Changed?.Invoke();
-        try { await s.TryChangeAutoRepeatModeAsync(mode); } catch { }
+        try { if (await s.TryChangeAutoRepeatModeAsync(mode)) return; } catch { }
+        if (ReferenceEquals(s, _session) && _webFront == null && Repeat == next) { ReadPlayback(); Changed?.Invoke(); }
     }
 
     public async Task SeekAsync(TimeSpan to)

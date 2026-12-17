@@ -94,7 +94,7 @@ public partial class NotchWindow
         _termBuiltFor = Skin.Key + "|" + _accent;
         string keep = _termBox?.Text ?? "";
         _termPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(21, 2, 21, 6) };
+        var root = new Grid { Margin = _cyber ? new Thickness(21, 2, 21, 6) : PageInset(4, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(26) });
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });

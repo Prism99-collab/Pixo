@@ -118,6 +118,8 @@ public partial class NotchWindow
     void ApplyCustomColors()
     {
         _accent = CustomAccent ?? _look?.Accent ?? _ambientAccent;
+        AlignPageGrids();
+        TogglesRow.Restyle(_cyber, _look?.LookTile, _look?.LookLabel, SurfaceRadius(15).TopLeft);
         ApplyAccent();
         _panelTint = null;
         UpdatePanelTint();
@@ -194,7 +196,7 @@ public partial class NotchWindow
     void BuildStudio()
     {
         _presetTiles.Clear();
-        var grid = new Grid { Margin = new Thickness(16, 4, 14, 4) };
+        var grid = new Grid { Margin = _cyber ? new Thickness(16, 4, 14, 4) : PageInset(4, 4, dense: true) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(152) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());

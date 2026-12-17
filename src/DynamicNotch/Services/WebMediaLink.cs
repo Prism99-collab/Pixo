@@ -274,19 +274,29 @@ public sealed class WebMediaLink : IDisposable
         : app.Contains("vivaldi", StringComparison.OrdinalIgnoreCase) ? "Vivaldi" : app.Contains("chrome", StringComparison.OrdinalIgnoreCase) ? "Chrome" : null;
 
     /// <summary>A button on the notch for one tab: "toggle", "play", "pause", "next", "prev", "seek" (seconds), "focus".</summary>
-    public void Send(WebTab tab, string cmd, double pos = 0)
+    public void Send(WebTab tab, string cmd, double pos = 0) => _ = SendAsync(tab, cmd, pos);
+
+    public async Task<bool> SendAsync(WebTab tab, string cmd, double pos = 0)
     {
         Link? link;
         lock (_gate) _links.TryGetValue(tab.Link, out link);
-        if (link == null) return;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "cmd", tab = tab.TabId, cmd, pos });
-        _ = Task.Run(async () =>
+        if (link == null) return false;
+        // Join the send queue in click order. Starting separate workers here could
+        // deliver an older seek or pause after the user's latest command.
+        try
         {
-            await link.Sending.WaitAsync();
-            try { if (link.Ws.State == WebSocketState.Open) await link.Ws.SendAsync(bytes, WebSocketMessageType.Text, true, _cts.Token); }
-            catch { }
+            await link.Sending.WaitAsync(_cts.Token).ConfigureAwait(false);
+            try
+            {
+                if (link.Ws.State != WebSocketState.Open) return false;
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "cmd", tab = tab.TabId, cmd, pos });
+                await link.Ws.SendAsync(bytes, WebSocketMessageType.Text, true, _cts.Token).ConfigureAwait(false);
+                return true;
+            }
             finally { link.Sending.Release(); }
-        });
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException or IOException)
+        { return false; }
     }
 
     public void Dispose()

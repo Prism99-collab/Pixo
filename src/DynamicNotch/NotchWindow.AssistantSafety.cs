@@ -28,6 +28,7 @@ public partial class NotchWindow
     internal void StopAssistant()
     {
         ++_stopGeneration;
+        _pendingMessage = null;
         _chatQueue.Clear();
         _actionStopped = true;
         _confirm?.TrySetResult(false);

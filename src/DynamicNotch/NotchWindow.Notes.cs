@@ -459,8 +459,15 @@ public partial class NotchWindow
             if (char.IsWhiteSpace(c)) inWord = false;
             else if (!inWord) { inWord = true; words++; }
         }
-        _noteWhen.Text = Services.NotesStore.Unreadable ? Loc.T("Not saved: notes.json couldn't be read (it's kept as it is)") : (n.Updated > DateTime.Now.AddSeconds(-20) ? Loc.T("Saved") : Loc.T("Edited") + " " + Ago(n.Updated)) + (words > 0 ? $"  ·  {words} {Loc.T(words == 1 ? "word" : "words")}" : "");
-        _noteWhen.ToolTip = _noteWhen.Text;
+        bool saved = n.Updated > DateTime.Now.AddSeconds(-20);
+        string age = Ago(n.Updated);
+        string count = words > 0 ? $" · {words} {Loc.T(words == 1 ? "word" : "words")}" : "";
+        string full = Services.NotesStore.Unreadable ? Loc.T("Not saved: notes.json couldn't be read (it's kept as it is)")
+            : (saved ? Loc.T("Saved") : Loc.T("Edited") + " " + age) + count;
+        // Leave room for the count next to the editing tools. Keep the full
+        // hint, and give save warnings priority over the word count.
+        _noteWhen.ToolTip = full;
+        _noteWhen.Text = !_cyber && !Services.NotesStore.Unreadable && words > 0 && !saved ? age + count : full;
     }
 
     void UpdateNoteCount()

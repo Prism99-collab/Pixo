@@ -147,7 +147,7 @@ public partial class NotchWindow
         _muBg.Children.Add(new Border { Background = new LinearGradientBrush(Color.FromArgb(0x70, 0, 0, 0), Color.FromArgb(0xD8, 0, 0, 0), 90) });
         page.Children.Add(_muBg);
 
-        var root = new Grid { Margin = new Thickness(21, 3, 21, 6) };
+        var root = new Grid { Margin = _cyber ? new Thickness(21, 3, 21, 6) : PageInset(4, 6) };
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1116,12 +1116,17 @@ public partial class NotchWindow
         MuSourceFlash(_settings.LyricsOnline ? Loc.T("Lyrics on") : Loc.T("Lyrics off"));
     }
 
+    string? _musicPlayer;
     async void MuVolumeRefresh()
     {
-        if (_muVol == null || _muVol.IsDragging) return;
+        if (_muVol == null) return;
+        string? player = _media.HasSession ? _media.SourceApp : null;
+        if (_musicPlayer != player) _muVolRow.Visibility = Visibility.Collapsed;
+        else if (_muVol.IsDragging) return;
         int version = ++_muVolVersion;
-        float? v = _media.HasSession ? await _audio.FindAppVolumeAsync(_media.SourceApp) : null;
-        if (version != _muVolVersion || _muVol.IsDragging) return;
+        float? v = await _audio.FindAppVolumeAsync(player);
+        if (version != _muVolVersion || player != (_media.HasSession ? _media.SourceApp : null)) return;
+        _musicPlayer = player;
         _muVolRow.Visibility = v != null ? Visibility.Visible : Visibility.Collapsed;
         if (v is not { } level) return;
         _muVol.Value = level;
@@ -1131,8 +1136,9 @@ public partial class NotchWindow
 
     void MuSetVolume(double v, bool commit)
     {
+        if (!_media.HasSession || _musicPlayer != _media.SourceApp) return;
         _muVolVersion++; // ignore a level read that started before the user moved the slider
-        _audio.SetAppVolume((float)v);
+        _audio.SetAppVolume(_musicPlayer, (float)v);
         if (commit) _muVol.Value = v;
         _muVolG.Text = GlyphForLevel(v);
         if (v > 0.02) _muVolBefore = v;

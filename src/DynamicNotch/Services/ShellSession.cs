@@ -21,7 +21,8 @@ public sealed class ShellSession : IDisposable
     Process? _p;
     int _gen; // (each shell started: lines of an ended one are ignored)
     public string Folder { get; private set; }
-    public bool Busy { get; private set; }
+    volatile bool _busy;
+    public bool Busy => _busy;
     public string ShellName { get; private set; } = "PowerShell";
 
     /// <summary>A line of output (true: from the error stream), on a background thread.</summary>
@@ -48,7 +49,7 @@ public sealed class ShellSession : IDisposable
     {
         var exe = Pwsh7();
         ShellName = exe != null ? "PowerShell 7" : "Windows PowerShell";
-        var psi = new ProcessStartInfo(exe ?? "powershell.exe", "-NoLogo -NoProfile -Command -")
+        var psi = new ProcessStartInfo(exe ?? "powershell.exe", "-NoLogo -NoProfile -NonInteractive -Command -")
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Folder,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -58,35 +59,37 @@ public sealed class ShellSession : IDisposable
         psi.Environment["TERM"] = "dumb";
         var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
         int gen = ++_gen;
-        p.OutputDataReceived += (_, e) => { if (e.Data != null && gen == _gen) OnOut(e.Data); };
+        p.OutputDataReceived += (_, e) =>
+        {
+            lock (_gate)
+            {
+                if (gen != _gen || !Busy || e.Data == null) return;
+                OnOut(e.Data);
+            }
+        };
         p.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data == null || gen != _gen) return;
-            int at = e.Data.IndexOf(ErrMark, StringComparison.Ordinal);
-            if (at < 0) { lock (_gate) _errSeen = true; Line?.Invoke(Clean(e.Data), true); return; }
-            if (at > 0) { lock (_gate) _errSeen = true; Line?.Invoke(Clean(e.Data[..at]), true); }
-            lock (_gate) _errEnded = true;
-            TryEnd();
+            lock (_gate)
+            {
+                if (gen != _gen || !Busy || e.Data == null) return;
+                int at = e.Data.IndexOf(ErrMark, StringComparison.Ordinal);
+                if (at != 0)
+                {
+                    _errSeen = true;
+                    Line?.Invoke(Clean(at < 0 ? e.Data : e.Data[..at]), true);
+                }
+                if (at < 0) return;
+                _errEnded = true;
+                TryEnd();
+            }
         };
-        p.Exited += (_, _) =>
-        {
-            if (gen != _gen) return;
-            _p = null;
-            p.Dispose();
-            if (Busy) { Busy = false; Done?.Invoke(-1, true, Folder); } // (the shell itself ended: "exit", or it was closed)
-        };
+        p.Exited += (_, _) => FinishProcess(p);
+        _p = p;
         p.Start();
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
-        _p = p;
-        // plain text, UTF-8 both ways, no progress bars, tables only as wide as they need
-        Write("[Console]::InputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; " +
+        p.StandardInput.WriteLine("[Console]::InputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; " +
               "$PSDefaultParameterValues['Format-Table:AutoSize'] = $true; if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }");
-    }
-
-    void Write(string line)
-    {
-        try { _p?.StandardInput.WriteLine(line); _p?.StandardInput.Flush(); } catch (Exception ex) { AppLog.Write("terminal: " + ex.Message); }
     }
 
     void OnOut(string data)
@@ -99,49 +102,83 @@ public sealed class ShellSession : IDisposable
         int sp = rest.IndexOf(' ');
         int code = int.TryParse(sp > 0 ? rest[..sp] : rest, out var c) ? c : 0;
         if (sp > 0 && rest[(sp + 1)..] is { Length: > 0 } dir) Folder = dir;
-        lock (_gate) { _endCode = code; _outEnded = true; }
+        _endCode = code;
+        _outEnded = true;
         TryEnd();
     }
 
-    /// <summary>The command is over once both streams said so (errors can come in after the output's marker).</summary>
+    // Both streams must finish. Their callbacks and Stop serialize on _gate.
     void TryEnd()
     {
-        int code; bool failed;
-        lock (_gate)
-        {
-            if (!_outEnded || !_errEnded || !Busy) return;
-            code = _endCode;
-            failed = code != 0 || _errSeen;
-            Busy = false;
-        }
-        Done?.Invoke(code, failed, Folder);
+        if (!_outEnded || !_errEnded || !Busy) return;
+        _busy = false;
+        Done?.Invoke(_endCode, _endCode != 0 || _errSeen, Folder);
     }
 
     static string Clean(string s) => Ansi.Replace(s, "").TrimEnd();
 
-    /// <summary>Runs one line. False while another is still running.</summary>
+    // Keep the command a single parser input, even for pasted blocks or unfinished
+    // quotes. PowerShell also treats smart quotes as delimiters in single-quoted text.
+    static string ScriptLiteral(string command) =>
+        "'" + Regex.Replace(command, @"['\u2018-\u201b\r\n]", m => $"' + [char]{(int)m.Value[0]} + '") + "'";
+
     public bool Run(string command)
     {
-        if (Busy || string.IsNullOrWhiteSpace(command)) return false;
-        if (_p == null || _p.HasExited) Start();
-        Busy = true;
-        lock (_gate) { _errSeen = false; _outEnded = false; _errEnded = false; }
-        Write("$global:LASTEXITCODE = 0");
-        Write(command.Replace('\r', ' ').Replace('\n', ' '));
-        Write("\"$([char]1)PIXO $(if ($null -eq $LASTEXITCODE) { 0 } else { $LASTEXITCODE }) $((Get-Location).ProviderPath)\"");
-        Write("[Console]::Error.WriteLine(\"$([char]1)PIXOERR\")");
-        return true;
+        if (string.IsNullOrWhiteSpace(command)) return false;
+        lock (_gate)
+        {
+            if (Busy) return false;
+            if (_p?.HasExited == true) FinishProcess(_p);
+            if (_p == null)
+            {
+                try { Start(); }
+                catch { FinishProcess(_p); throw; }
+            }
+            var p = _p!;
+            _busy = true;
+            _errSeen = _outEnded = _errEnded = false;
+            // A large paste can fill the pipe. Keep the UI free to stop it.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var input = p.StandardInput;
+                    input.WriteLine("$global:LASTEXITCODE = 0");
+                    input.WriteLine(". ([ScriptBlock]::Create(" + ScriptLiteral(command) + "))");
+                    input.WriteLine("\"$([char]1)PIXO $(if ($null -eq $LASTEXITCODE) { 0 } else { $LASTEXITCODE }) $((Get-Location).ProviderPath)\"");
+                    input.WriteLine("[Console]::Error.WriteLine(\"$([char]1)PIXOERR\")");
+                    input.Flush();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Write("terminal: " + ex.Message);
+                    FinishProcess(p);
+                }
+            });
+            return true;
+        }
     }
 
-    /// <summary>Ends what's running (the shell and everything it started), and the next command starts a fresh one here.</summary>
+    void FinishProcess(Process? p)
+    {
+        lock (_gate)
+        {
+            if (p == null || p != _p) return;
+            _p = null;
+            _gen++;
+            // Process.Dispose waits on the reader callbacks. They need this gate
+            // to observe the generation change, so never dispose under the gate.
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            _ = Task.Run(p.Dispose);
+            if (!Busy) return;
+            _busy = false;
+            Done?.Invoke(-1, true, Folder);
+        }
+    }
+
     public void Stop()
     {
-        var p = _p;
-        _p = null;
-        _gen++;
-        try { p?.Kill(entireProcessTree: true); } catch { }
-        p?.Dispose();
-        if (Busy) { Busy = false; Done?.Invoke(-1, true, Folder); }
+        lock (_gate) FinishProcess(_p);
     }
 
     public void Dispose() => Stop();

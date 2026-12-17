@@ -75,9 +75,10 @@ public partial class NotchWindow
         var c = _accent;
         if (!_cyber && CustomAccent == null && _look != null)
         {
+            if (_look.Key == "liquid") return Controls.PrismArt.Spectrum;
             Color start = _look.Key switch
             {
-                "liquid" => C(157, 141, 255), "crystal" => C(220, 148, 250),
+                "crystal" => C(220, 148, 250),
                 "g6" => C(255, 162, 86), "abyss" => C(62, 147, 234),
                 "coffee" => C(163, 101, 69), "minimal" => c, _ => Scale(c, .72),
             };
@@ -176,6 +177,7 @@ public partial class NotchWindow
         var k = c ?? Colors.Black;
         // a colourless app gets a quieter, silvery glow; a colourful one the full colour
         byte[] alpha = c == null ? new byte[] { 0, 0, 0 } : c == ScreenColor.Neutral ? new byte[] { 0x3C, 0x18, 0x08 } : new byte[] { 0x78, 0x34, 0x12 };
+        if (_opal != null && CustomGlow == null) alpha = [0x25, 0x10, 0x00];
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var dur = TimeSpan.FromMilliseconds(fresh ? 800 : 650);
         for (int i = 0; i < 3; i++)
@@ -195,9 +197,11 @@ public partial class NotchWindow
     void ColorTiles()
     {
         bool wifiConnected = _radio.WifiOn && !string.IsNullOrEmpty(_radio.NetworkName);
-        WifiTile.OnBrush = wifiConnected ? Blue : IdleRadio;
+        Brush Radio(bool connected) => _opal == null ? (connected ? Blue : IdleRadio) :
+            connected ? Controls.PrismArt.Connected : Controls.PrismArt.Standby;
+        WifiTile.OnBrush = Radio(wifiConnected);
         bool btDevice = _radio.BluetoothOn && _bt.Primary != null;
-        BtTile.OnBrush = btDevice ? Blue : IdleRadio;
+        BtTile.OnBrush = Radio(btDevice);
     }
 
     static readonly Brush IdleRadio = Frozen(Dim(WifiBlue));

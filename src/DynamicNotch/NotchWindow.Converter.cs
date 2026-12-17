@@ -138,7 +138,7 @@ public partial class NotchWindow
         _cvPage.Children.Clear();
         _cvSheet = null;
         _cvRefreshSheet = null;
-        var root = new Grid { Margin = new Thickness(20, 2, 20, 6) };
+        var root = new Grid { Margin = _cyber ? new Thickness(20, 2, 20, 6) : PageInset(4, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(18) });

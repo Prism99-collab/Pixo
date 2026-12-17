@@ -167,7 +167,7 @@ public partial class NotchWindow
             if (edit && p == 0) { item.IsHitTestVisible = false; item.Opacity = .70; }
             grid.Children.Add(item);
         }
-        _pagePicker = new Border { Child = body, Background = Frozen(Color.FromRgb(15,16,19)), RenderTransform = new TranslateTransform() };
+        _pagePicker = new Border { Child = body, Background = _opal != null ? Controls.PrismArt.Sample : Frozen(Color.FromRgb(15,16,19)), RenderTransform = new TranslateTransform() };
         Grid.SetRowSpan(_pagePicker, 2);
         Panel.SetZIndex(_pagePicker, 120);
         Expanded.Children.Add(_pagePicker);

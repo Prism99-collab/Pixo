@@ -202,7 +202,7 @@ function next(){if(state!=='sending')return;const it=items.find(i=>i.st==='ready
  xhr.onloadend=()=>{xhr=null;paint();next()};xhr.send(it.f)}
 $('#paste').onclick=async()=>{try{$('#text').value=await navigator.clipboard.readText();$('#text').focus()}catch{$('#text').focus()}};
 $('#tsend').onclick=async()=>{const v=$('#text').value.trim();if(!v){$('#text').focus();return}const b=$('#tsend');b.disabled=true;
- try{const r=await fetch(base+'/text',{method:'POST',body:v});if(!r.ok)throw 0;$('#text').value='';toast('{{textsent}}')}catch{online(false)}b.disabled=false};
+ try{const r=await fetch(base+'/text',{method:'POST',body:v});if(r.status===413){toast('Text too long');return}if(!r.ok)throw 0;if($('#text').value.trim()===v)$('#text').value='';toast('{{textsent}}')}catch{online(false)}finally{b.disabled=false}};
 function online(on){$('#chip').classList.toggle('off',!on);$('#chipt').textContent=on?'{{online}}':'{{offline}}'}
 // from the PC: each row kept as it is between polls (a download in progress never gets redrawn away)
 const rows=new Map();

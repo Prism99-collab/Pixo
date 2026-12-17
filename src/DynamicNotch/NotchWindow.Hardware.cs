@@ -99,6 +99,7 @@ public partial class NotchWindow
             if (Environment.TickCount64 - _hwMeasuredAt > 5000)
             {
                 _hwSnap = null;
+                _hwBattery = null;
                 _hwRead = null;
                 _hwConn = null;
                 _hwLive = null;
@@ -149,8 +150,8 @@ public partial class NotchWindow
         if (_hwPage == null) return;
         _hwBuiltFor = Skin.Key + "|" + _accent + "|" + Loc.Lang;
         _hwPage.Children.Clear();
-        var root = new Grid { Margin = new Thickness(12, 3, 12, 7), UseLayoutRounding = !_cyber };
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_cyber ? 262 : 264) });
+        var root = new Grid { Margin = _cyber ? new Thickness(12, 3, 12, 7) : PageInset(4, 6, dense: true), UseLayoutRounding = !_cyber };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_cyber ? 262 : 258) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
         root.ColumnDefinitions.Add(new ColumnDefinition());
 
@@ -224,9 +225,10 @@ public partial class NotchWindow
         // top: the part's icon and name, and on the right one small reading (the heat); then the number, big; a line of
         // detail; and at the bottom the last twelve samples as a soft graph that slides in with each reading
         var g = new Grid();
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // A wider reading or a shorter sensor name must never move the next row.
+        g.RowDefinitions.Add(new RowDefinition { Height = _cyber ? GridLength.Auto : new GridLength(16) });
+        g.RowDefinitions.Add(new RowDefinition { Height = _cyber ? GridLength.Auto : new GridLength(30) });
+        g.RowDefinitions.Add(new RowDefinition { Height = _cyber ? GridLength.Auto : new GridLength(15) });
         g.RowDefinitions.Add(new RowDefinition());
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition());
@@ -259,8 +261,20 @@ public partial class NotchWindow
         value.Inlines.Add(num);
         value.Inlines.Add(unit);
         value.Margin = new Thickness(0, 2, 0, 0);
-        Grid.SetRow(value, 1);
-        g.Children.Add(value);
+        FrameworkElement reading = value;
+        if (!_cyber)
+        {
+            // Keep full units for long network rates. Fit the pair together
+            // against the bottom of the same reading row on every tile.
+            value.Margin = default;
+            reading = new Viewbox
+            {
+                Child = value, StretchDirection = StretchDirection.DownOnly,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom
+            };
+        }
+        Grid.SetRow(reading, 1);
+        g.Children.Add(reading);
         var detail = HwText("", label == Cap(Loc.T("Network")) ? 10 : 10.5, HwSoft);
         detail.Margin = new Thickness(0, 0, 0, 0);
         Grid.SetRow(detail, 2);
@@ -281,7 +295,6 @@ public partial class NotchWindow
             root.Background = SurfaceFill(0x18);
             mark.Visibility = Visibility.Collapsed;
             title.Foreground = HwB(A(HwInk, 0xC8));
-            value.Margin = new Thickness(0, 3, 0, 0);
             detail.Foreground = HwB(A(HwInk, 0xB8));
         }
         root.ClipToBounds = true;
@@ -298,7 +311,7 @@ public partial class NotchWindow
         if (r.Num.Text != num || r.Unit.Text != unit)
         {
             r.Num.Text = num;
-            r.Num.FontSize = num.Length >= 4 && unit.Length > 1 ? 15 : _cyber ? 18 : 21;
+            if (_cyber) r.Num.FontSize = num.Length >= 4 && unit.Length > 1 ? 15 : 18;
         }
         if (r.Unit.Text != unit) r.Unit.Text = unit;
         if (r != _hwNet) r.Detail.ToolTip = r.Detail.Text;
@@ -461,6 +474,12 @@ public partial class NotchWindow
             _ = Poll(_hwPrograms, 1150, () => Task.Run(() =>
             {
                 var list = _appLoad.Sample(byProcess);
+                if (_hwIcons.Count > 128)
+                {
+                    var active = list.Select(a => a.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    foreach (string key in _hwIcons.Keys)
+                        if (!active.Contains(key)) _hwIcons.TryRemove(key, out _);
+                }
                 foreach (var a in list.OrderByDescending(x => x.Cpu).Take(6).Concat(list.OrderByDescending(x => x.MemoryMb).Take(6)))
                 {
                     if (a.Path == null || _hwIcons.ContainsKey(a.Path)) continue;

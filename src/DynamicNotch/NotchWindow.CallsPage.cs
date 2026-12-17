@@ -47,7 +47,7 @@ public partial class NotchWindow
         return s.Key switch
         {
             "neon" => new CallLook(CyCyan, Color.FromArgb(0xA6, 0x06, 0x12, 0x1E), Color.FromArgb(0x80, CyCyan.R, CyCyan.G, CyCyan.B), Color.FromArgb(0xC8, CyCyan.R, CyCyan.G, CyCyan.B), 0, CyFont, true),
-            "liquid" => new CallLook(s.Accent, Color.FromArgb(0x1E, 0x7F, 0xE7, 0xD9), Color.FromArgb(0x40, 0xA7, 0x8B, 0xFA), s.Label, 12, UiText, false),
+            "liquid" => new CallLook(s.Accent, Color.FromArgb(0x88, 0x21, 0x20, 0x3C), Color.FromArgb(0x4E, 0xAA, 0xA1, 0xFF), s.Label, 12, UiText, false),
             "crystal" => new CallLook(s.Accent, Color.FromArgb(0x1E, 0xB9, 0x8C, 0xFF), Color.FromArgb(0x44, 0xD9, 0xC4, 0xFF), s.Label, 8, UiText, false),
             "coffee" => new CallLook(s.Accent, Color.FromArgb(0x26, 0xDD, 0xA5, 0x6B), Color.FromArgb(0x44, 0xF2, 0xDD, 0xC0), s.Label, 14, CoffeeBody, false),
             "minimal" => new CallLook(s.Accent, MinStep, MinLine, MinSoft, 10, UiText, false),
@@ -137,7 +137,7 @@ public partial class NotchWindow
     Grid BuildLiveCall()
     {
         var look = CallsLook();
-        var g = new Grid { Margin = new Thickness(15, 0, 15, 0), Visibility = Visibility.Collapsed };
+        var g = new Grid { Margin = _cyber ? new Thickness(15, 0, 15, 0) : PageInset(0, 0, dense: true), Visibility = Visibility.Collapsed };
         foreach (var h in new[] { 46.0, 4, 84, 4, 26, 4, double.NaN })
             g.RowDefinitions.Add(new RowDefinition { Height = double.IsNaN(h) ? new GridLength(1, GridUnitType.Star) : new GridLength(h) });
 
@@ -661,15 +661,21 @@ public partial class NotchWindow
     /// </summary>
     async Task SetCallMutedAsync(bool mute)
     {
+        if (_call is not { } call) return;
         if (FeelFace() is { } f) f.Play(mute ? Controls.NotchFace.Emote.Hush : Controls.NotchFace.Emote.Happy, mute ? 1.2 : .8); // silent: it's a call
         // one change at a time, in the order asked: letting go of hold-to-talk while its unmute is still on its way
         // must never let that unmute land after the mute (the call would hear you while the notch says muted)
         await _muteGate.WaitAsync();
         try
         {
-            if (_call is not { } call) { if (_audio.MicMuted != mute) _audio.ToggleMic(); return; }
-            if (!mute && _audio.MicMuted) _audio.SetMicMuted(false); // muted elsewhere (the Home toggle, Windows): on again
+            if (!ReferenceEquals(call, _call)) return;
             bool reached = await AudioService.SetAppMicMutedAsync(call.Key, mute);
+            if (!ReferenceEquals(call, _call))
+            {
+                if (mute && reached && _call?.Key != call.Key) await AudioService.SetAppMicMutedAsync(call.Key, false);
+                return;
+            }
+            if (reached && !mute && _audio.MicMuted) _audio.SetMicMuted(false);
             if (reached) _appMuted = mute;
             else { _appMuted = false; _audio.SetMicMuted(mute); }
         }
@@ -691,6 +697,7 @@ public partial class NotchWindow
     {
         b.PreviewMouseLeftButtonDown += (_, _) =>
         {
+            _swallowClick = false;
             if (_callOrb != null) Squeeze(_callOrb, 0.92);
             if (!CallMuted) return;
             _pttArmed = true;
@@ -712,8 +719,10 @@ public partial class NotchWindow
         b.Click += async (_, _) =>
         {
             if (_swallowClick) { _swallowClick = false; return; }
+            if (_call is not { } call) return;
             bool mute = !CallMuted;
             await SetCallMutedAsync(mute);
+            if (!ReferenceEquals(call, _call)) return;
             if (!mute && _deafened) await SetDeafenedAsync(false);
             Ripple();
             MuteWave(mute);
@@ -725,7 +734,13 @@ public partial class NotchWindow
             if (_pttTalking) { _pttTalking = false; await SetCallMutedAsync(true); }
         };
         // a swipe that starts on the orb takes the mouse before it's let go: the orb springs back anyway
-        b.LostMouseCapture += (_, _) => { if (Mouse.LeftButton == MouseButtonState.Pressed && _callOrb != null) Squeeze(_callOrb, 1); };
+        b.LostMouseCapture += async (_, _) =>
+        {
+            _pttTimer?.Stop();
+            _pttArmed = false;
+            if (Mouse.LeftButton == MouseButtonState.Pressed && _callOrb != null) Squeeze(_callOrb, 1);
+            if (_pttTalking) { _pttTalking = false; _swallowClick = true; await SetCallMutedAsync(true); }
+        };
     }
 
     async void PttStart(object? sender, EventArgs e)
@@ -775,9 +790,9 @@ public partial class NotchWindow
             if (_callOrb != null) Shake(_callOrb);
             After(4000, () => { _mutedWarning = false; if (_page == CallsPage) UpdateCallsPage(); });
         }
-        else
+        else if (_call is { } warnedCall)
             ShowOsd("muted-talk", "\uF781", null, Loc.T("You're muted"), Loc.T("Click to unmute"), null, glyphBrush: Red, seconds: 3.2, prio: Prio.High,
-                motion: Motion.Shake, onClick: () => _ = SetCallMutedAsync(false));
+                motion: Motion.Shake, onClick: () => { if (ReferenceEquals(warnedCall, _call)) _ = SetCallMutedAsync(false); });
     }
 
     static void Shake(FrameworkElement el)
@@ -846,6 +861,7 @@ public partial class NotchWindow
         if (!_settings.CallShortcuts || CallKeys.For(app, act) is not { } shortcut) return false;
         var before = GetForegroundWindow();
         var hwnd = await Task.Run(() => CallWindow(call, meetOnly: app == "meet"));
+        if (!ReferenceEquals(call, _call)) return false;
         if (hwnd == IntPtr.Zero)
         {
             ShowOsd("call", "\uE717", null, app == "meet" ? Loc.T("Open the Meet tab first") : Loc.T("Can't find the call's window"), call.Name, null, glyphBrush: Red, seconds: 2.2, force: true, motion: Motion.Shake);
@@ -853,6 +869,7 @@ public partial class NotchWindow
         }
         FocusWindow(hwnd);
         for (int i = 0; i < 12 && GetForegroundWindow() != hwnd; i++) await Task.Delay(25);
+        if (!ReferenceEquals(call, _call) || GetForegroundWindow() != hwnd) return false;
         // a browser: only if the tab in front really is the meeting
         if (app == "meet" && !WindowTitle(hwnd).Contains("Meet", StringComparison.OrdinalIgnoreCase))
         {
@@ -863,7 +880,7 @@ public partial class NotchWindow
         FlashRim(LiveColor);
         if (keepFocus || before == IntPtr.Zero || before == hwnd) return true;
         await Task.Delay(180);
-        FocusWindow(before); // back to what you were doing
+        if (GetForegroundWindow() == hwnd) FocusWindow(before); // back to what you were doing
         return true;
     }
 
@@ -897,10 +914,10 @@ public partial class NotchWindow
     /// </summary>
     async Task OpenCallChatAsync()
     {
-        if (_call == null) return;
+        if (_call is not { } call) return;
         Collapse();
         if (await CallShortcutAsync(CallKeys.Act.Chat, keepFocus: true)) return;
-        await BackToCallAsync();
+        if (ReferenceEquals(call, _call)) await BackToCallAsync();
     }
 
     // ───────────────────────────── deafen, quiet others, presenter ─────────────────────────────
@@ -913,9 +930,8 @@ public partial class NotchWindow
     {
         if (_call is not { } call) return;
         var apps = await _audio.MixerAppsAsync();
-        string[] parts = call.Key.Split('_', StringSplitOptions.RemoveEmptyEntries);
-        var mine = apps.FirstOrDefault(a => a.Path != null && (call.Path != null ? string.Equals(a.Path, call.Path, StringComparison.OrdinalIgnoreCase)
-            : parts.All(p => a.Path.Contains(p, StringComparison.OrdinalIgnoreCase))));
+        if (!ReferenceEquals(call, _call)) return;
+        var mine = FindCallApp(call, apps);
         _callMixKey = mine?.Key;
         if (_cVol != null)
         {
@@ -925,16 +941,23 @@ public partial class NotchWindow
         }
     }
 
-    bool IsCallMix(MixerApp a) => _callMixKey != null && a.Key == _callMixKey;
+    static MixerApp? FindCallApp(CallState call, IEnumerable<MixerApp> apps)
+    {
+        string[] parts = call.Key.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        return apps.FirstOrDefault(a => a.Path != null && (call.Path != null ? string.Equals(a.Path, call.Path, StringComparison.OrdinalIgnoreCase)
+            : parts.Length > 0 && parts.All(p => a.Path.Contains(p, StringComparison.OrdinalIgnoreCase))));
+    }
 
-    /// <summary>Deafened: the call's sound and your voice both go quiet; again, and both come back as they were.</summary>
     async Task SetDeafenedAsync(bool on)
     {
-        if (on == _deafened) return;
+        if (_call is not { } call || on == _deafened) return;
         if (_callMixKey == null) await FindCallMixAsync();
+        if (!ReferenceEquals(call, _call) || on == _deafened) return;
+        if (on && _callMixKey == null) { Tremble(MutedColor); return; }
         _deafened = on;
         if (on) { _muteBeforeDeafen = CallMuted; await SetCallMutedAsync(true); }
         else await SetCallMutedAsync(_muteBeforeDeafen);
+        if (!ReferenceEquals(call, _call) || on != _deafened) return;
         if (_callMixKey != null) _audio.SetMixerMute(_callMixKey, on);
         FlashRim(on ? Tint(CallBtn.Deafen) : LiveColor);
     }
@@ -944,12 +967,15 @@ public partial class NotchWindow
     /// <summary>Every other app turned down to a quarter, or the level chosen in Settings → Calls (and back exactly where it was).</summary>
     async Task SetQuietOthersAsync(bool on)
     {
-        var apps = await _audio.MixerAppsAsync();
         if (on)
         {
+            if (_call is not { } call) return;
+            var apps = await _audio.MixerAppsAsync();
+            // Resolution of the volume slider may still be in flight. Never duck the call itself.
+            if (!ReferenceEquals(call, _call) || FindCallApp(call, apps) is not { } mine) return;
             foreach (var a in apps)
             {
-                if (a.IsSystem || IsCallMix(a) || a.Volume < 0.05f || _ducked.ContainsKey(a.Key)) continue;
+                if (a.IsSystem || a.Key == mine.Key || a.Volume < 0.05f || _ducked.ContainsKey(a.Key)) continue;
                 _ducked[a.Key] = a.Volume;
                 _audio.SetMixerVolume(a.Key, a.Volume * (Math.Clamp(_settings.CallQuietLevel, 0, 100) / 100f));
             }
@@ -1006,7 +1032,7 @@ public partial class NotchWindow
         _sheetBody = new Grid { Margin = new Thickness(12, 8, 12, 10) };
         Color plate = _cyber ? Color.FromArgb(0xF4, 0x04, 0x0B, 0x10) : Skin.Key switch
         {
-            "liquid" => Color.FromArgb(0xF4, 0x10, 0x1A, 0x22),
+            "liquid" => Color.FromArgb(0xF4, 0x12, 0x11, 0x24),
             "crystal" => Color.FromArgb(0xF6, 0x17, 0x0E, 0x26),
             "coffee" => Color.FromArgb(0xF6, 0x22, 0x15, 0x0E),
             "minimal" => Color.FromArgb(0xF8, 0x13, 0x13, 0x14),
@@ -1224,7 +1250,29 @@ public partial class NotchWindow
 
     // ───────────────────────────── when a call starts and ends ─────────────────────────────
 
-    bool _pausedForCall, _focusForCall, _leftCallsPage;
+    string? _pausedPlayer;
+    bool _focusForCall, _leftCallsPage;
+
+    void ResetCallControls(CallState call)
+    {
+        _pttTimer?.Stop();
+        _hangTimer?.Stop();
+        if (_pttArmed || _pttTalking) _swallowClick = true;
+        _pttArmed = _pttTalking = _hangHolding = _leaving = false;
+        StopLeaveHold();
+        if (_appMuted) _ = RestoreCallMicAsync(call);
+        if (_deafened && _callMixKey != null) _audio.SetMixerMute(_callMixKey, false);
+        _deafened = _appMuted = false;
+        _callMixKey = null;
+        if (_ducked.Count > 0) _ = SetQuietOthersAsync(false);
+    }
+
+    async Task RestoreCallMicAsync(CallState call)
+    {
+        await _muteGate.WaitAsync();
+        try { if (_call?.Key != call.Key) await AudioService.SetAppMicMutedAsync(call.Key, false); }
+        finally { _muteGate.Release(); }
+    }
 
     /// <summary>A call began: the tiles for its app, and what you asked for in Preferences (music, other apps, notifications).</summary>
     void OnCallBegan()
@@ -1237,7 +1285,7 @@ public partial class NotchWindow
         _callTalk.Start();
         BuildCallButtons();
         _ = FindCallMixAsync();
-        if (_settings.CallPauseMusic && _media.IsPlaying) { _ = _media.TogglePlayPauseAsync(); _pausedForCall = true; }
+        if (_settings.CallPauseMusic && _media.IsPlaying) { _pausedPlayer = _media.SourceApp; _ = _media.TogglePlayPauseAsync(); }
         if (_settings.CallQuietOthers) _ = SetQuietOthersAsync(true);
         if (_settings.CallFocus && !_focus.IsOn) { _focus.Set(true); _focusForCall = true; }
         if (_mode == Mode.Expanded && _settings.CallsOpenOnCall && !PageHidden(CallsPage) && !_swiping && !_scrubbing && !_workTyping) GoToPage(CallsPage); // (never under a swipe or while you type)
@@ -1248,14 +1296,12 @@ public partial class NotchWindow
     void OnCallFinished(CallState call, TimeSpan length)
     {
         _callTalk.Stop();
-        _pttTalking = false;
-        if (_appMuted) { _appMuted = false; _ = AudioService.SetAppMicMutedAsync(call.Key, false); }
-        if (_deafened) { _deafened = false; if (_callMixKey != null) _audio.SetMixerMute(_callMixKey, false); }
+        ResetCallControls(call);
         if (_presenter) SetPresenter(false);
-        if (_ducked.Count > 0) _ = SetQuietOthersAsync(false);
-        if (_pausedForCall && !_media.IsPlaying) _ = _media.TogglePlayPauseAsync();
+        if (_pausedPlayer != null && _media.HasSession && _media.SourceApp == _pausedPlayer && !_media.IsPlaying) _ = _media.TogglePlayPauseAsync();
         if (_focusForCall && _focus.IsOn) _focus.Set(false);
-        _pausedForCall = _focusForCall = false;
+        _pausedPlayer = null;
+        _focusForCall = false;
         CloseCallSheet(instant: true);
         if (_settings.CallHistory && length.TotalSeconds >= 10)
         {
@@ -1285,7 +1331,7 @@ public partial class NotchWindow
 
     void LoadCallHistory()
     {
-        _history = Services.SafeFile.Load(HistoryFile, t => JsonSerializer.Deserialize<List<CallLog>>(t), out _historyUnreadable, "calls") ?? new();
+        _history = Services.SafeFile.LoadList<CallLog>(HistoryFile, out _historyUnreadable, "calls") ?? new();
     }
 
     void SaveCallHistory()

@@ -40,6 +40,7 @@ public partial class NotchWindow
         public int Height = -1;
         [System.Text.Json.Serialization.JsonIgnore] public bool ThumbAsked;
         public DateTime At = DateTime.Now;
+        [System.Text.Json.Serialization.JsonIgnore] public Grab.Options? Options;
         [System.Text.Json.Serialization.JsonIgnore] public Grab.State St = new();
         [System.Text.Json.Serialization.JsonIgnore] public CancellationTokenSource? Cts;
         [System.Text.Json.Serialization.JsonIgnore] public int Pending;
@@ -74,7 +75,7 @@ public partial class NotchWindow
     Grid? _dlPage;
     StackPanel? _dlList;
     TextBlock? _dlTotal, _dlClear;
-    static readonly JsonSerializerOptions DlJson = new() { IncludeFields = true };
+    static readonly JsonSerializerOptions DlJson = new() { IncludeFields = true, RespectNullableAnnotations = true };
     readonly Dictionary<string, ImageSource> _dlPics = new();
     System.Windows.Threading.DispatcherTimer? _dlIsland;
 
@@ -141,8 +142,8 @@ public partial class NotchWindow
         if (_dlLayout == null)
         {
             _dlLoading = true;
-            _dlJobs = await Task.Run(DlLoad);
-            _dlLoading = false;
+            try { _dlJobs = await Task.Run(DlLoad); }
+            finally { _dlLoading = false; }
         }
         if (_dlLayout != DownloadLayout) DlRender();
         else
@@ -160,21 +161,28 @@ public partial class NotchWindow
 
     // ───────────── the list, kept ─────────────
 
-    static List<DlJob> DlLoad()
+    bool _dlUnreadable;
+    List<DlJob> DlLoad()
     {
-        try
-        {
-            if (File.Exists(DlStore) && JsonSerializer.Deserialize<List<DlJob>>(File.ReadAllText(DlStore), DlJson) is { } kept)
-                return kept.Where(j => j != null && j.Status is "done" or "failed" or "stopped" && !string.IsNullOrWhiteSpace(j.Url) && j.File != null && j.Thumb != null).Take(200).ToList();
-        }
-        catch (Exception ex) { AppLog.Write("downloads: list unreadable: " + ex.Message); }
-        return new();
+        var kept = SafeFile.LoadList<DlJob>(DlStore, out _dlUnreadable, "downloads", DlJson);
+        return kept?.Where(j => j.Status is "done" or "failed" or "stopped" &&
+            !string.IsNullOrWhiteSpace(j.Url) && j.File != null && j.Thumb != null &&
+            j.Title != null && j.Mode != null && j.Kind != null && j.Error != null).Take(200).ToList() ?? new();
     }
 
-    void DlSave()
+    void DlSave(bool closing = false)
     {
-        try { WeatherService.SafeWrite(DlStore, JsonSerializer.Serialize(_dlJobs.Where(j => j.Status is "done" or "failed" or "stopped").Take(200).ToList(), DlJson)); }
-        catch (Exception ex) { AppLog.Write("downloads: list not saved: " + ex.Message); }
+        if (_dlUnreadable || _dlLoading || _dlLayout == null) return;
+        // Snapshot on the dispatcher. Never wait for disk flushes on every completed file.
+        string json = JsonSerializer.Serialize(_dlJobs.Where(j => j.Status is "done" or "failed" or "stopped").Take(200), DlJson);
+        string path = DlStore;
+        long stamp = SafeFile.Stamp();
+        void Write()
+        {
+            try { SafeFile.WriteText(path, json, stamp); }
+            catch (Exception ex) { AppLog.Write("downloads: list not saved: " + ex.Message); }
+        }
+        if (closing) Write(); else _ = Task.Run(Write);
     }
 
     // ───────────── drawing ─────────────
@@ -186,7 +194,7 @@ public partial class NotchWindow
         _dlLayout = DownloadLayout;
         _dlPage.Children.Clear();
         foreach (var j in _dlJobs) j.Ui = null;
-        var root = new Grid { Margin = new Thickness(20, 2, 20, 5) };
+        var root = new Grid { Margin = _cyber ? new Thickness(20, 2, 20, 5) : PageInset(4, 6) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
@@ -528,6 +536,9 @@ public partial class NotchWindow
 
     // ───────────── the downloads ─────────────
 
+    Grab.Options DlOptions(DlJob job) => new(DlFolder, job.Audio, _settings.DlQuality, _settings.DlAudio,
+        job.Mode, _settings.DlPage, _settings.DlLargeImages, _settings.DlPlaylist);
+
     void DlStart(string text, bool submitted = false)
     {
         string url = text.Trim().Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
@@ -541,6 +552,7 @@ public partial class NotchWindow
         if (submitted) { _dlDraft = ""; EndWorkTyping(giveBack: true); }
         string mode = DlMode;
         var job = new DlJob { Url = url, Mode = mode, Audio = mode == "audio", Title = DlHost(url), Kind = mode == "auto" ? "file" : mode };
+        job.Options = DlOptions(job);
         _dlJobs.Insert(0, job);
         DlRender(showFirst: true);
         if (!ReduceMotion && job.Ui?.Row is { } row)
@@ -574,11 +586,12 @@ public partial class NotchWindow
         job.St = new Grab.State { Title = job.Title };
         var cts = job.Cts = new CancellationTokenSource();
         DlPaint(job);
-        var o = new Grab.Options(DlFolder, job.Audio, _settings.DlQuality, _settings.DlAudio, job.Mode, _settings.DlPage, _settings.DlLargeImages, _settings.DlPlaylist);
+        var o = job.Options ??= DlOptions(job);
         try
         {
             job.File = await Task.Run(() => Grab.RunAsync(job.Url, o, st => { job.St = st; DlReport(job); }, cts.Token)); // (the state it reports is the one drawn)
-            job.Status = "done";
+            // Keep the slot occupied while collecting metadata. A thumbnail failure
+            // cannot undo a file that Grab has already successfully committed.
             job.Kind = DlKindOf(job.File, job.Mode);
             job.Title = System.IO.Path.GetFileName(job.File);
             // A directory of images can contain thousands of files, sometimes on a network drive.
@@ -599,23 +612,34 @@ public partial class NotchWindow
             job.Height = said.Height;
             if (job.Kind is "video" or "audio" && (job.Duration <= 0 || job.Kind == "video" && job.Height <= 0))
             {
-                var (d, h) = await Grab.MediaInfoAsync(job.File, CancellationToken.None);
-                if (job.Duration <= 0) job.Duration = d;
-                if (job.Height <= 0) job.Height = h;
+                try
+                {
+                    var (d, h) = await Grab.MediaInfoAsync(job.File, cts.Token);
+                    if (job.Duration <= 0) job.Duration = d;
+                    if (job.Height <= 0) job.Height = h;
+                }
+                catch (Exception ex) { AppLog.Write("download metadata: " + ex.GetType().Name); }
             }
-            if (job.Thumb.Length == 0 || !File.Exists(job.Thumb)) job.Thumb = await Grab.ThumbAsync(job.File, said.ThumbUrl, CancellationToken.None) ?? "";
+            if (!cts.IsCancellationRequested && (job.Thumb.Length == 0 || !File.Exists(job.Thumb)))
+            {
+                try { job.Thumb = await Grab.ThumbAsync(job.File, said.ThumbUrl, cts.Token) ?? ""; }
+                catch (Exception ex) { AppLog.Write("download thumbnail: " + ex.GetType().Name); }
+            }
+            job.Status = "done";
         }
         catch (OperationCanceledException) { job.Status = "stopped"; }
         catch (Grab.GrabException ex) { job.Status = "failed"; job.Error = Loc.T(ex.Message); }
         catch (Exception ex) { job.Status = "failed"; job.Error = ex is HttpRequestException ? Loc.T("No connection · try again") : ex.Message; AppLog.Write($"downloads ({DlHost(job.Url)}): " + ex.Message); }
         if (job.Status != "done" && job.St.Title.Length > 0) job.Title = job.St.Title;
         job.At = DateTime.Now;
+        bool cancelled = cts.IsCancellationRequested;
         job.Cts = null;
         cts.Dispose();
         if (_dlJobs.Contains(job)) DlSave();
         DlPaint(job);
         DlPump();
         DlIslandFollow();
+        if (cancelled || !_dlJobs.Contains(job)) return;
         // your choice in Settings → Downloads: it opens, or its folder with it selected (a folder of pictures: opened)
         if (job.Status == "done" && _settings.DlThen is "open" or "folder") DlOpen(job.File, select: _settings.DlThen == "folder");
         if (_settings.DlNotify && job.Status is "done" or "failed" && !(_mode == Mode.Expanded && _page == DownloadsPage))
@@ -895,7 +919,7 @@ public partial class NotchWindow
                     ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0.72;
                     break;
                 default:
-                    ui.Actions.Children.Add(DlIconButton("", Loc.T("Try again"), () => { j.Status = "waiting"; DlPaint(j); DlPump(); }, color));
+                    ui.Actions.Children.Add(DlIconButton("", Loc.T("Try again"), () => { j.Options = DlOptions(j); j.Status = "waiting"; DlPaint(j); DlPump(); }, color));
                     ui.Actions.Children.Add(DlIconButton("", Loc.T("Remove from the list"), dismiss));
                     ui.Actions.Opacity = ui.Row.IsMouseOver ? 1 : 0.72;
                     break;

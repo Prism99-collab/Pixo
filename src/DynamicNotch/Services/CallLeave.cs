@@ -33,16 +33,16 @@ public static class CallLeave
     };
 
     /// <summary>Presses the leave button in one of the windows; its name, or null when none was found.</summary>
-    public static string? Press(IReadOnlyList<IntPtr> windows)
+    public static string? Press(IReadOnlyList<IntPtr> windows, Func<bool> current)
     {
         // the first look can come back empty in Chromium-based apps (Discord, Teams, browsers): their accessibility
         // tree is only built once someone asks for it, so a second look a moment later finds it
-        for (int attempt = 0; attempt < 3; attempt++)
+        for (int attempt = 0; attempt < 3 && current(); attempt++)
         {
             foreach (var w in windows)
-                if (Find(w, Leave) is { } button && Invoke(button) is { } name)
+                if (Find(w, Leave) is { } button && current() && Invoke(button) is { } name)
                 {
-                    ConfirmIfAsked(windows);
+                    ConfirmIfAsked(windows, current);
                     return name;
                 }
             Thread.Sleep(350);
@@ -50,13 +50,13 @@ public static class CallLeave
         return null;
     }
 
-    static void ConfirmIfAsked(IReadOnlyList<IntPtr> windows)
+    static void ConfirmIfAsked(IReadOnlyList<IntPtr> windows, Func<bool> current)
     {
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 4 && current(); i++)
         {
             Thread.Sleep(300);
             foreach (var w in windows)
-                if (Find(w, Confirm) is { } button) { Invoke(button); return; }
+                if (Find(w, Confirm) is { } button && current()) { Invoke(button); return; }
         }
     }
 

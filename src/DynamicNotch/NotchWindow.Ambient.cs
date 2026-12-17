@@ -9,7 +9,7 @@ namespace DynamicNotch;
 /// Each theme's living background behind the open notch's cards, on every page (Neon has its data rain):
 ///  • Abyss: the deep sea at night: plankton drifting up in two depths, a sky of stars twinkling in waves, and now
 ///    and then one star flaring.
-///  • Prism: glass bubbles rising and swaying, the aurora inside drifting and breathing, soft white glints.
+///  • Prism: the moving glass is built into the shell (PrismField).
 ///  • Crystal: inside a geode: faceted walls lit in turn, amethyst clusters, glitter, a refracted ray (NotchWindow.Crystal).
 ///  • Coffee: the café: a cup just stirred, steam curling up from it, beans drifting, warm lamps (NotchWindow.Coffee).
 ///  • Original: barely there: a few motes of light floating up, so the classic look stays clean.
@@ -29,7 +29,7 @@ public partial class NotchWindow
         if (_ambients.TryGetValue(key, out var a)) return a;
         a = key switch
         {
-            "abyss" => AbyssAmbient(), "g6" => DuskAmbient(), "liquid" => LiquidAmbient(), "crystal" => CrystalAmbient(), "original" => OriginalAmbient(),
+            "abyss" => AbyssAmbient(), "g6" => DuskAmbient(), "crystal" => CrystalAmbient(), "original" => OriginalAmbient(),
             _ when key.StartsWith("neon") && int.TryParse(key[4..], out int page) => NeonAmbient(page),
             _ when key.StartsWith("coffee:") && _look?.Coffee is { } brew => CoffeeAmbient(brew),
             _ => null,
@@ -50,6 +50,7 @@ public partial class NotchWindow
     void UpdateAmbient()
     {
         if (!_ambientWired) { _ambientWired = true; _power.Changed += UpdateAmbient; }
+        PrismState();
         string key = ThemeKey;
         if (key == "neon") key = "neon" + _page; // Neon: each page its own
         if (key == "coffee") key = "coffee:" + (_look?.Coffee?.Key ?? "espresso"); // Coffee: one café per brew
@@ -119,28 +120,6 @@ public partial class NotchWindow
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
         };
         scene.AddPiece(piece, [(shift, TranslateTransform.XProperty, glide)], fps: 18);
-    }
-
-    Ambient LiquidAmbient()
-    {
-        var a = new Ambient(ExpandedSize.Width, ExpandedSize.Height);
-        Color mint = C(0x5F, 0xE3, 0xCF), violet = C(0x9B, 0x7B, 0xFF), white = Colors.White;
-        // the aurora, alive: big soft lights drifting sideways and breathing
-        a.AddSheet(r => Ambient.Glow(110 + r.NextDouble() * 70, r.Next(2) == 0 ? Color.FromArgb(0xFF, mint.R, mint.G, mint.B) : violet),
-            count: 3, speed: 0, sway: 34, swaySeconds: 13, opacity: 0.16, pulseLow: 0.06, pulseSeconds: 7);
-        // The bevel carries a traveling reflection. Fine grain hangs in the glass.
-        var light = new LinearGradientBrush { StartPoint = new Point(0, .5), EndPoint = new Point(1, .5) };
-        light.GradientStops.Add(new GradientStop(A(mint, 0), 0));
-        light.GradientStops.Add(new GradientStop(A(mint, 0x21), .43));
-        light.GradientStops.Add(new GradientStop(A(white, 0x32), .46));
-        light.GradientStops.Add(new GradientStop(A(violet, 0x20), .58));
-        light.GradientStops.Add(new GradientStop(A(violet, 0), 1));
-        light.Freeze();
-        a.AddSweep(light, bandWidth: 105, angle: -22, crossSeconds: 4.5, everySeconds: 12);
-        a.AddSheet(r => Ambient.Twinkle(2.5 + r.NextDouble() * 2, white), count: 9, speed: 0, sway: 5, swaySeconds: 7,
-            opacity: .64, pulseLow: .04, pulseSeconds: 3.3);
-        a.AddFlares(r => (Frozen(new RadialGradientBrush(Colors.White, A(mint, 0x70))), 6 + r.NextDouble() * 4), everySeconds: 6);
-        return a;
     }
 
     /// <summary>Neon, one look per page (over the data rain, so a touch quieter than the glass themes' backgrounds).</summary>
