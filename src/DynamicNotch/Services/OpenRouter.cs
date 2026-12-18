@@ -322,14 +322,14 @@ public static partial class OpenRouter
     }
 
     /// <summary>A picture made from a description (and, optionally, a picture to start from). PNG / JPEG bytes.</summary>
-    public static async Task<(List<byte[]> Images, string Text, string? Error)> MakeImage(string key, string model, string prompt, byte[]? from, CancellationToken cancel)
+    public static async Task<(List<byte[]> Images, string Text, string? Error)> MakeImage(string key, string model, string prompt, string? from, CancellationToken cancel)
     {
         JsonNode content = prompt;
         if (from != null)
             content = new JsonArray
             {
                 new JsonObject { ["type"] = "text", ["text"] = prompt },
-                new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = "data:image/jpeg;base64," + Convert.ToBase64String(from) } },
+                new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = from } },
             };
         var body = new JsonObject
         {

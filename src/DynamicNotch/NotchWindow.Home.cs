@@ -73,6 +73,12 @@ public partial class NotchWindow
         FocusTile.MouseRightButtonUp += (_, e) => OpenUri("ms-settings:quietmomentshome", e);
         MicTile.MouseRightButtonUp += (_, e) => OpenUri("ms-settings:privacy-microphone", e);
         PowerTile.MouseRightButtonUp += (_, e) => OpenUri("ms-settings:powersleep", e);
+        BatteryTile.Click += (_, _) =>
+        {
+            if (PageHidden(1)) Launch("ms-settings:powersleep");
+            else GoToPage(1);
+        };
+        BatteryTile.MouseRightButtonUp += (_, e) => OpenUri("ms-settings:powersleep", e);
         BatteryPanel.MouseLeftButtonUp += (_, e) => OpenUri("ms-settings:batterysaver", e);
     }
 
@@ -133,6 +139,7 @@ public partial class NotchWindow
     void RefreshExpanded()
     {
         CyberSkinSoon();
+        _power.Refresh(notify: true);
         RefreshBattery();
         RefreshMedia();
         RefreshToggles();
@@ -186,8 +193,17 @@ public partial class NotchWindow
     void RefreshBattery()
     {
         BatteryText.Visibility = Battery.Visibility = _power.HasBattery ? Visibility.Visible : Visibility.Collapsed;
-        SetDigits(BatteryText, $"{_power.Percent}%");
-        Battery.Set(_power.Percent / 100.0, _power.PluggedIn, _power.Saver);
+        BatteryTile.Visibility = _power.HasBattery && _settings.ShowBatteryTile ? Visibility.Visible : Visibility.Collapsed;
+        if (!_power.HasBattery) return;
+        string level = $"{_power.Percent}%";
+        SetDigits(BatteryText, level);
+        Battery.Set(_power.Percent / 100.0, _power.Charging, _power.Saver);
+        HomeBatteryIcon.Set(_power.Percent / 100.0, _power.Charging, _power.Saver);
+        BatteryTile.Label = level;
+        BatteryTile.IsOn = _power.Charging || _power.OnBattery && _power.Percent <= 20;
+        BatteryTile.OnBrush = _power.Charging ? Green : Red;
+        BatteryTile.ToolTip = BatteryTipText();
+        System.Windows.Automation.AutomationProperties.SetName(BatteryTile, $"{Loc.T("Battery")} {level}, {Loc.T(_power.Status)}");
     }
 
     void RefreshMedia()

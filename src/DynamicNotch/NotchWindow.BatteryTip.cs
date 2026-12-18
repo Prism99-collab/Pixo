@@ -21,7 +21,7 @@ public partial class NotchWindow
         _batClockTimer.Start();
         _ = Task.Run(_batClock.Sample);
         _power.PluggedChanged += plugged => _ = Task.Run(_batClock.Sample);
-        foreach (var el in new FrameworkElement[] { Battery, BatteryText })
+        foreach (var el in new FrameworkElement[] { Battery, BatteryText, BatteryTile })
         {
             el.MouseEnter += (_, _) =>
             {
@@ -35,17 +35,17 @@ public partial class NotchWindow
     string BatteryTipText()
     {
         var c = _batClock;
-        if (!c.Present) return Loc.T("Battery");
-        string watts = c.Watts is { } w ? $"{w:0.#} W" : "";
-        string about = c.Settled < 150 ? Loc.T("About") + " " : ""; // the first couple of minutes after a change are rougher
-        if (c.Charging)
-            return c.ToFull is { } tf
-                ? $"{about}{Duration(tf)} {Loc.T("to full")}" + (watts != "" ? $" · {Loc.T("charging at")} {watts}" : "")
-                : Loc.T("Charging");
-        if (c.Full || _power.PluggedIn && _power.Percent >= 99) return Loc.T("Fully charged");
-        if (_power.PluggedIn) return Loc.T("Plugged in, not charging");
-        if (c.Left is { } left) return $"{about}{Duration(left)} {Loc.T("left")}" + (watts != "" ? $" · {Loc.T("using")} {watts}" : "");
-        return Loc.T("Working out the time left…");
+        string status = Loc.T(_power.Status);
+        if (!c.Present || !_power.HasBattery) return status;
+        // Ignore an older estimate while the charge direction is changing.
+        bool charging = _power.Charging && c.Charging;
+        bool draining = _power.OnBattery && c.Discharging;
+        if (!charging && !draining) return status;
+        var time = charging ? c.ToFull : c.Left;
+        if (time is { TotalMinutes: >= 1, TotalHours: < 100 } t)
+            status += $" · {Loc.T("About")} {Duration(t)} {Loc.T(charging ? "to full" : "left")}";
+        if (c.Watts is > 0.1 and < 1000) status += $" · {c.Watts:0.#} W";
+        return status;
     }
 
     static string Duration(TimeSpan t) =>

@@ -35,31 +35,42 @@ public sealed class BatteryClock
 
     public void Sample()
     {
-        BatteryReport r;
-        try { r = Battery.AggregateBattery.GetReport(); } catch { return; }
         lock (_gate)
         {
-            if (r.Status == BatteryStatus.NotPresent) { Present = false; return; }
+            BatteryReport? r;
+            try { r = Battery.AggregateBattery.GetReport(); } catch { r = null; }
+            if (r == null || r.Status == BatteryStatus.NotPresent)
+            {
+                Present = Charging = Discharging = Full = false;
+                Left = ToFull = null;
+                Watts = _live = null;
+                _state = null;
+                _points.Clear();
+                Settled = 0;
+                return;
+            }
             Present = true;
             double now = (DateTime.UtcNow - _t0).TotalSeconds;
             if (_state != r.Status) { _state = r.Status; _points.Clear(); _live = null; _since = now; }
             Charging = r.Status == BatteryStatus.Charging;
             Discharging = r.Status == BatteryStatus.Discharging;
             double? rem = r.RemainingCapacityInMilliwattHours, full = r.FullChargeCapacityInMilliwattHours;
-            Full = !Charging && !Discharging && rem is { } a && full is { } b && b > 0 && a >= b * 0.97;
+            Full = !Charging && !Discharging && rem is { } a && full is { } b && b > 0 && a >= b;
 
-            if (rem is { } m)
+            if (rem is >= 0 and { } m)
             {
                 _points.Add(new Point(now, m));
                 while (_points.Count > 0 && now - _points[0].T > 900) _points.RemoveAt(0); // the last 15 minutes
             }
             if (r.ChargeRateInMilliwatts is { } mw && mw != 0)
             {
-                double w = Math.Abs(mw) / 1000.0;
+                double w = Math.Abs((double)mw) / 1000.0;
                 double k = _live == null ? 1 : 1 - Math.Exp(-(now - _liveT) / 150.0); // ~2.5 min of smoothing
                 _live = _live is { } e ? e + (w - e) * k : w;
                 _liveT = now;
             }
+
+            else if (now - _liveT > 60) _live = null;
 
             // the real loss (or gain) over the last minutes: the slope of a straight line through the readings
             double? lineW = null;

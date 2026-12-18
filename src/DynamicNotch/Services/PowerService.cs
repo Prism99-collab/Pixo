@@ -15,10 +15,33 @@ public sealed class PowerService
     readonly Dispatcher _ui;
     DispatcherTimer? _timer;
 
-    public bool HasBattery { get; private set; }
-    public int Percent { get; private set; } = 100;
-    public bool PluggedIn { get; private set; }
-    public bool Saver { get; private set; }
+    // Unknown is distinct from both a desktop and a battery reporting zero.
+    internal readonly record struct Reading(int? Level, bool? Ac, bool Charging, bool Saver, bool Absent, bool FlagsKnown)
+    {
+        internal static Reading From(SYSTEM_POWER_STATUS s)
+        {
+            bool flagsKnown = s.BatteryFlag != 255;
+            bool absent = flagsKnown && (s.BatteryFlag & 128) != 0;
+            int? level = !absent && s.BatteryLifePercent <= 100 ? s.BatteryLifePercent : null;
+            bool? ac = s.ACLineStatus switch { 0 => false, 1 => true, _ => null };
+            bool charging = flagsKnown && !absent && ac != false && (s.BatteryFlag & 8) != 0;
+            return new(level, ac, charging, s.SystemStatusFlag == 1, absent, flagsKnown);
+        }
+
+        public string Status => Absent ? "No battery" : Level == null ? "Battery level unavailable"
+            : Charging ? "Charging" : Ac == true ? Level == 100 ? "Fully charged" : FlagsKnown ? "Plugged in, not charging" : "Plugged in"
+            : Ac == false ? "On battery" : "Power source unknown";
+    }
+
+    Reading _current;
+    public bool HasBattery => _current.Level.HasValue;
+    public bool Absent => _current.Absent;
+    public int Percent => _current.Level ?? 0;
+    public bool PluggedIn => _current.Ac == true;
+    public bool OnBattery => _current.Ac == false;
+    public bool Charging => _current.Charging;
+    public bool Saver => _current.Saver;
+    public string Status => _current.Status;
 
     public event Action? Changed;
     public event Action<bool>? PluggedChanged;
@@ -27,32 +50,25 @@ public sealed class PowerService
 
     public void Init()
     {
-        Read();
+        Refresh();
         SystemEvents.PowerModeChanged += (_, e) =>
         {
-            if (e.Mode != PowerModes.StatusChange) return;
-            _ui.InvokeAsync(() =>
-            {
-                bool was = PluggedIn;
-                Read();
-                Changed?.Invoke();
-                if (was != PluggedIn && HasBattery) PluggedChanged?.Invoke(PluggedIn);
-            });
+            if (e.Mode is PowerModes.StatusChange or PowerModes.Resume)
+                _ui.InvokeAsync(() => Refresh(notify: true));
         };
-        // percentage creeps slowly; a lazy refresh is plenty
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(30) };
-        _timer.Tick += (_, _) => { int p = Percent; Read(); if (p != Percent) Changed?.Invoke(); };
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(20) };
+        _timer.Tick += (_, _) => Refresh(notify: true);
         _timer.Start();
     }
 
-    void Read()
+    public void Refresh(bool notify = false)
     {
-        if (!GetSystemPowerStatus(out var s)) return;
-        HasBattery = s.BatteryFlag != 128 && s.BatteryLifePercent != 255;
-        Percent = s.BatteryLifePercent == 255 ? 100 : Math.Min(100, (int)s.BatteryLifePercent);
-        // 255 is "unknown" (some firmware, some docks): taken as plugged in, so no PC is wrongly put on battery mode
-        PluggedIn = s.ACLineStatus != 0;
-        Saver = s.SystemStatusFlag == 1;
+        var before = _current;
+        _current = GetSystemPowerStatus(out var s) ? Reading.From(s) : default;
+        if (!notify || before == _current) return;
+        Changed?.Invoke();
+        if (HasBattery && before.Level != null && before.Ac != null && _current.Ac != null && before.Ac != _current.Ac)
+            PluggedChanged?.Invoke(PluggedIn);
     }
 
     public PowerMode Mode

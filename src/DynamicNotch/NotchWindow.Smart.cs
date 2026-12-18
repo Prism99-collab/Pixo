@@ -54,7 +54,7 @@ public partial class NotchWindow
         try
         {
             CheckBreak();
-            if (_power.HasBattery && !_power.PluggedIn) await CheckBatteryAsync();
+            if (_power.HasBattery && _power.OnBattery) await CheckBatteryAsync();
             if (_settings.SmartConnection) await CheckConnectionAsync();
             if (_settings.SmartDownloads && (DateTime.UtcNow - _lastDownloadsCheck).TotalHours >= 6) await CheckDownloadsAsync();
         }

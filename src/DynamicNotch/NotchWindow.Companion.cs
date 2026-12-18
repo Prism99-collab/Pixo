@@ -370,7 +370,7 @@ public partial class NotchWindow
 
     DateTime _palStretchedOn;
 
-    bool PalLowBattery => _power.HasBattery && !_power.PluggedIn && _power.Percent <= 20;
+    bool PalLowBattery => _power.HasBattery && _power.OnBattery && _power.Percent <= 20;
 
     /// <summary>One of her reactions, for a few seconds, if she's out (then back to what she was doing).</summary>
     void PalReact(Companion.Act act, double seconds)

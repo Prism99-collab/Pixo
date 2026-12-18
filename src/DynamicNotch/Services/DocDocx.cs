@@ -15,10 +15,13 @@ public static partial class DocWriter
     static byte[] Docx(string md, string fallbackTitle)
     {
         var blocks = Parse(md);
+        // Keep wide comparison tables editable and legible on an A4 landscape page.
+        bool wide = blocks.Any(b => b.Rows?.Any(row => row.Length >= 7) == true);
         var body = new StringBuilder();
         var links = new List<string>();
         var nums = new List<int>(); // the start of each numbered list (a w:num each)
         bool titleDone = false;
+        bool justTitle = false;
         int listNum = 0;
         Kind? prev = null;
 
@@ -62,7 +65,7 @@ public static partial class DocWriter
                     break;
                 case Kind.Paragraph:
                     // a short line right under the title reads as its subtitle
-                    if (prev == Kind.Heading && titleDone && body.ToString().EndsWith("</w:p>") && CountParagraphs(body) == 1 && b.Text.Length < 140 && !b.Text.Contains('\n'))
+                    if (justTitle && b.Text.Length < 140 && !b.Text.Contains('\n'))
                         body.Append(P("Subtitle", RunsXml(b.Text)));
                     else
                         body.Append(P("Normal", string.Join("<w:r><w:br/></w:r>", b.Text.Split('\n').Select(l => RunsXml(l)))));
@@ -90,18 +93,21 @@ public static partial class DocWriter
                     body.Append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
                     break;
                 case Kind.Table when b.Rows is { Count: > 0 } rows:
-                    body.Append(TableXml(rows, b.Align, (t, bold) => RunsXml(t, bold)));
+                    body.Append(TableXml(rows, b.Align, (t, bold) => RunsXml(t, bold), wide ? 14230 : 9298));
                     body.Append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:p>");
                     break;
             }
+            justTitle = prev == null && b.Kind == Kind.Heading && b.Level == 1;
             prev = b.Kind;
         }
         if (body.Length == 0) body.Append("<w:p/>");
 
+        string pageSize = wide ? "<w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>"
+                               : "<w:pgSz w:w=\"11906\" w:h=\"16838\"/>";
         string document = XmlHead
             + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>"
             + body
-            + "<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdFooter\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1304\" w:right=\"1304\" w:bottom=\"1304\" w:left=\"1304\" w:header=\"624\" w:footer=\"567\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>";
+            + "<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdFooter\"/>" + pageSize + "<w:pgMar w:top=\"1304\" w:right=\"1304\" w:bottom=\"1304\" w:left=\"1304\" w:header=\"624\" w:footer=\"567\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>";
 
         var rels = new StringBuilder(XmlHead + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
             + "<Relationship Id=\"rIdStyles\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
@@ -128,11 +134,10 @@ public static partial class DocWriter
             ["word/styles.xml"] = DocxStyles,
             ["word/numbering.xml"] = DocxNumbering(nums),
             ["word/settings.xml"] = XmlHead + "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:defaultTabStop w:val=\"720\"/><w:characterSpacingControl w:val=\"doNotCompress\"/><w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>",
-            ["word/footer1.xml"] = DocxFooter,
+            ["word/footer1.xml"] = DocxFooter(TitleOf(blocks, fallbackTitle), wide ? 14230 : 9298),
         });
     }
 
-    static int CountParagraphs(StringBuilder sb) => Regex.Matches(sb.ToString(), "<w:p>").Count;
 
     /// <summary>Text with tabs as real tabs.</summary>
     static string TextXml(string t)
@@ -141,13 +146,13 @@ public static partial class DocWriter
         return string.Join("<w:tab/>", parts.Select(p => $"<w:t xml:space=\"preserve\">{X(p)}</w:t>"));
     }
 
-    static string TableXml(List<string[]> rows, char[]? align, Func<string, bool, string> runs)
+    static string TableXml(List<string[]> rows, char[]? align, Func<string, bool, string> runs, int width)
     {
         int cols = rows.Max(r => r.Length);
-        // columns as wide as their content asks (within reason), on the page's 9298 twips
+        // columns as wide as their content asks (within reason), within the available text width
         var want = Enumerable.Range(0, cols).Select(c => Math.Clamp(rows.Max(r => c < r.Length ? Plain(r[c]).Length : 0), 4, 40) + 2.0).ToArray();
         double sum = want.Sum();
-        var grid = want.Select(w => (int)(9298 * w / sum)).ToArray();
+        var grid = want.Select(w => (int)(width * w / sum)).ToArray();
         var numeric = Enumerable.Range(0, cols).Select(c => rows.Skip(1).Where(r => c < r.Length && Plain(r[c]).Trim().Length > 0).DefaultIfEmpty().All(r => r != null && LooksNumeric(r[c]))
             && rows.Skip(1).Any(r => c < r.Length && Plain(r[c]).Trim().Length > 0)).ToArray();
         var sb = new StringBuilder("<w:tbl><w:tblPr><w:tblStyle w:val=\"PixoTable\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLayout w:type=\"autofit\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
@@ -156,7 +161,7 @@ public static partial class DocWriter
         for (int r = 0; r < rows.Count; r++)
         {
             bool total = r > 0 && IsTotalRow(rows[r]);
-            sb.Append("<w:tr>").Append(r == 0 ? "<w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>" : "<w:trPr><w:cantSplit/></w:trPr>");
+            sb.Append("<w:tr>").Append(r == 0 ? "<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "<w:trPr><w:cantSplit/></w:trPr>");
             for (int c = 0; c < cols; c++)
             {
                 string cell = c < rows[r].Length ? rows[r][c] : "";
@@ -190,10 +195,17 @@ public static partial class DocWriter
         return sb.ToString();
     }
 
-    static readonly string DocxFooter = XmlHead
-        + "<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:p><w:pPr><w:spacing w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr>"
-        + Field("PAGE", "1") + "<w:r><w:rPr><w:color w:val=\"8A8F98\"/><w:sz w:val=\"18\"/></w:rPr><w:t xml:space=\"preserve\"> / </w:t></w:r>" + Field("NUMPAGES", "1")
-        + "</w:p></w:ftr>";
+    static string DocxFooter(string title, int width)
+    {
+        if (title.Length > 52) title = string.Concat(title.EnumerateRunes().Take(48)) + "…";
+        return XmlHead
+            + "<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:pPr>"
+            + "<w:pBdr><w:top w:val=\"single\" w:sz=\"5\" w:space=\"7\" w:color=\"D8DFE8\"/></w:pBdr>"
+            + $"<w:tabs><w:tab w:val=\"right\" w:pos=\"{width}\"/></w:tabs><w:spacing w:after=\"0\"/></w:pPr>"
+            + $"<w:r><w:rPr><w:color w:val=\"536277\"/><w:sz w:val=\"18\"/></w:rPr><w:t>{X(title)}</w:t><w:tab/></w:r>"
+            + Field("PAGE", "1") + "<w:r><w:rPr><w:color w:val=\"8A8F98\"/><w:sz w:val=\"18\"/></w:rPr><w:t xml:space=\"preserve\"> / </w:t></w:r>" + Field("NUMPAGES", "1")
+            + "</w:p></w:ftr>";
+    }
 
     static string Field(string code, string shown)
     {

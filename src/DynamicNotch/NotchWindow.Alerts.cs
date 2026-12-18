@@ -117,8 +117,8 @@ public partial class NotchWindow
         {
             ApplyPowerProfile();
             _batteryAlertedAt = 101;
-            ShowOsd("power", null, null, plugged ? "Charging" : "On battery", plugged ? null : RemainingHint(), $"{_power.Percent}%",
-                battery: (_power.Percent / 100.0, plugged), seconds: 2.2, onClick: () => ExpandTo(1));
+            ShowOsd("power", null, null, _power.Status, plugged ? null : RemainingHint(), $"{_power.Percent}%",
+                battery: (_power.Percent / 100.0, _power.Charging), seconds: 2.2, onClick: () => ExpandTo(1));
         };
 
         _privacy.Changed += OnPrivacyChanged;
@@ -721,7 +721,7 @@ public partial class NotchWindow
 
     void CheckBatteryLow()
     {
-        if (!_power.HasBattery || _power.PluggedIn || !_settings.SystemAlerts) return;
+        if (!_power.HasBattery || !_power.OnBattery || !_settings.SystemAlerts) return;
         int p = _power.Percent;
         int threshold = p <= 10 ? 10 : p <= 20 ? 20 : 101;
         if (threshold >= _batteryAlertedAt || threshold == 101) return;

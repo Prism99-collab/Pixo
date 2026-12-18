@@ -124,7 +124,7 @@ public partial class NotchWindow
             case "date": return ("", DateTime.Now.ToString("ddd d", WxCulture));
             case "battery":
                 if (!_power.HasBattery) return null;
-                return (_power.PluggedIn ? "" : "", $"{_power.Percent}%");
+                return (_power.Charging ? "" : "", $"{_power.Percent}%");
             case "weather":
                 if (_wx?.Last is not { } f || (DateTime.UtcNow - f.FetchedUtc).TotalHours > 3) return null; // (an old forecast isn't the weather now)
                 double t = WeatherService.UsesFahrenheit(_wx) ? WeatherService.ToF(f.Current.Temp) : f.Current.Temp;

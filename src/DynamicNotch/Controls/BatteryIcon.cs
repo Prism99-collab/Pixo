@@ -84,12 +84,12 @@ public sealed class BatteryIcon : Grid
         _segments.Visibility = health ? Visibility.Visible : Visibility.Collapsed;
         if (health)
         {
-            int lit = Math.Max(1, (int)Math.Ceiling(_level * Segments - 0.001));
+            int lit = Math.Max(0, (int)Math.Ceiling(_level * Segments - 0.001));
             var on = _charging ? HealthTeal : HealthRed;
             for (int i = 0; i < Segments; i++) ((Rectangle)_segments.Children[i]).Fill = i < lit ? on : HealthOff;
             return;
         }
-        _fill.Width = Math.Max(2.5, InnerWidth * _level);
+        _fill.Width = _level == 0 ? 0 : Math.Max(1, InnerWidth * _level);
         _fill.Background = _charging ? Green : _saver ? Yellow : _level <= 0.2 ? Red : Brushes.White;
     }
 

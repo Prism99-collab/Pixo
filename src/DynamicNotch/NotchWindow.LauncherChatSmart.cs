@@ -174,7 +174,7 @@ public partial class NotchWindow
             foreach (var b in _bt.ConnectedDevices.Where(b => b.Battery != null))
                 rings.Children.Add(Ring(b.Battery!.Value / 100.0, $"{b.Battery}%", ShortName(b.Name), BluetoothService.GlyphFor(b), LevelTone(b.Battery.Value / 100.0), tip: $"{b.Name}: {b.Battery}%"));
             if (_power.HasBattery)
-                rings.Children.Add(Ring(_power.Percent / 100.0, $"{_power.Percent}%", "PC", "", LevelTone(_power.Percent / 100.0), charging: _power.PluggedIn, tip: $"This PC: {_power.Percent}%" + (_power.PluggedIn ? ", plugged in" : "")));
+                rings.Children.Add(Ring(_power.Percent / 100.0, $"{_power.Percent}%", "PC", "", LevelTone(_power.Percent / 100.0), charging: _power.Charging, tip: $"This PC: {_power.Percent}% · {_power.Status}"));
         }
         catch { }
         if (rings.Children.Count == 0) return null;

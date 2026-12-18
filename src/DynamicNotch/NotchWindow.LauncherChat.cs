@@ -1302,6 +1302,9 @@ public partial class NotchWindow
                     !turnSteps.Any(s => s.Ok && CommandScope.ChangesPc(s.Tool, "")) &&
                     Regex.IsMatch(said, @"^(?:I(?:'ve| have)? (?:sent|played|opened|launched|clicked|typed|closed|changed|started)|done[.!]|sent[.!])", RegexOptions.IgnoreCase))
                     said = "I couldn’t verify that action. No successful step was recorded.";
+                if (turn.Calls.Count == 0 && turn.Error == null && ask is (Ask.Build or Ask.Action) && CreationRequest.IsCreation(text) &&
+                    CreationRequest.ClaimsSaved(said) && !turnSteps.Any(s => s.Ok && s.Tool is ("write_file" or "create_image")))
+                    said = "I couldn’t verify a saved file. No file creation step succeeded.";
                 if (turn.Calls.Count == 0) said = Honest(said);
                 if (turn.Calls.Count == 0 && _actionStopped && turnSteps.Count > 0)
                 {

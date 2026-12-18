@@ -11,6 +11,7 @@ void Check(bool ok, string what) { if (ok) passed++; else { failed++; Console.Wr
 
 PrecisionChecks.Run(Check);
 BackendChecks.Run(Check);
+CreationChecks.Run(Check);
 
 // No external app, clipboard or live recipient involved.
 {

@@ -90,8 +90,8 @@ public partial class NotchWindow
         string s = LauncherIntent.Clean(q);
         if (Regex.IsMatch(s, @"^(?:battery|battery level|battery life|battery left|how much battery(?: (?:is )?left| do i have)?|charge|charge level|power level)$"))
         {
-            if (!_power.HasBattery) return new("No battery", "This PC runs on mains power", "");
-            string state = _power.PluggedIn ? (_power.Percent >= 100 ? "Plugged in · full" : "Charging") : _power.Saver ? "On battery · saver on" : "On battery";
+            if (!_power.HasBattery) return new(_power.Status, _power.Absent ? "This PC runs on mains power" : "", "");
+            string state = _power.Status + (_power.Saver ? " · saver on" : "");
             return new($"{_power.Percent}%", state, $"{_power.Percent}%");
         }
         if (Regex.IsMatch(s, @"^(?:what(?:'s| is) the )?(?:volume|sound level)(?: level| now| at)?$"))

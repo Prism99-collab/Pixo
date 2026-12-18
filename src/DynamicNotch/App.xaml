@@ -86,7 +86,18 @@
             </Setter>
         </Style>
 
-        <!-- Home, six controls sharing a single surface. "Disc" hosts the mic meter. -->
+        <!-- The transparent cell includes the label and gutters. Disc also hosts the live mic meter. -->
+        <LinearGradientBrush x:Key="HomeGlass" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#20FFFFFF" Offset="0" />
+            <GradientStop Color="#06FFFFFF" Offset=".48" />
+            <GradientStop Color="#10000000" Offset=".83" />
+            <GradientStop Color="#08FFFFFF" Offset="1" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="HomeRim" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#55FFFFFF" Offset="0" />
+            <GradientStop Color="#19FFFFFF" Offset=".45" />
+            <GradientStop Color="#24FFFFFF" Offset="1" />
+        </LinearGradientBrush>
         <Style TargetType="{x:Type c:QuickToggle}">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
@@ -95,32 +106,42 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type c:QuickToggle}">
                         <Grid Background="Transparent">
-                            <Grid x:Name="Disc" Margin="3" IsHitTestVisible="False">
-                                <Border x:Name="State" CornerRadius="{DynamicResource HomeKeyRadius}"
-                                        Background="{TemplateBinding OnBrush}" Opacity="0" />
+                            <Grid x:Name="Disc" Height="36" MaxWidth="76" Margin="3.5,4,3.5,0"
+                                  VerticalAlignment="Top" RenderTransformOrigin=".5,.5" IsHitTestVisible="False">
+                                <Border CornerRadius="{DynamicResource HomeKeyRadius}" Background="#E61B1C20" />
+                                <Border CornerRadius="{DynamicResource HomeKeyRadius}"
+                                        Background="{DynamicResource HomeKeyMaterial}" Opacity=".72" />
+                                <Grid x:Name="State" Opacity="0">
+                                    <Border x:Name="Tint" CornerRadius="{DynamicResource HomeKeyRadius}"
+                                            Background="{TemplateBinding OnBrush}" Opacity=".84" />
+                                </Grid>
+                                <Border CornerRadius="{DynamicResource HomeKeyRadius}" Background="{StaticResource HomeGlass}"
+                                        BorderBrush="{StaticResource HomeRim}" BorderThickness="1" />
                                 <Border x:Name="Hover" CornerRadius="{DynamicResource HomeKeyRadius}"
                                         Background="White" Opacity="0" />
-                                <Grid x:Name="ContentFace">
-                                    <Grid.RenderTransform><TranslateTransform /></Grid.RenderTransform>
-                                    <Grid Width="22" Height="22" VerticalAlignment="Top" Margin="0,8,0,0"
-                                          SnapsToDevicePixels="False">
-                                        <Path x:Name="Mark" Stroke="#EBECF1" StrokeThickness="1.7"
-                                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                              Data="M2,8 Q11,0.4 20,8 M5,11.2 Q11,6.1 17,11.2 M8,14.4 Q11,11.8 14,14.4 M10.55,17.5 L11.45,17.5" />
-                                    </Grid>
-                                    <Grid Margin="3,32,3,0" Height="16" VerticalAlignment="Top">
-                                        <Viewbox VerticalAlignment="Center" StretchDirection="DownOnly">
-                                            <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="11.5"
-                                                       FontWeight="Medium" Foreground="{DynamicResource HomeKeyLabel}" Opacity=".94"
-                                                       MaxWidth="71" TextTrimming="CharacterEllipsis" />
-                                        </Viewbox>
-                                    </Grid>
+                                <Grid Width="22" Height="22" SnapsToDevicePixels="False">
+                                    <Path x:Name="Mark" Stroke="#EBECF1" StrokeThickness="1.7"
+                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M2,8 Q11,0.4 20,8 M5,11.2 Q11,6.1 17,11.2 M8,14.4 Q11,11.8 14,14.4 M10.55,17.5 L11.45,17.5" />
                                 </Grid>
-                                <Border x:Name="Lamp" Background="{TemplateBinding OnBrush}" CornerRadius="1.25"
-                                        Width="15" Height="2.5" VerticalAlignment="Bottom" Margin="0,0,0,4" Opacity="0" />
+                                <ContentPresenter x:Name="BatteryContent" Visibility="Collapsed"
+                                                  VerticalAlignment="Center" HorizontalAlignment="Center" />
+                            </Grid>
+                            <Grid Margin="2,42,2,0" Height="17" VerticalAlignment="Top" IsHitTestVisible="False">
+                                <Viewbox VerticalAlignment="Center" HorizontalAlignment="Center" StretchDirection="DownOnly">
+                                    <TextBlock x:Name="Caption" Text="{TemplateBinding Label}" FontSize="11.5"
+                                               FontWeight="Medium" Foreground="{DynamicResource HomeKeyLabel}"
+                                               MaxWidth="63" TextTrimming="CharacterEllipsis" />
+                                </Viewbox>
                             </Grid>
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="HomeBattery">
+                                <Setter TargetName="Mark" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="BatteryContent" Property="Visibility" Value="Visible" />
+                                <!-- Leave contrast for the gauge's own red / green fill. -->
+                                <Setter TargetName="Tint" Property="Opacity" Value=".22" />
+                            </Trigger>
                             <Trigger Property="Glyph" Value="&#xE702;">
                                 <Setter TargetName="Mark" Property="Data" Value="M5.5,5.5 L16.2,15.5 10.5,20 10.5,2 16.2,6.5 5.5,16.5" />
                             </Trigger>
@@ -143,27 +164,26 @@
                                 <Setter TargetName="Mark" Property="Data" Value="M3.6,17.2 A8.8,8.8 0 1 1 18.4,17.2 M4.4,7.6 L5.4,8.4 M11,4.3 V5.6 M17.6,7.6 L16.6,8.4 M11,14.5 L11,8.9 M10.6,14.5 H11.4" />
                             </Trigger>
                             <Trigger Property="Glyph" Value="&#xEC4A;">
+                                <Setter TargetName="Caption" Property="MaxWidth" Value="74" />
                                 <Setter TargetName="Mark" Property="Data" Value="M3.6,17.2 A8.8,8.8 0 1 1 18.4,17.2 M4.4,7.6 L5.4,8.4 M11,4.3 V5.6 M17.6,7.6 L16.6,8.4 M11,14.5 L15.6,10.8 M10.6,14.5 H11.4" />
                             </Trigger>
                             <Trigger Property="IsOn" Value="True">
-                                <Setter TargetName="State" Property="Opacity" Value=".32" />
+                                <Setter TargetName="State" Property="Opacity" Value="1" />
                                 <Setter TargetName="Mark" Property="Stroke" Value="White" />
-                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
+                                <Setter TargetName="Mark" Property="StrokeThickness" Value="1.95" />
                                 <Setter TargetName="Caption" Property="Foreground" Value="White" />
-                                <Setter TargetName="Lamp" Property="Opacity" Value="1" />
+                                <Setter TargetName="Caption" Property="FontWeight" Value="SemiBold" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Hover" Property="Opacity" Value=".075" />
-                                <Setter TargetName="Caption" Property="Opacity" Value="1" />
+                                <Setter TargetName="Hover" Property="Opacity" Value=".10" />
+                                <Setter TargetName="Caption" Property="Foreground" Value="White" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Hover" Property="Opacity" Value=".14" />
-                                <Setter TargetName="ContentFace" Property="RenderTransform">
-                                    <Setter.Value><TranslateTransform Y="1" /></Setter.Value>
-                                </Setter>
+                                <Setter TargetName="Hover" Property="Opacity" Value=".17" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Disc" Property="Opacity" Value=".48" />
+                                <Setter TargetName="Caption" Property="Opacity" Value=".55" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

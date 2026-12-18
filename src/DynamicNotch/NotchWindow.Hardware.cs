@@ -583,26 +583,26 @@ public partial class NotchWindow
     {
         if (_hwBat == null) return;
         var b = _hwBattery;
-        if (!_power.HasBattery || b is { Present: false })
+        if (!_power.HasBattery)
         {
             _hwBat.Side.Text = "";
             _hwBat.Root.ToolTip = null;
             _hwBat.Detail.Foreground = HwB(HwSoft);
-            _hwBat.Detail.Text = Loc.T("Plugged in");
-            HwSet(_hwBat, "AC", "", HwSoft, null);
+            _hwBat.Detail.Text = Loc.T(_power.Status);
+            HwSet(_hwBat, _power.Absent && _power.PluggedIn ? "AC" : "–", "", HwSoft, null);
             return;
         }
         var parts = new List<string>();
-        if (b?.Full == true || (_power.PluggedIn && _power.Percent >= 100)) parts.Add(Loc.T("Full"));
-        else if (_power.PluggedIn && b?.Charging == false) parts.Add(Loc.T("Plugged in"));
-        else if (_power.PluggedIn) parts.Add(b?.TimeToFull is { } tf ? string.Format(Loc.T("Full in {0}"), SystemMonitor.Duration(tf)) : Loc.T("Charging"));
-        else if (b?.TimeLeft is { } tl) parts.Add(string.Format(Loc.T("{0} left"), SystemMonitor.Duration(tl)));
-        // the draw beside the name, the health in the tooltip (the tile has one line for what matters now)
-        _hwBat.Side.Text = b?.WattsNow is { } w && Math.Abs(w) >= 0.5 ? $"{Math.Abs(w):0.0} W" : "";
+        if (_power.Charging && b is { Charging: true, TimeToFull: { TotalMinutes: >= 1, TotalHours: < 100 } tf })
+            parts.Add(string.Format(Loc.T("Full in {0}"), SystemMonitor.Duration(tf)));
+        else if (_power.OnBattery && b is { Charging: false, TimeLeft: { TotalMinutes: >= 1, TotalHours: < 100 } tl })
+            parts.Add(string.Format(Loc.T("{0} left"), SystemMonitor.Duration(tl)));
+        else parts.Add(Loc.T(_power.Status));
+        _hwBat.Side.Text = b?.WattsNow is { } w && Math.Abs(w) >= 0.5 && b.Charging == _power.Charging && (_power.OnBattery || _power.Charging) ? $"{Math.Abs(w):0.0} W" : "";
         _hwBat.Detail.Text = string.Join(" · ", parts);
         _hwBat.Detail.Foreground = HwB(b?.HealthPercent is < 70 ? HwWarm : HwSoft);
         _hwBat.Root.ToolTip = b?.HealthPercent is { } h ? string.Format(Loc.T("health {0:0}%"), h) : null;
-        HwSet(_hwBat, $"{_power.Percent}", "%", _power.Percent <= 20 && !_power.PluggedIn ? HwHot : _power.PluggedIn ? HwGood : HwInk, _power.Percent / 100.0);
+        HwSet(_hwBat, $"{_power.Percent}", "%", _power.Percent <= 20 && _power.OnBattery ? HwHot : _power.Charging ? HwGood : HwInk, _power.Percent / 100.0);
     }
 
     void HwRenderPing()

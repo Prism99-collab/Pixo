@@ -508,6 +508,9 @@
                                                 <c:QuickToggle x:Name="AirTile" Glyph="&#xE709;" Label="Airplane" OnBrush="#FF9F0A" />
                                                 <c:QuickToggle x:Name="FocusTile" Glyph="&#xE708;" Label="Focus" OnBrush="#5E5CE6" ToolTip="Focus · do not disturb" />
                                                 <c:QuickToggle x:Name="MicTile" Glyph="&#xE720;" Label="Mic on" OnBrush="#FF453A" />
+                                                <c:QuickToggle x:Name="BatteryTile" Tag="HomeBattery" Glyph="&#xE83F;" Visibility="Collapsed">
+                                                    <c:BatteryIcon x:Name="HomeBatteryIcon" IsHitTestVisible="False" />
+                                                </c:QuickToggle>
                                                 <c:QuickToggle x:Name="PowerTile" Glyph="&#xEC49;" Label="Balanced" ToolTip="Power mode" />
                                             </c:HomeToggleRow>
 

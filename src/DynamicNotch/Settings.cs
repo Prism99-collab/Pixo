@@ -15,7 +15,7 @@ public sealed class Settings
     public List<int>? PinnedPages { get; set; }
     public bool ShowAllPageIcons { get; set; }
     /// <summary>Clicking another page slides the strip to it (off: the page fades in where you look, faster).</summary>
-    public bool PageSlide { get; set; }
+    public bool PageSlide { get; set; } = false;
     /// <summary>The closed notch's size: small, standard, large or xl (NotchWindow.NotchSize).</summary>
     public string NotchSize { get; set; } = "standard";
     /// <summary>How solid the notch's body is, 40 to 100 %.</summary>
@@ -43,7 +43,7 @@ public sealed class Settings
     /// background, the words looked up online (LRCLIB), and the time shown as what's left.</summary>
     public string MusicView { get; set; } = "lyrics";
     public string MusicSize { get; set; } = "m";
-    public bool MusicCoverBg { get; set; }
+    public bool MusicCoverBg { get; set; } = true;
     /// <summary>How blurred that cover is, 0-100 (%).</summary>
     public int MusicBgBlur { get; set; } = 65;
     /// <summary>How clearly it shows through, 10-100 (%).</summary>
@@ -93,6 +93,7 @@ public sealed class Settings
     public bool PhoneOpenLinks { get; set; }
     /// <summary>Show this PC's local address on the Phone page (off: hidden, so a stream or a screen share never shows it).</summary>
     public bool PhoneShowAddress { get; set; }
+    public bool ShowBatteryTile { get; set; } = true;
     /// <summary>Show the Wi-Fi network's name on the Home tile, in search and in the "connected" pop-up (off: just "Wi-Fi").</summary>
     public bool ShowWifiName { get; set; }
     public bool PhoneNotify { get; set; } = true;
@@ -133,7 +134,7 @@ public sealed class Settings
     /// <summary>How long each alert stays when <see cref="AlertSame"/> is on, in seconds (0.1 to 30).</summary>
     public double AlertSeconds { get; set; } = 3;
     /// <summary>Back on Home after a while: one short line beside the face (new messages, someone waiting, a reminder soon).</summary>
-    public bool FaceHints { get; set; }
+    public bool FaceHints { get; set; } = true;
     /// <summary>Apps whose notifications never pop up (kept in Notifs &amp; alerts; the face glances), in lower case.</summary>
     public List<string> QuietApps { get; set; } = new();
     public bool ClipboardAlerts { get; set; } = true;
@@ -302,7 +303,7 @@ public sealed class Settings
     /// <summary>Camera, share, hang up and raise hand press the call app's own shortcut (Teams, Zoom, Meet).</summary>
     public bool CallShortcuts { get; set; } = true;
     /// <summary>Answer and Decline on a ringing call's pop-up, End call on a call's: off until you turn it on.</summary>
-    public bool CallButtons { get; set; }
+    public bool CallButtons { get; set; } = true;
     /// <summary>When a call starts: pause the music, quiet the other apps, hold notifications.</summary>
     public bool CallPauseMusic { get; set; }
     public bool CallQuietOthers { get; set; }

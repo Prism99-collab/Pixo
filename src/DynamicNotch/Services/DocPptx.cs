@@ -17,6 +17,7 @@ public static partial class DocWriter
     {
         public string Title = "";
         public string? Subtitle;
+        public readonly List<string> Notes = new();
         public bool Cover, Section;
         public readonly List<(string Text, int Level, bool Numbered, int Num)> Items = new();
         public readonly List<string> Text = new();
@@ -32,6 +33,7 @@ public static partial class DocWriter
         var slides = new List<SlideSpec>();
         SlideSpec? cur = null;
         SlideSpec New(string title = "") { cur = new SlideSpec { Title = title }; slides.Add(cur); return cur; }
+        md = Regex.Replace(md, @"\n(?=[ \t]*(?:speaker\s+)?notes?\s*:)", "\n\n", RegexOptions.IgnoreCase);
         foreach (var b in Parse(md))
         {
             switch (b.Kind)
@@ -52,7 +54,9 @@ public static partial class DocWriter
                     if (cur is { } c && (c.HasBody || c.Cover || c.Section)) cur = null;
                     break;
                 case Kind.Paragraph when Regex.IsMatch(b.Text, @"^\s*(speaker\s+)?notes?\s*:", RegexOptions.IgnoreCase):
-                    break; // the speaker's notes: not on the slide
+                    var notes = Regex.Replace(b.Text, @"^\s*(?:speaker\s+)?notes?\s*:\s*", "", RegexOptions.IgnoreCase);
+                    if (notes.Length > 0) (cur ?? New()).Notes.Add(notes);
+                    break;
                 case Kind.Paragraph:
                     if (cur is { Cover: true } cover && cover.Subtitle == null && !cover.HasBody) cover.Subtitle = Plain(b.Text);
                     else if (cur is { Section: true } sec && sec.Subtitle == null && !sec.HasBody) sec.Subtitle = Plain(b.Text);
@@ -88,7 +92,50 @@ public static partial class DocWriter
                 s.Text.Clear();
             }
         if (slides.Count == 0) slides.Add(new SlideSpec { Title = Regex.Replace(fallbackTitle, @"[_\-]+", " "), Cover = true });
-        return slides;
+        // Keep tables and long lists at readable sizes. Repeat the column
+        // headings on each continuation instead of shrinking a whole dataset.
+        return slides.SelectMany(Paginate).ToList();
+    }
+
+    static IEnumerable<SlideSpec> Paginate(SlideSpec slide)
+    {
+        if (slide.Cover || slide.Section) { yield return slide; yield break; }
+        int page = 1;
+        SlideSpec Next() => new() { Title = $"{slide.Title} ({++page})", Align = slide.Align };
+        var current = new SlideSpec { Title = slide.Title, Subtitle = slide.Subtitle, Align = slide.Align };
+        current.Notes.AddRange(slide.Notes);
+        int units = 0;
+        int Lines(string text) => Math.Max(1, (Plain(text).Length + 61) / 62);
+        foreach (var text in slide.Text)
+        {
+            int cost = Lines(text);
+            if (units > 0 && units + cost > 8) { yield return current; current = Next(); units = 0; }
+            current.Text.Add(text);
+            units += cost;
+        }
+        foreach (var item in slide.Items)
+        {
+            int cost = Lines(item.Text);
+            if (units > 0 && units + cost > 8) { yield return current; current = Next(); units = 0; }
+            current.Items.Add(item);
+            units += cost;
+        }
+        if (slide.Table is { Count: > 0 } rows)
+        {
+            if (units > 3 || units > 0 && rows.Count > 7) { yield return current; current = Next(); }
+            current.Table = new() { rows[0] };
+            foreach (var row in rows.Skip(1))
+            {
+                if (current.Table.Count == 10)
+                {
+                    yield return current;
+                    current = Next();
+                    current.Table = new() { rows[0] };
+                }
+                current.Table.Add(row);
+            }
+        }
+        yield return current;
     }
 
     static byte[] Pptx(string md, string fallbackTitle)
@@ -103,10 +150,25 @@ public static partial class DocWriter
             + "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps\" Target=\"viewProps.xml\"/>"
             + "<Relationship Id=\"rId5\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles\" Target=\"tableStyles.xml\"/>");
         var types = new StringBuilder();
+        bool hasNotes = slides.Any(s => s.Notes.Count > 0);
+        if (hasNotes)
+        {
+            rels.Append("<Relationship Id=\"rId6\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster\" Target=\"notesMasters/notesMaster1.xml\"/>");
+            types.Append("<Override PartName=\"/ppt/notesMasters/notesMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml\"/>");
+        }
         for (int i = 0; i < slides.Count; i++)
         {
             parts[$"ppt/slides/slide{i + 1}.xml"] = SlideXml(slides[i], i + 1);
             parts[$"ppt/slides/_rels/slide{i + 1}.xml.rels"] = XmlHead + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>";
+            if (slides[i].Notes.Count > 0)
+            {
+                int n = i + 1;
+                string rel = $"ppt/slides/_rels/slide{n}.xml.rels";
+                parts[rel] = parts[rel].Replace("</Relationships>", $"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide\" Target=\"../notesSlides/notesSlide{n}.xml\"/></Relationships>");
+                types.Append($"<Override PartName=\"/ppt/notesSlides/notesSlide{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml\"/>");
+                parts[$"ppt/notesSlides/notesSlide{n}.xml"] = NotesPage(slides[i].Notes);
+                parts[$"ppt/notesSlides/_rels/notesSlide{n}.xml.rels"] = XmlHead + $"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster\" Target=\"../notesMasters/notesMaster1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"../slides/slide{n}.xml\"/></Relationships>";
+            }
             ids.Append($"<p:sldId id=\"{256 + i}\" r:id=\"rId{10 + i}\"/>");
             rels.Append($"<Relationship Id=\"rId{10 + i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide{i + 1}.xml\"/>");
             types.Append($"<Override PartName=\"/ppt/slides/slide{i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>");
@@ -124,6 +186,12 @@ public static partial class DocWriter
         parts["_rels/.rels"] = XmlHead + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/>" + CoreRel + "</Relationships>";
         parts["docProps/core.xml"] = CoreProps(slides[0].Title.Length > 0 ? slides[0].Title : fallbackTitle);
         parts["ppt/presentation.xml"] = XmlHead + $"<p:presentation {ns} saveSubsetFonts=\"1\"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx=\"{SlideW}\" cy=\"{SlideH}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/><p:defaultTextStyle><a:lvl1pPr><a:defRPr lang=\"en-US\"/></a:lvl1pPr></p:defaultTextStyle></p:presentation>";
+        if (hasNotes)
+        {
+            parts["ppt/presentation.xml"] = parts["ppt/presentation.xml"].Replace("<p:sldIdLst>", "<p:notesMasterIdLst><p:notesMasterId r:id=\"rId6\"/></p:notesMasterIdLst><p:sldIdLst>");
+            parts["ppt/notesMasters/notesMaster1.xml"] = NotesPage(null);
+            parts["ppt/notesMasters/_rels/notesMaster1.xml.rels"] = XmlHead + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/></Relationships>";
+        }
         parts["ppt/_rels/presentation.xml.rels"] = XmlHead + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + rels + "</Relationships>";
         parts["ppt/presProps.xml"] = XmlHead + $"<p:presentationPr {ns}/>";
         parts["ppt/viewProps.xml"] = XmlHead + $"<p:viewPr {ns}><p:normalViewPr><p:restoredLeft sz=\"15620\"/><p:restoredTop sz=\"94660\"/></p:normalViewPr><p:gridSpacing cx=\"76200\" cy=\"76200\"/></p:viewPr>";
@@ -142,6 +210,26 @@ public static partial class DocWriter
     const string GroupProps = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>";
 
     // ───────────── one slide ─────────────
+
+    static string NotesPage(List<string>? notes)
+    {
+        string kind = notes == null ? "notesMaster" : "notes";
+        var text = notes == null ? "<a:p/>" : string.Concat(notes.Select(n => Para(n, 1200, Ink)));
+        string colorMap = notes == null
+            ? "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>"
+            : "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
+        return XmlHead + $"""
+            <p:{kind} xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <p:cSld><p:spTree>{GroupProps}
+                <p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide"/><p:cNvSpPr/><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="5943600" cy="3343275"/></a:xfrm></p:spPr></p:sp>
+                <p:sp><p:nvSpPr><p:cNvPr id="3" name="Speaker notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="457200" y="4114800"/><a:ext cx="5943600" cy="4572000"/></a:xfrm></p:spPr>
+                  <p:txBody><a:bodyPr/><a:lstStyle/>{text}</p:txBody></p:sp>
+              </p:spTree></p:cSld>{colorMap}
+            </p:{kind}>
+            """;
+    }
 
     static string SlideXml(SlideSpec s, int number)
     {

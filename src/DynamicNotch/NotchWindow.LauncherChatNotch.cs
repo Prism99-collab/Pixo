@@ -143,7 +143,7 @@ public partial class NotchWindow
     string DevicesText()
     {
         var lines = new List<string>();
-        lines.Add(_power.HasBattery ? $"- PC (laptop) battery: {_power.Percent}%{(_power.PluggedIn ? ", plugged in" : ", on battery")}" : "- PC: desktop, no battery");
+        lines.Add(_power.HasBattery ? $"- PC battery: {_power.Percent}%, {_power.Status}" : "- PC: " + _power.Status);
         foreach (var d in _devices.Devices)
             lines.Add($"- {d.Kind.Label()} {d.Name}: " + d.State switch
             {

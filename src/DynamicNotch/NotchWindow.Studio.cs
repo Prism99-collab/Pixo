@@ -119,7 +119,7 @@ public partial class NotchWindow
     {
         _accent = CustomAccent ?? _look?.Accent ?? _ambientAccent;
         AlignPageGrids();
-        TogglesRow.Restyle(_cyber, _look?.LookTile, _look?.LookLabel, SurfaceRadius(15).TopLeft);
+        TogglesRow.Restyle(_look?.LookTile, _look?.LookLabel, SurfaceRadius(18).TopLeft);
         ApplyAccent();
         _panelTint = null;
         UpdatePanelTint();

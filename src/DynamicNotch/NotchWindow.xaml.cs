@@ -548,7 +548,7 @@ public partial class NotchWindow : Window
     internal bool ReduceMotion => Eco || !SystemParameters.ClientAreaAnimation;
     bool Eco => LowGraphics || (_settings.EcoOnBattery && _power.HasBattery && _power.Saver);
     /// <summary>On battery: background checks run less often (what you see stays the same).</summary>
-    bool SaveCpu => Eco || _power.HasBattery && !_power.PluggedIn;
+    bool SaveCpu => Eco || _power.HasBattery && _power.OnBattery;
 
     /// <summary>
     /// No graphics hardware for WPF to draw with (an old or basic GPU, a virtual machine, Remote Desktop, or hardware

@@ -41,7 +41,10 @@ public static partial class DocWriter
             // no markdown table: CSV-like rows (comma, semicolon or tab)
             var lines = content.Replace("\r", "").Split('\n').Where(l => l.Trim().Length > 0 && !l.TrimStart().StartsWith("```") && !l.TrimStart().StartsWith("#")).ToList();
             char sep = lines.Count == 0 ? ',' : new[] { '\t', ';', ',' }.OrderByDescending(c => lines.Take(5).Sum(l => l.Count(ch => ch == c))).First();
+            var chart = lines.Count > 0 ? ChartLine.Match(lines[^1]) : Match.Empty;
+            if (chart.Success) lines.RemoveAt(lines.Count - 1);
             var s = new SheetSpec { Title = blocks.FirstOrDefault(b => b.Kind == Kind.Heading)?.Text };
+            if (chart.Success) { s.Chart = chart.Groups[1].Value.ToLowerInvariant(); s.ChartTitle = chart.Groups[2].Value.Trim(); }
             s.Tables.Add((null, lines.Select(l => SplitCsv(l, sep)).ToList()));
             sheets.Add(s);
         }
@@ -103,7 +106,9 @@ public static partial class DocWriter
 
     static Cell ParseCell(string raw)
     {
-        string s = Plain(raw).Trim();
+        // Markdown emphasis can consume multiplication signs and underscores inside formulas.
+        string s = raw.Trim();
+        if (!s.StartsWith('=')) s = Plain(s).Trim();
         if (s.Length == 0 || s is "-" or "—" or "–") return new Cell(s.Length == 0 ? CellKind.Empty : CellKind.Text, s);
         if (s.StartsWith('=') && s.Length > 1) return new Cell(CellKind.Formula, s[1..]);
         // ISO dates (and date-times): real dates
@@ -155,7 +160,7 @@ public static partial class DocWriter
         var nums = cells.Where(c => c.Kind is CellKind.Number or CellKind.Money or CellKind.Percent or CellKind.Date).ToList();
         // a column of formulas only: a percent when its header says so (progress, share, rate...)
         if (nums.Count == 0)
-            return cells.Any(c => c.Kind == CellKind.Formula) && Regex.IsMatch(header, @"%|percent|pourcent|progress|progr[eè]s|rate|taux|share|ratio|margin|marge|completion|growth|croissance|avancement", RegexOptions.IgnoreCase) ? "0%" : "";
+            return !cells.Any(c => c.Kind == CellKind.Formula) ? "" : Regex.IsMatch(header, @"%|percent|pourcent|progress|progr[eè]s|rate|taux|share|ratio|margin|marge|completion|growth|croissance|avancement", RegexOptions.IgnoreCase) ? "0%" : "#,##0.00";
         if (nums.Count(c => c.Kind == CellKind.Date) * 2 > nums.Count) return nums.Any(c => c.Decimals == 1) ? "yyyy-mm-dd hh:mm" : "yyyy-mm-dd";
         int dec = Math.Min(2, nums.Max(c => c.Decimals));
         string d = dec > 0 ? "." + new string('0', dec) : "";
@@ -179,11 +184,11 @@ public static partial class DocWriter
     {
         if (by == 0) return f;
         var sb = new StringBuilder();
-        // leave text in quotes alone
-        foreach (var (part, i) in Regex.Split(f, "(\"[^\"]*\")").Select((p, i) => (p, i)))
+        // Protect literal strings and quoted sheet names such as 'Q1'.
+        foreach (var part in Regex.Split(f, "(\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*')"))
         {
-            if (part.StartsWith('"')) { sb.Append(part); continue; }
-            sb.Append(Regex.Replace(part, @"(?<![A-Za-z_\d.$])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![\d(A-Za-z_])", m =>
+            if (part.StartsWith('"') || part.StartsWith('\'')) { sb.Append(part); continue; }
+            sb.Append(Regex.Replace(part, @"(?<![A-Za-z_\d.$])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![\d(!A-Za-z_])", m =>
             {
                 // locked rows ($14) too: they were written in the same "header in row 1" picture
                 if (!int.TryParse(m.Groups[4].Value, out int row) || row < 1 || row > 1048000) return m.Value;
@@ -358,11 +363,11 @@ public static partial class DocWriter
                 }
                 if (filter == null && data.Count > 0)
                 {
-                    filter = $"{Col(0)}{headerRow}:{Col(cols - 1)}{r}";
+                    int lastData = r - (IsTotalRow(data[^1]) ? 1 : 0);
+                    filter = $"{Col(0)}{headerRow}:{Col(cols - 1)}{lastData}";
                     var numCols = Enumerable.Range(1, cols - 1).Where(c => numeric[c] && !formats[c].StartsWith("yyyy") && formats[c] != "0").ToList();
                     // percents beside amounts would flatten the chart: amounts only, unless it's all percents
                     if (numCols.Any(c => !formats[c].Contains('%'))) numCols.RemoveAll(c => formats[c].Contains('%'));
-                    int lastData = r - (data.Count > 0 && IsTotalRow(data[^1]) ? 1 : 0);
                     if (numCols.Count > 0 && lastData > headerRow) chartTable = (headerRow, headerRow + 1, lastData, cols, numCols);
                 }
             }
@@ -395,6 +400,7 @@ public static partial class DocWriter
                 sx.Append($"<autoFilter ref=\"{filter}\"/>");
                 defined.Append($"<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{si}\" hidden=\"1\">{X("'" + s.Name.Replace("'", "''") + "'")}!{Regex.Replace(filter, @"([A-Z]+)(\d+)", "$$$1$$$2")}</definedName>");
             }
+            if (maxCol > 1) sx.Append($"<mergeCells count=\"1\"><mergeCell ref=\"A1:{Col(maxCol - 1)}1\"/></mergeCells>");
             sx.Append("<pageMargins left=\"0.5\" right=\"0.5\" top=\"0.6\" bottom=\"0.6\" header=\"0.3\" footer=\"0.3\"/>");
             sx.Append($"<pageSetup orientation=\"{(maxCol > 6 ? "landscape" : "portrait")}\" fitToWidth=\"1\" fitToHeight=\"0\"/>");
 

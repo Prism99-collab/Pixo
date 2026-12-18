@@ -90,19 +90,22 @@ public partial class NotchWindow
     {
         try
         {
+            var owner = _session;
+            path = CreationRequest.Target(path.Trim(), _chatLastUser, mode is not ("append" or "replace"));
             path = ExpandPath(path);
             if (!Path.IsPathRooted(path)) path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), path);
-            if (Path.GetExtension(path).Length == 0) path += ".txt";
+            path = Path.GetFullPath(path);
             // a program or script, or a file where it would run by itself or touch the system: your OK first
             if ((CodeTypes.Contains(Path.GetExtension(path)) || SensitivePlace(path)) && _settings.AiAsk != "never"
                 && await ConfirmInChat("Write " + Path.GetFileName(path), path, cancel) == 0)
                 return "The user declined: the file was not written.";
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             bool exists = File.Exists(path);
             if (mode == "append")
             {
                 if (DocWriter.IsDocument(path)) return "Error: can't append to a " + Path.GetExtension(path) + " file; write a new one, or use mode 'replace' with the whole content.";
-                byte[]? before = exists ? File.ReadAllBytes(path) : null;
+                byte[]? before = exists ? await File.ReadAllBytesAsync(path, cancel) : null;
+                cancel.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 File.AppendAllText(path, content);
                 Undoable("the text added to " + Path.GetFileName(path), () => { if (before == null) Recycle(path); else File.WriteAllBytes(path, before); return "Took back the text added to " + Path.GetFileName(path); });
                 return "Added to " + path;
@@ -112,59 +115,91 @@ public partial class NotchWindow
             if (exists)
             {
                 if (_settings.AiAsk != "never" && await ConfirmInChat("Replace " + Path.GetFileName(path), path, cancel) == 0) return "The user declined: the file was not replaced.";
-                old = File.ReadAllBytes(path);
+                old = await File.ReadAllBytesAsync(path, cancel);
             }
-            DocWriter.Write(path, content);
+            await Task.Run(() => DocWriter.Write(path, content, exists, cancel), cancel);
             if (old != null) Undoable("the new " + Path.GetFileName(path), () => { File.WriteAllBytes(path, old); return "Put back the old " + Path.GetFileName(path); });
             else Undoable("the new file " + Path.GetFileName(path), () => Recycle(path) ? "Moved " + Path.GetFileName(path) + " to the Recycle Bin" : "Couldn't remove " + Path.GetFileName(path));
+            if (DocWriter.IsDocument(path) && _chatStack != null && _session == owner)
+                ChatNote("\uE8A5", Path.GetFileName(path), action: (Loc.T("Open"), () => OpenLink(path)));
             return (exists ? "Replaced " : "Saved ") + path + (DocWriter.IsDocument(path) ? " (a real " + Path.GetExtension(path).TrimStart('.').ToUpperInvariant() + " file)" : "");
         }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
         catch (Exception ex) { return "Error: " + ex.Message; }
     }
 
     // ───────────────────────────── pictures it makes ─────────────────────────────
 
-    async Task<string> MakePictureTool(string prompt, bool fromAttached, CancellationToken cancel)
+    async Task<string> MakePictureTool(string prompt, bool fromAttached, string shape, string filename, CancellationToken cancel)
     {
-        if (prompt.Trim().Length == 0) return "Error: describe the picture.";
+        if (string.IsNullOrWhiteSpace(prompt)) return "Error: describe the picture.";
+        var owner = _session;
+        var size = GeneratedPicture.Size(shape, prompt);
         string? key = OpenRouter.LoadOpenRouterKey();
-        // a new picture: free, no key needed (Pollinations); OpenRouter only to change an attached picture, or if that fails
-        if (!fromAttached || key == null)
+        string? source = null;
+        if (fromAttached)
         {
-            var (free, freeError) = await FreePicture(prompt, cancel);
-            if (free != null) return SavePictures(new List<byte[]> { free }, "a free picture model");
-            if (key == null) return fromAttached
-                ? "Error: changing a picture needs an OpenRouter key with a little credit (Settings → AI chat); a new picture from a description works for free."
-                : "Error: the free picture service didn't answer (" + freeError + "). Try again in a minute.";
+            source = GeneratedPicture.Attachment(owner?.Messages);
+            if (source == null) return "Error: attach the picture you want to edit in this chat.";
+            if (key == null) return "Error: editing an attached picture requires an OpenRouter key in Settings → AI chat.";
         }
+        else
+        {
+            var (free, freeError) = await FreePicture(prompt, size, cancel);
+            if (free != null) return await SavePictures([free], "a free picture model");
+            if (key == null) return "Error: the free picture service didn't answer (" + freeError + "). Try again in a minute.";
+        }
+        cancel.ThrowIfCancellationRequested();
         var models = await OpenRouter.ImageModels();
+        cancel.ThrowIfCancellationRequested();
         if (models.Count == 0) return "Error: no picture-making model is available on OpenRouter right now.";
         var model = models.FirstOrDefault(m => m.Id == _settings.AiImageModel) ?? models[0];
-        byte[]? from = null;
-        if (fromAttached)
-            foreach (var m in (_session?.Messages ?? new JsonArray()).Reverse())
-                if (m?["content"] is JsonArray parts && parts.FirstOrDefault(p => p?["type"]?.ToString() == "image_url")?["image_url"]?["url"]?.ToString() is { } url && url.Contains(','))
-                { from = Convert.FromBase64String(url[(url.IndexOf(',') + 1)..]); break; }
-        var (images, _, error) = await OpenRouter.MakeImage(key!, model.Id, prompt, from, cancel);
-        if (error != null)
-            return error.Contains("credit", StringComparison.OrdinalIgnoreCase)
-                ? $"Error: making pictures needs OpenRouter credit: no picture model is free right now (cheapest: {models.FirstOrDefault(m => !m.Free)?.Id ?? model.Id}, about a cent a picture). The user can add credit at https://openrouter.ai/settings/credits."
-                : "Error: " + error;
-        return SavePictures(images, model.Id);
+        if (!fromAttached || !string.IsNullOrWhiteSpace(shape)) prompt += $" Compose for a {size.Width} × {size.Height} frame.";
+        var (images, _, error) = await OpenRouter.MakeImage(key!, model.Id, prompt, source, cancel);
+        cancel.ThrowIfCancellationRequested();
+        if (error != null) return "Error: " + error;
+        return await SavePictures(images, model.Id);
+
+        async Task<string> SavePictures(List<byte[]> images, string madeWith)
+        {
+            if (images.Count == 0) return "Error: the model returned no pictures.";
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Pixo");
+            var saved = new List<string>();
+            var details = new List<string>();
+            try
+            {
+                foreach (var bytes in images)
+                {
+                    var result = await Task.Run(() => GeneratedPicture.Save(folder, filename, bytes, cancel), cancel);
+                    saved.Add(result.Path);
+                    details.Add($"{result.Path} ({result.Width} × {result.Height})");
+                    if (owner == _session) ChatPicture(result.Path);
+                }
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                return "Error: " + ex.Message + (saved.Count == 0 ? "" : " Already saved: " + string.Join(", ", details));
+            }
+            finally
+            {
+                if (saved.Count > 0 && owner == _session)
+                    Undoable(saved.Count == 1 ? "the picture" : "the pictures", () => { foreach (var f in saved) Recycle(f); return saved.Count == 1 ? "Moved the picture to the Recycle Bin" : "Moved the pictures to the Recycle Bin"; });
+            }
+            return "Made with " + madeWith + " and saved: " + string.Join(", ", details) + ". Shown in chat. Don't repeat the path or embed it again.";
+        }
     }
 
-    static readonly System.Net.Http.HttpClient PictureHttp = new() { Timeout = TimeSpan.FromSeconds(100) };
+    static readonly System.Net.Http.HttpClient PictureHttp = new() { Timeout = TimeSpan.FromSeconds(100), MaxResponseContentBufferSize = GeneratedPicture.MaxBytes };
 
     /// <summary>A picture from a description, free and without a key; its shape follows the words (wallpaper, phone...).</summary>
-    static async Task<(byte[]? Bytes, string? Error)> FreePicture(string prompt, CancellationToken cancel)
+    static async Task<(byte[]? Bytes, string? Error)> FreePicture(string prompt, (int Width, int Height) size, CancellationToken cancel)
     {
-        var (w, h) = System.Text.RegularExpressions.Regex.IsMatch(prompt, @"wallpaper|landscape|wide|banner|cinematic|desktop|16:9|fond d.[ée]cran|paysage", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? (1280, 720)
-            : System.Text.RegularExpressions.Regex.IsMatch(prompt, @"portrait|phone|vertical|story|poster|9:16|affiche", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? (720, 1280) : (1024, 1024);
+        var (w, h) = size;
         string words = prompt.Trim();
         if (words.Length > 800) words = words[..800];
-        // asked a little taller: the free service's mark sits in the bottom strip, which is trimmed off (WithoutMark)
         int seed = Random.Shared.Next(1, 1_000_000);
-        string Url(double scale) => $"https://image.pollinations.ai/prompt/{Uri.EscapeDataString(words)}?width={(int)(w * scale)}&height={(int)Math.Round(h * scale / (1 - MarkStrip))}&nologo=true&seed={seed}";
+        string Url(double scale) => $"https://image.pollinations.ai/prompt/{Uri.EscapeDataString(words)}?width={(int)(w * scale)}&height={(int)Math.Round(h * scale)}&seed={seed}";
         string url = Url(1);
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -175,7 +210,7 @@ public partial class NotchWindow
                 if (res.IsSuccessStatusCode && type.StartsWith("image/"))
                 {
                     var bytes = await res.Content.ReadAsByteArrayAsync(cancel);
-                    if (bytes.Length > 2000) return (await Task.Run(() => WithoutMark(bytes)), null);
+                    if (bytes.Length > 0) return (bytes, null);
                 }
                 if ((int)res.StatusCode == 402 && attempt < 2)
                 {
@@ -193,50 +228,11 @@ public partial class NotchWindow
                 }
                 if ((int)res.StatusCode is not (429 or >= 500)) return (null, $"it said {(int)res.StatusCode}");
             }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return (null, "stopped"); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { throw; }
             catch (Exception ex) { if (attempt == 1) return (null, ex.Message); }
             await Task.Delay(2500, cancel);
         }
         return (null, "busy");
-    }
-
-    /// <summary>The share of the picture's height, at the bottom, where the free service puts its mark.</summary>
-    const double MarkStrip = 0.1;
-
-    /// <summary>The picture without its bottom strip (where the free service's mark is), as a high-quality JPEG.</summary>
-    static byte[] WithoutMark(byte[] bytes)
-    {
-        try
-        {
-            using var ms = new MemoryStream(bytes);
-            var frame = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
-            int keep = (int)Math.Round(frame.PixelHeight * (1 - MarkStrip));
-            if (keep < 64 || keep >= frame.PixelHeight) return bytes;
-            var cut = new CroppedBitmap(frame, new Int32Rect(0, 0, frame.PixelWidth, keep));
-            var enc = new JpegBitmapEncoder { QualityLevel = 94 };
-            enc.Frames.Add(BitmapFrame.Create(cut));
-            using var outStream = new MemoryStream();
-            enc.Save(outStream);
-            return outStream.ToArray();
-        }
-        catch { return bytes; }
-    }
-
-    string SavePictures(List<byte[]> images, string madeWith)
-    {
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Pixo");
-        Directory.CreateDirectory(folder);
-        var saved = new List<string>();
-        foreach (var bytes in images)
-        {
-            string ext = bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 ? ".jpg" : ".png";
-            string file = Path.Combine(folder, $"AI {DateTime.Now:yyyy-MM-dd HH.mm.ss}{(saved.Count > 0 ? " " + (saved.Count + 1) : "")}{ext}");
-            File.WriteAllBytes(file, bytes);
-            saved.Add(file);
-            ChatPicture(file);
-        }
-        Undoable(saved.Count == 1 ? "the picture" : "the pictures", () => { foreach (var f in saved) Recycle(f); return saved.Count == 1 ? "Moved the picture to the Recycle Bin" : "Moved the pictures to the Recycle Bin"; });
-        return "Made with " + madeWith + " and saved: " + string.Join(", ", saved) + ". It's shown in the chat already: don't repeat it as a markdown image or list the path again; say one short line about it.";
     }
 
     /// <summary>A picture on this PC, shown in the chat: a click opens it.</summary>

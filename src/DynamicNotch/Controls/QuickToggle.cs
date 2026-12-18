@@ -18,16 +18,43 @@ public sealed class QuickToggle : Button
         DependencyProperty.Register(nameof(IsOn), typeof(bool), typeof(QuickToggle), new PropertyMetadata(false,
             (d, e) => ((QuickToggle)d).FadeState((bool)e.NewValue)));
 
-    // Animate the tint only. Feedback from the icon and the indicator is immediate.
+    // Animate the tint only. Feedback from the icon and the label is immediate.
     void FadeState(bool on)
     {
         if (!IsVisible || Parent is not HomeToggleRow || Window.GetWindow(this) is not NotchWindow { ReduceMotion: false } ||
-            GetTemplateChild("State") is not Border fill) return;
-        fill.BeginAnimation(OpacityProperty, new DoubleAnimation(on ? 0 : .32, on ? .32 : 0, TimeSpan.FromMilliseconds(135))
+            GetTemplateChild("State") is not Grid fill) return;
+        fill.BeginAnimation(OpacityProperty, new DoubleAnimation(on ? 0 : 1, on ? 1 : 0, TimeSpan.FromMilliseconds(135))
         {
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
             FillBehavior = FillBehavior.Stop
         });
+    }
+
+    protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnIsPressedChanged(e);
+        // Animate only the visible surface. The caption and hit target stay still.
+        if (Parent is not HomeToggleRow || GetTemplateChild("State") is not Grid ||
+            GetTemplateChild("Disc") is not Grid disc) return;
+        // Templates can share frozen transforms. Never animate a template resource.
+        var scale = disc.RenderTransform as ScaleTransform;
+        if (!IsVisible || Window.GetWindow(this) is not NotchWindow { ReduceMotion: false })
+        {
+            if (scale is { IsFrozen: false, HasAnimatedProperties: true })
+            {
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            }
+            return;
+        }
+        if (scale == null || scale.IsFrozen) disc.RenderTransform = scale = new ScaleTransform();
+        var motion = new DoubleAnimation(IsPressed ? .93 : 1, TimeSpan.FromMilliseconds(IsPressed ? 65 : 155))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = IsPressed ? FillBehavior.HoldEnd : FillBehavior.Stop
+        };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, motion);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, motion);
     }
 
     public static readonly DependencyProperty OnBrushProperty =

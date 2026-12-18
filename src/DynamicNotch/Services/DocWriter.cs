@@ -29,9 +29,19 @@ public static partial class DocWriter
     /// Writes the file. One that's already there is first copied to Pixo's folder (replaced\, the last 40 kept), and the
     /// new one takes its place in one step: a crash or a full disk in the middle never leaves your document broken.
     /// </summary>
-    public static void Write(string path, string content)
+    public static void Write(string path, string content) => Write(path, content, true, default);
+
+    internal static void Write(string path, string content, bool replace, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         content ??= "";
+        if (IsDocument(path))
+        {
+            // Models often wrap an otherwise valid document in a markdown fence.
+            var fence = Regex.Match(content, @"\A\s*```(?:md|markdown|csv|tsv|text)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*\z", RegexOptions.IgnoreCase);
+            if (fence.Success) content = fence.Groups[1].Value;
+            if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("The document has no content.");
+        }
         string title = Path.GetFileNameWithoutExtension(path);
         byte[] data = Path.GetExtension(path).ToLowerInvariant() switch
         {
@@ -41,8 +51,32 @@ public static partial class DocWriter
             ".pptx" => Pptx(content, title),
             _ => new UTF8Encoding(false).GetBytes(content),
         };
-        if (File.Exists(path)) KeepOriginal(path);
-        SafeFile.WriteBytes(path, data, backup: false); // (no .bak left in your folder: the original is in Pixo's)
+        cancel.ThrowIfCancellationRequested();
+        if (replace && File.Exists(path)) KeepOriginal(path);
+        Publish(path, data, replace, cancel);
+    }
+
+    // A file created by another program during generation must survive create mode.
+    internal static void Publish(string path, byte[] data, bool replace, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(folder);
+        string temp = Path.Combine(folder, $".pixo-{Guid.NewGuid():N}.tmp");
+        bool owned = false;
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                stream.Write(data);
+                stream.Flush(true);
+            }
+            cancel.ThrowIfCancellationRequested();
+            File.Move(temp, path, replace);
+            owned = false;
+        }
+        finally { if (owned) File.Delete(temp); }
     }
 
     static void KeepOriginal(string path)
@@ -142,7 +176,7 @@ public static partial class DocWriter
     static string[] Cells(string line)
     {
         // split on | but not on \| (an escaped bar inside a cell)
-        var parts = Regex.Split(line.Trim().Trim('|'), @"(?<!\\)\|");
+        var parts = Regex.Split(line.Trim()[1..^1], @"(?<!\\)\|");
         return parts.Select(c => c.Replace("\\|", "|").Trim()).ToArray();
     }
 

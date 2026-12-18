@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.4.0] — 2026-12-18
+
+### A little more room on Home
+
+Wi-Fi, Bluetooth and the other quick controls now have separate buttons. The labels stay still when you press them, and the whole area around each label is clickable. Neon keeps its original look and motion.
+
+On a laptop, you’ll also see your battery percentage right on Home. Hover for the charging status and a time estimate when one is available. Click for Hardware, or right-click for Windows power settings. If you prefer a shorter row, turn off **Battery on Home** in Settings → General.
+
+### Ask AI files you can use
+
+- Open a finished document straight from the chat. Pixo checks that the save succeeded before reporting it.
+- Excel keeps multiplication formulas intact and leaves totals outside filtered rows.
+- Word gives wide tables a landscape page. PowerPoint keeps speaker notes off the slides and repeats column headings when a table spans several slides.
+- Generated pictures keep their full frame. If an attached picture can’t be edited, Pixo explains what’s missing instead of generating a different picture.
+
+### Your settings
+
+New profiles start with face hints, music cover backgrounds and call controls enabled. Sliding between pages stays optional. Your saved choices carry over.
+
 ## [2.3.0] — 2026-12-17
 
 If you use Pixo to switch songs, send a quick message or move a file to your phone, this update is for you.
