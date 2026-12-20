@@ -1,0 +1,551 @@
+//! A text box: caret, selection, clipboard, undo, word moves, one line or many. Text is shaped by
+//! DirectWrite, so any script, emoji and right-to-left text edit correctly.
+
+use crate::color::Color;
+use crate::geom::{pt, rect, Rect};
+use crate::text::{byte_pos, utf16_pos, TextStyle};
+use crate::ui::{vk, Cursor, Id, Ui};
+use crate::win::{clipboard_text, set_clipboard_text};
+
+#[derive(Clone, Debug, Default)]
+pub struct EditState {
+    /// Byte offsets into the text.
+    pub caret: usize,
+    pub anchor: usize,
+    scroll: f32,
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    blink_from: f64,
+    selecting: bool,
+    /// The last edit was typing (so a run of letters undoes as one step).
+    typing_run: bool,
+}
+
+impl EditState {
+    pub fn select_all(&mut self, text: &str) {
+        self.anchor = 0;
+        self.caret = text.len();
+    }
+    pub fn to_end(&mut self, text: &str) {
+        self.caret = text.len();
+        self.anchor = self.caret;
+    }
+    pub fn selection(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+    fn clamp(&mut self, text: &str) {
+        let fix = |i: usize| {
+            let mut i = i.min(text.len());
+            while i > 0 && !text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        self.caret = fix(self.caret);
+        self.anchor = fix(self.anchor);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EditStyle<'a> {
+    pub text: TextStyle,
+    pub placeholder: &'a str,
+    pub placeholder_color: Color,
+    pub selection: Color,
+    pub caret: Color,
+    pub multiline: bool,
+    /// Many lines: Enter sends (Shift+Enter makes a new line). Off: Enter makes a new line.
+    pub enter_submits: bool,
+    /// Optional list-aware line break. Runs inside the same undo step as ordinary Enter.
+    pub continue_line: Option<fn(&str, usize) -> Option<(String, usize)>>,
+    /// Shown as dots.
+    pub secret: bool,
+    /// Longest text accepted, in characters (0: no limit).
+    pub max_chars: usize,
+}
+
+impl<'a> EditStyle<'a> {
+    pub fn new(text: TextStyle) -> EditStyle<'a> {
+        EditStyle { text, placeholder: "", placeholder_color: text.color.fade(0.45), selection: Color::rgba(0.04, 0.52, 1.0, 0.45), caret: text.color, multiline: false, enter_submits: true, continue_line: None, secret: false, max_chars: 0 }
+    }
+    pub fn placeholder(mut self, p: &'a str) -> Self {
+        self.placeholder = p;
+        self
+    }
+    pub fn multiline(mut self, enter_submits: bool) -> Self {
+        self.multiline = true;
+        self.enter_submits = enter_submits;
+        self.text.wrap = true;
+        self
+    }
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditResult {
+    pub changed: bool,
+    /// Enter (or Ctrl+Enter in a many-line box where Enter makes a new line).
+    pub submitted: bool,
+    pub focused: bool,
+    pub gained_focus: bool,
+    /// Characters typed this frame (for the typing sound).
+    pub typed: u32,
+    /// Right-clicked: the app shows its Cut / Copy / Paste menu.
+    pub menu: bool,
+    /// How tall the text is (a many-line box that grows with its content).
+    pub content_h: f32,
+}
+
+/// A secret is shown as dots of 3 bytes each: positions map by character count.
+fn to_disp(text: &str, secret: bool, i: usize) -> usize {
+    if secret {
+        text[..i.min(text.len())].chars().count() * 3
+    } else {
+        i
+    }
+}
+
+fn from_disp(text: &str, secret: bool, i: usize) -> usize {
+    if secret {
+        text.char_indices().nth(i / 3).map(|(p, _)| p).unwrap_or(text.len())
+    } else {
+        i
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn prev_char(text: &str, i: usize) -> usize {
+    text[..i].char_indices().next_back().map(|(p, _)| p).unwrap_or(0)
+}
+
+fn next_char(text: &str, i: usize) -> usize {
+    text[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(text.len())
+}
+
+fn prev_word(text: &str, i: usize) -> usize {
+    let mut it = text[..i].char_indices().rev().peekable();
+    let mut at = i;
+    while let Some(&(p, c)) = it.peek() {
+        if is_word(c) {
+            break;
+        }
+        at = p;
+        it.next();
+    }
+    while let Some(&(p, c)) = it.peek() {
+        if !is_word(c) {
+            break;
+        }
+        at = p;
+        it.next();
+    }
+    at
+}
+
+fn next_word(text: &str, i: usize) -> usize {
+    let mut it = text[i..].char_indices().peekable();
+    let mut at = i;
+    while let Some(&(p, c)) = it.peek() {
+        if !is_word(c) {
+            break;
+        }
+        at = i + p + c.len_utf8();
+        it.next();
+    }
+    while let Some(&(p, c)) = it.peek() {
+        if is_word(c) {
+            break;
+        }
+        at = i + p + c.len_utf8();
+        it.next();
+    }
+    at
+}
+
+fn word_at(text: &str, i: usize) -> (usize, usize) {
+    let mut a = i.min(text.len());
+    let mut b = a;
+    while a > 0 {
+        let p = prev_char(text, a);
+        if !text[p..].chars().next().is_some_and(is_word) {
+            break;
+        }
+        a = p;
+    }
+    while b < text.len() {
+        if !text[b..].chars().next().is_some_and(is_word) {
+            break;
+        }
+        b = next_char(text, b);
+    }
+    if a == b && b < text.len() {
+        b = next_char(text, b);
+    }
+    (a, b)
+}
+
+impl Ui<'_, '_> {
+    pub fn edit_state(&mut self, id: Id) -> &mut EditState {
+        self.st.edits.entry(id).or_default()
+    }
+
+    /// A text box in `r`. The app draws the box's chrome; this draws the text, selection and caret.
+    pub fn edit(&mut self, id: Id, r: Rect, text: &mut String, style: &EditStyle) -> EditResult {
+        let mut out = EditResult::default();
+        let resp = self.drag_interact(id, r);
+        if resp.hovered || resp.held {
+            self.cursor(Cursor::Text);
+        }
+        let had_focus = self.has_focus(id);
+        if resp.pressed {
+            self.set_focus(id);
+            out.gained_focus = !had_focus;
+        }
+        if resp.right_clicked {
+            self.set_focus(id);
+            out.menu = true;
+        }
+        let focused = self.st.focus == id;
+        out.focused = focused && self.input.focused;
+        if focused {
+            self.st.visible_editor = id;
+            if resp.pressed || resp.right_clicked || (out.focused && (!self.input.text.is_empty() || !self.input.keys.is_empty())) {
+                self.st.engaged_editor = id;
+            }
+        }
+
+        let secret = style.secret;
+        // the text as it was when the frame began (keys below change `text`; pointer and Up/Down use this)
+        let shown: String = if secret { "\u{25CF}".repeat(text.chars().count()) } else { text.clone() };
+        let display: &str = &shown;
+
+        let max_w = if style.multiline { r.w } else { f32::INFINITY };
+        let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
+        let line_h = self.cv.g.line_height(&style.text);
+        let mouse = self.mouse();
+        let time = self.st.time;
+        let mut st = std::mem::take(self.st.edits.entry(id).or_default());
+        if secret {
+            // A persistent editor ID may be reused after leaving the provider card.
+            st.undo.clear();
+            st.redo.clear();
+        }
+        st.clamp(text);
+
+        let text_h = layout.as_ref().map(|l| l.size.h).unwrap_or(line_h);
+        out.content_h = text_h;
+        let origin = if style.multiline { pt(r.x, r.y - st.scroll) } else { pt(r.x - st.scroll, r.y + (r.h - line_h) / 2.0) };
+
+        // ── pointer: place the caret, drag to select, double-click a word
+        if let Some(l) = &layout {
+            let hit = |p| from_disp(text, secret, byte_pos(display, l.hit(pt(p - origin.x, mouse.y - origin.y)))).min(text.len());
+            if resp.double_clicked {
+                let (a, b) = word_at(text, hit(mouse.x));
+                st.anchor = a;
+                st.caret = b;
+                st.selecting = false;
+            } else if resp.pressed {
+                st.caret = hit(mouse.x);
+                if !self.input.shift {
+                    st.anchor = st.caret;
+                }
+                st.selecting = true;
+                st.blink_from = time;
+            } else if resp.held && st.selecting {
+                st.caret = hit(mouse.x);
+            }
+        }
+        if resp.released {
+            st.selecting = false;
+        }
+
+        // ── keyboard
+        if out.focused {
+            let before = text.clone();
+            let before_caret = st.caret;
+            let mut edited = false;
+            let mut typed_now = false;
+
+            let delete_selection = |st: &mut EditState, text: &mut String| -> bool {
+                let (a, b) = st.selection();
+                if a == b {
+                    return false;
+                }
+                text.replace_range(a..b, "");
+                st.caret = a;
+                st.anchor = a;
+                true
+            };
+            let insert = |st: &mut EditState, text: &mut String, s: &str| {
+                delete_selection(st, text);
+                let mut s = s.to_string();
+                if !style.multiline {
+                    s = s.replace(['\r', '\n'], " ");
+                } else {
+                    s = s.replace("\r\n", "\n").replace('\r', "\n");
+                }
+                if style.max_chars > 0 {
+                    let room = style.max_chars.saturating_sub(text.chars().count());
+                    s = s.chars().take(room).collect();
+                }
+                text.insert_str(st.caret, &s);
+                st.caret += s.len();
+                st.anchor = st.caret;
+            };
+
+            let keys = std::mem::take(&mut self.input.keys);
+            let mut left_over = Vec::new();
+            for k in keys {
+                let extend = k.shift;
+                let mut moved = true;
+                match (k.vk, k.ctrl) {
+                    (vk::LEFT, false) if !k.alt => st.caret = if st.has_selection() && !extend { st.selection().0 } else { prev_char(text, st.caret) },
+                    (vk::RIGHT, false) if !k.alt => st.caret = if st.has_selection() && !extend { st.selection().1 } else { next_char(text, st.caret) },
+                    (vk::LEFT, true) => st.caret = prev_word(text, st.caret),
+                    (vk::RIGHT, true) => st.caret = next_word(text, st.caret),
+                    (vk::HOME, ctrl) => st.caret = if ctrl || !style.multiline { 0 } else { text[..st.caret].rfind('\n').map(|p| p + 1).unwrap_or(0) },
+                    (vk::END, ctrl) => st.caret = if ctrl || !style.multiline { text.len() } else { text[st.caret..].find('\n').map(|p| st.caret + p).unwrap_or(text.len()) },
+                    (vk::UP, false) | (vk::DOWN, false) if style.multiline && layout.is_some() && !k.alt => {
+                        let l = layout.as_ref().unwrap();
+                        let c = l.caret(utf16_pos(display, to_disp(text, secret, st.caret)));
+                        let y = c.y + c.h / 2.0 + if k.vk == vk::UP { -c.h } else { c.h };
+                        if y < 0.0 || y > l.size.h {
+                            // off the first or last line: let the app have the key (history, a list)
+                            left_over.push(k);
+                            continue;
+                        }
+                        st.caret = from_disp(text, secret, byte_pos(display, l.hit(pt(c.x, y)))).min(text.len());
+                    }
+                    (vk::A, true) => {
+                        st.anchor = 0;
+                        st.caret = text.len();
+                        continue;
+                    }
+                    (vk::C, true) | (vk::X, true) => {
+                        let (a, b) = st.selection();
+                        if a != b && !style.secret {
+                            set_clipboard_text(&text[a..b]);
+                            if k.vk == vk::X {
+                                edited |= delete_selection(&mut st, text);
+                            }
+                        }
+                        continue;
+                    }
+                    (vk::V, true) => {
+                        if let Some(clip) = clipboard_text() {
+                            insert(&mut st, text, &clip);
+                            edited = true;
+                        }
+                        continue;
+                    }
+                    (vk::Z, true) => {
+                        if let Some((t, c)) = st.undo.pop() {
+                            st.redo.push((std::mem::replace(text, t), st.caret));
+                            st.caret = c.min(text.len());
+                            st.anchor = st.caret;
+                            out.changed = true;
+                        }
+                        st.typing_run = false;
+                        continue;
+                    }
+                    (vk::Y, true) => {
+                        if let Some((t, c)) = st.redo.pop() {
+                            st.undo.push((std::mem::replace(text, t), st.caret));
+                            st.caret = c.min(text.len());
+                            st.anchor = st.caret;
+                            out.changed = true;
+                        }
+                        st.typing_run = false;
+                        continue;
+                    }
+                    (vk::BACK, ctrl) => {
+                        if !delete_selection(&mut st, text) && st.caret > 0 {
+                            let a = if ctrl { prev_word(text, st.caret) } else { prev_char(text, st.caret) };
+                            text.replace_range(a..st.caret, "");
+                            st.caret = a;
+                        }
+                        st.anchor = st.caret;
+                        edited = true;
+                        continue;
+                    }
+                    (vk::DELETE, ctrl) => {
+                        if !delete_selection(&mut st, text) && st.caret < text.len() {
+                            let b = if ctrl { next_word(text, st.caret) } else { next_char(text, st.caret) };
+                            text.replace_range(st.caret..b, "");
+                        }
+                        st.anchor = st.caret;
+                        edited = true;
+                        continue;
+                    }
+                    (vk::ENTER, ctrl) => {
+                        let newline = style.multiline && (k.shift || (!style.enter_submits && !ctrl));
+                        if newline {
+                            let continued = if !k.shift && !st.has_selection() {
+                                style.continue_line.and_then(|f| f(text, st.caret))
+                            } else { None };
+                            if let Some((updated, at)) = continued {
+                                *text = updated;
+                                st.anchor = at;
+                                st.caret = at;
+                            } else {
+                                insert(&mut st, text, "\n");
+                            }
+                            self.st.edit_cue = Some("enter");
+                            edited = true;
+                        } else {
+                            self.st.edit_cue = Some("enter");
+                            out.submitted = true;
+                        }
+                        continue;
+                    }
+                    _ => {
+                        left_over.push(k);
+                        moved = false;
+                    }
+                }
+                if moved {
+                    if !extend {
+                        st.anchor = st.caret;
+                    }
+                    st.blink_from = time;
+                    st.typing_run = false;
+                }
+            }
+            self.input.keys = left_over;
+
+            if !self.input.text.is_empty() && !self.input.ctrl {
+                let typed: String = self.input.text.chars().filter(|c| !c.is_control()).collect();
+                if !typed.is_empty() {
+                    self.st.edit_cue = Some(if typed.ends_with(' ') { "space" } else { "letter" });
+                    out.typed = typed.chars().count() as u32;
+                    insert(&mut st, text, &typed);
+                    edited = true;
+                    typed_now = true;
+                }
+                self.input.text.clear();
+            }
+
+            if edited && *text != before {
+                if !typed_now && !self.input.ctrl && text.len() < before.len() { self.st.edit_cue = Some("back"); }
+                // a run of typed letters is one undo step
+                if !secret && !(typed_now && st.typing_run) {
+                    st.undo.push((before, before_caret));
+                    if st.undo.len() > 100 {
+                        st.undo.remove(0);
+                    }
+                }
+                st.redo.clear();
+                st.typing_run = typed_now;
+                st.blink_from = time;
+                out.changed = true;
+            }
+        } else {
+            st.selecting &= resp.held;
+        }
+        st.clamp(text);
+
+        // ── draw (with the text as it is now)
+        let shown: String = if style.secret { "\u{25CF}".repeat(text.chars().count()) } else { String::new() };
+        let display: &str = if style.secret { &shown } else { text };
+        let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
+        if let Some(l) = &layout {
+            out.content_h = l.size.h;
+            let caret_box = l.caret(utf16_pos(display, to_disp(text, secret, st.caret)));
+            // keep the caret in view
+            if style.multiline {
+                let max = (l.size.h - r.h).max(0.0);
+                if out.focused {
+                    if caret_box.y < st.scroll {
+                        st.scroll = caret_box.y;
+                    } else if caret_box.bottom() > st.scroll + r.h {
+                        st.scroll = caret_box.bottom() - r.h;
+                    }
+                }
+                let wheel = self.wheel_over(r);
+                st.scroll = (st.scroll - wheel * 40.0).clamp(0.0, max);
+            } else {
+                let max = (l.size.w + 2.0 - r.w).max(0.0);
+                if out.focused {
+                    if caret_box.x < st.scroll {
+                        st.scroll = (caret_box.x - r.w * 0.25).max(0.0);
+                    } else if caret_box.x > st.scroll + r.w - 2.0 {
+                        st.scroll = caret_box.x - r.w + 2.0;
+                    }
+                }
+                st.scroll = st.scroll.clamp(0.0, max);
+            }
+            let origin = if style.multiline { pt(r.x, r.y - st.scroll) } else { pt(r.x - st.scroll, r.y + (r.h - line_h) / 2.0) };
+            self.cv.push_clip(rect(r.x - 1.0, r.y, r.w + 2.0, r.h));
+            if text.is_empty() {
+                if !style.placeholder.is_empty() {
+                    let mut ps = style.text.color(style.placeholder_color).trim();
+                    ps.valign = if style.multiline { 0.0 } else { 0.5 };
+                    self.cv.text(style.placeholder, r, &ps);
+                }
+            } else {
+                let (a, b) = st.selection();
+                if a != b && focused {
+                    for sel in l.range(utf16_pos(display, to_disp(text, secret, a)), utf16_pos(display, to_disp(text, secret, b))) {
+                        self.cv.fill_rrect(sel.offset(origin.x, origin.y), 2.0, style.selection);
+                    }
+                }
+                self.cv.draw_layout(l, origin, style.text.color);
+            }
+            if out.focused {
+                // blink: half a second on, half off, solid right after a key
+                let phase = (time - st.blink_from) % 1.06;
+                if phase < 0.53 {
+                    let x = (origin.x + caret_box.x).round();
+                    self.cv.fill_rect(rect(x, origin.y + caret_box.y + 1.0, 1.2, caret_box.h - 2.0), style.caret);
+                }
+                self.wake_in(0.53 - phase % 0.53 + 0.005);
+            }
+            self.cv.pop();
+        }
+
+        *self.st.edits.entry(id).or_default() = st;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_moves() {
+        let t = "hello, big world";
+        assert_eq!(next_word(t, 0), 7);
+        assert_eq!(next_word(t, 7), 11);
+        assert_eq!(prev_word(t, 16), 11);
+        assert_eq!(prev_word(t, 11), 7);
+        assert_eq!(prev_word(t, 3), 0);
+        assert_eq!(word_at(t, 8), (7, 10));
+    }
+
+    #[test]
+    fn char_moves_respect_utf8() {
+        let t = "aé😀";
+        assert_eq!(next_char(t, 1), 3);
+        assert_eq!(next_char(t, 3), 7);
+        assert_eq!(prev_char(t, 7), 3);
+        assert_eq!(prev_char(t, 0), 0);
+        assert_eq!(next_char(t, 7), 7);
+    }
+
+    #[test]
+    fn state_never_lands_inside_a_character() {
+        let mut s = EditState { caret: 2, anchor: 99, ..Default::default() };
+        s.clamp("aé");
+        assert_eq!((s.caret, s.anchor), (1, 3));
+    }
+}

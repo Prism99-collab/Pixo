@@ -1,0 +1,13 @@
+[package]
+name = "pixo-page-converter"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pixo-ui.workspace = true
+pixo-core.workspace = true
+pixo-kit.workspace = true
+pixo-sound.workspace = true
+pixo-search.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,59 @@
+[package]
+name = "pixo-tools"
+version.workspace = true
+edition.workspace = true
+
+# (while the crate is being written: each group of modules builds on its own)
+[features]
+default = ["m-toolbox", "m-grab", "m-phone", "m-desk", "m-info"]
+m-toolbox = []
+m-grab = []
+m-phone = []
+m-desk = []
+m-info = []
+
+[dependencies]
+pixo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-core.workspace = true
+miniz_oxide.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Data_Pdf",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

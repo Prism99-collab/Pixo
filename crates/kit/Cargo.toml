@@ -1,0 +1,8 @@
+[package]
+name = "pixo-kit"
+version = "3.0.0"
+edition = "2021"
+
+[dependencies]
+pixo-ui = { workspace = true }
+pixo-core = { workspace = true }

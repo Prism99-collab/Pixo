@@ -22,3 +22,10 @@ desktop.ini
 src/DynamicNotch/Tools/Downloads/
 
 .playwright-mcp/
+
+# Pixo 3 Rust builds and local previews
+/target/
+/shots/
+/dist/
+*.pdb
+.claude/settings.local.json

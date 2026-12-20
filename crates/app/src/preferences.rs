@@ -1,0 +1,307 @@
+//! Modeless preferences. Same UI thread and live Settings as the notch, separate input and swap chain.
+mod detached;
+mod panel;
+pub(crate) use panel::KeyField;
+use detached::Detached;
+use pixo_core::settings::Settings;
+use pixo_ui::{win, Gfx, Input, Surface, Ui, UiState};
+use std::cell::RefCell;
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    UI::WindowsAndMessaging::*,
+};
+
+const WM_MOUSELEAVE: u32 = 0x02a3;
+thread_local! {
+    static EVENTS:RefCell<Vec<(HWND,u32,WPARAM,LPARAM)>>=const {RefCell::new(Vec::new())};
+}
+unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        m if win::direct_message(m) => {
+            EVENTS.with(|events| events.borrow_mut().push((h, m, w, l)));
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_DPICHANGED => {
+            let r = *(l.0 as *const RECT);
+            let _ = SetWindowPos(
+                h,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        WM_CLOSE
+        | WM_TIMER
+        | WM_KEYFIRST..=WM_KEYLAST
+        | WM_MOUSEFIRST..=WM_MOUSELAST
+        | WM_MOUSELEAVE
+        | WM_SETFOCUS
+        | WM_KILLFOCUS
+        | WM_SIZE
+        | WM_PAINT => {
+            EVENTS.with(|events| events.borrow_mut().push((h, m, w, l)));
+            if matches!(m, WM_CLOSE | WM_TIMER | WM_CHAR | WM_KEYDOWN | WM_KEYUP) {
+                return LRESULT(0);
+            }
+        }
+        _ => {}
+    }
+    DefWindowProcW(h, m, w, l)
+}
+
+pub struct Window {
+    hwnd: HWND,
+    surface: Surface,
+    input: Input,
+    state: UiState,
+    panel: panel::Panel,
+    chat: Option<Detached>,
+    dirty: bool,
+    size: (u32, u32, f32),
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+        EVENTS.with(|q| q.borrow_mut().retain(|e| e.0 != self.hwnd));
+    }
+}
+impl Window {
+    pub fn open(g: &Gfx, section: &str) -> windows::core::Result<Self> {
+        Self::create(g, section, None)
+    }
+    pub fn open_chat(
+        g: &Gfx,
+        shared: crate::chat_panel::SharedChat,
+        s: &Settings,
+    ) -> windows::core::Result<Self> {
+        let mut window = Self::create(g, "", Some(Detached::new(shared, s)))?;
+        window.apply_topmost(s.ai_pop_topmost);
+        Ok(window)
+    }
+    fn create(g: &Gfx, section: &str, chat: Option<Detached>) -> windows::core::Result<Self> {
+        let class = if chat.is_some() {
+            "Pixo3Chat"
+        } else {
+            "Pixo3Preferences"
+        };
+        win::register_class(class, procedure, crate::tray::app_icon(32));
+        let mut work = RECT::default();
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut work as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )?;
+        }
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.;
+        let width = ((924. * dpi) as i32).min(work.right - work.left);
+        let height = ((750. * dpi) as i32).min(work.bottom - work.top);
+        let left = (work.left + work.right - width) / 2;
+        let top = (work.top + work.bottom - height) / 2;
+        let [left, top, width, height] = chat
+            .as_ref()
+            .map(|c| c.placement(work, dpi))
+            .unwrap_or([left, top, width, height]);
+        let h = win::create_window(
+            class,
+            if chat.is_some() {
+                "Pixo 3  ·  Ask Pixo"
+            } else {
+                "Pixo 3  ·  Preferences"
+            },
+            WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_OVERLAPPEDWINDOW,
+            RECT {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            None,
+        )?;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        let dark = 1i32;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark as *const i32).cast(),
+                4,
+            );
+        }
+        let (w, y) = win::client_pixels(h);
+        let scale = win::dpi_scale(h);
+        let surface = Surface::new(g, h, w, y, scale).inspect_err(|_| unsafe {
+            let _ = DestroyWindow(h);
+        })?;
+        let mut window = Self {
+            hwnd: h,
+            surface,
+            input: Input::default(),
+            state: UiState::default(),
+            panel: Default::default(),
+            chat,
+            dirty: true,
+            size: (w, y, scale),
+        };
+        window.show(section);
+        Ok(window)
+    }
+    pub fn show(&mut self, section: &str) {
+        self.panel.select(section);
+        if self.chat.is_none() {
+            self.state.scroll(pixo_ui::id("prefs.body")).jump(0.);
+        }
+        pixo_sound::wake();
+        self.state.focus = if self.chat.is_some() {
+            pixo_ui::id("chat.prompt")
+        } else {
+            0
+        };
+        unsafe {
+            let _ = ShowWindow(
+                self.hwnd,
+                if IsIconic(self.hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            // A hidden startup can consume the first ShowWindow on this thread.
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        self.refresh();
+    }
+    pub fn replace_surface(&mut self, g: &Gfx) -> windows::core::Result<()> {
+        let (w, h, scale) = self.size;
+        self.surface = self.surface.replacement(g, self.hwnd, w, h, scale)?;
+        self.refresh();
+        Ok(())
+    }
+    pub fn refresh(&mut self) {
+        self.dirty = true;
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_TIMER, WPARAM(1), LPARAM(0));
+        }
+    }
+    pub fn pump(
+        &mut self,
+        g: &Gfx,
+        s: &mut Settings,
+        now: f64,
+        taken: bool,
+    ) -> windows::core::Result<Option<bool>> {
+        let events = EVENTS.with(|q| {
+            let mut queue = q.borrow_mut();
+            let mut mine = Vec::new();
+            queue.retain(|e| {
+                if e.0 == self.hwnd {
+                    mine.push(*e);
+                    false
+                } else {
+                    true
+                }
+            });
+            mine
+        });
+        for (hwnd, msg, w, l) in events {
+            match msg {
+                WM_CLOSE => return Ok(None),
+                WM_TIMER => unsafe {
+                    let _ = KillTimer(Some(hwnd), 1);
+                },
+                WM_SIZE | WM_PAINT => {}
+                _ => {
+                    win::feed(&mut self.input, hwnd, msg, w, l);
+                }
+            }
+            self.dirty = true;
+        }
+        if !self.dirty {
+            return Ok(Some(false));
+        }
+        self.dirty = false;
+        let (w, h) = win::client_pixels(self.hwnd);
+        if w == 0 || h == 0 {
+            return Ok(Some(false));
+        }
+        let scale = win::dpi_scale(self.hwnd);
+        if (w, h, scale) != self.size {
+            self.surface.resize(g, w, h, scale)?;
+            self.size = (w, h, scale);
+        }
+        let _ = pixo_sound::take_ui_cue();
+        let mut ui = Ui::begin(
+            self.surface.begin(g)?,
+            &mut self.input,
+            &mut self.state,
+            now,
+        );
+        let changed = if let Some(chat) = &mut self.chat {
+            chat.draw(&mut ui, s, w as f32 / scale, h as f32 / scale);
+            false
+        } else {
+            self.panel
+                .draw(&mut ui, s, w as f32 / scale, h as f32 / scale, taken)
+        };
+        let _ = crate::feedback::finish(&mut ui);
+        self.surface.present(g, ui.end())?;
+        if self.input.touch && self.input.pressed[0] && self.state.engaged_editor != 0 {
+            let _ = win::show_touch_keyboard(self.hwnd);
+        }
+        self.input.end_frame();
+        if self.input.mouse_in {
+            win::set_cursor(self.state.cursor);
+        }
+        let delay = if self.state.animating {
+            Some(16)
+        } else {
+            self.state
+                .wake_at
+                .map(|at| ((at - now) * 1000.).max(10.) as u32)
+        };
+        if let Some(ms) = delay {
+            unsafe {
+                SetTimer(Some(self.hwnd), 1, ms, None);
+            }
+        }
+        Ok(Some(changed))
+    }
+}
+
+/// Open only Preferences against an empty profile for local interaction checks.
+/// The installed notch stays running and no settings are imported.
+#[test]
+#[ignore = "opens a temporary native Preferences window"]
+fn isolated_provider_window() {
+    assert!(pixo_core::paths::is_test_copy());
+    assert!(!pixo_core::paths::data("settings.json").exists());
+    win::init_com();
+    let g = Gfx::new(false).unwrap();
+    let mut settings = Settings::default();
+    let mut window = Window::open(&g, "ai").unwrap();
+    let begin = std::time::Instant::now();
+    while begin.elapsed().as_secs() < 150 {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if window.pump(&g, &mut settings, begin.elapsed().as_secs_f64(), false).unwrap().is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+}

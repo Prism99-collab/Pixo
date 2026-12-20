@@ -1,0 +1,11 @@
+[package]
+name = "pixo-page-clipboard"
+edition.workspace = true
+version.workspace = true
+[dependencies]
+pixo-ui.workspace = true
+pixo-kit.workspace = true
+pixo-tools.workspace = true
+pixo-core.workspace = true
+pixo-sound.workspace = true
+pixo-search.workspace = true

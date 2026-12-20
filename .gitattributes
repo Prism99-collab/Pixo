@@ -9,3 +9,7 @@
 
 *.ico     binary
 *.png     binary
+
+*.rs text eol=lf
+*.wav binary
+*.exe binary

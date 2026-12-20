@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = ["crates/ui", "crates/core", "crates/kit", "crates/osd", "crates/page-hardware", "crates/page-settings", "crates/page-home", "crates/page-music", "crates/audio", "crates/media", "crates/sound", "crates/hw", "crates/power", "crates/notify", "crates/search", "crates/tools", "crates/ai", "crates/docs", "crates/page-terminal", "crates/page-converter", "crates/page-weather", "crates/page-clipboard", "crates/page-toolbox", "crates/page-downloads", "crates/page-calls", "crates/page-flow", "crates/page-usage", "crates/app"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+authors = ["Prism"]
+license = "LicenseRef-PolyForm-Strict-1.0.0"
+
+[workspace.dependencies]
+pixo-page-usage = { path = "crates/page-usage" }
+pixo-page-flow = { path = "crates/page-flow" }
+pixo-page-calls = { path = "crates/page-calls" }
+pixo-page-downloads = { path = "crates/page-downloads" }
+pixo-page-toolbox = { path = "crates/page-toolbox" }
+pixo-page-clipboard = { path = "crates/page-clipboard" }
+pixo-page-weather = { path = "crates/page-weather" }
+pixo-page-converter = { path = "crates/page-converter" }
+pixo-page-terminal = { path = "crates/page-terminal" }
+pixo-ui = { path = "crates/ui" }
+pixo-core = { path = "crates/core" }
+pixo-kit = { path = "crates/kit" }
+pixo-osd = { path = "crates/osd" }
+pixo-page-hardware = { path = "crates/page-hardware" }
+pixo-page-music = { path = "crates/page-music" }
+pixo-page-home = { path = "crates/page-home" }
+pixo-page-settings = { path = "crates/page-settings" }
+pixo-audio = { path = "crates/audio" }
+pixo-media = { path = "crates/media" }
+pixo-sound = { path = "crates/sound" }
+pixo-hw = { path = "crates/hw" }
+pixo-power = { path = "crates/power" }
+pixo-notify = { path = "crates/notify" }
+pixo-search = { path = "crates/search" }
+pixo-tools = { path = "crates/tools" }
+pixo-ai = { path = "crates/ai" }
+pixo-docs = { path = "crates/docs" }
+windows = "0.61"
+windows-core = "0.61"
+windows-numerics = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+miniz_oxide = "0.8"
+
+# Small and fast to start: size-optimised, one codegen unit, no unwinding tables.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

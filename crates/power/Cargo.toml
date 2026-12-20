@@ -1,0 +1,36 @@
+[package]
+name = "pixo-power"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pixo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-core.workspace = true
+# only to hand WinRT a list of property names (IIterable<HSTRING>); the generation windows 0.61 itself uses
+windows-collections = "0.2"
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Bluetooth_Rfcomm",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Networking_Connectivity",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+]

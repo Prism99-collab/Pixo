@@ -1,0 +1,26 @@
+[package]
+name = "pixo-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pixo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-core.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+]

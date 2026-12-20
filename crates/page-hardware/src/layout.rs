@@ -1,0 +1,289 @@
+use super::*;
+use pixo_core::settings::Settings;
+use pixo_kit::{capsule, circle_button, Tone};
+
+fn pinned(v: View, s: &Settings) -> bool {
+    s.hardware_pins.iter().any(|k| k == v.name(false))
+}
+
+impl HardwarePage {
+    fn all_sections(s: &Settings) -> Vec<View> {
+        let mut all = vec![
+            View::Overview,
+            View::Cpu,
+            View::Gpu,
+            View::Memory,
+            View::Drives,
+            View::Network,
+            View::Battery,
+            View::Apps,
+            View::Alerts,
+            View::Overlay,
+        ];
+        all.sort_by_key(|v| {
+            (
+                !pinned(*v, s),
+                s.hardware_order
+                    .iter()
+                    .position(|k| k == v.name(false))
+                    .unwrap_or(usize::MAX),
+            )
+        });
+        all
+    }
+
+    pub(super) fn ordered(&self, s: &Settings) -> Vec<View> {
+        let mut views = Self::all_sections(s);
+        views.retain(|v| self.had_battery || *v != View::Battery);
+        views
+    }
+
+    fn move_section(&self, s: &mut Settings, v: View, by: isize) {
+        let mut all = Self::all_sections(s);
+        let Some(i) = all.iter().position(|a| *a == v) else {
+            return;
+        };
+        let visible = self.ordered(s);
+        let Some(target) = visible
+            .iter()
+            .position(|a| *a == v)
+            .and_then(|a| a.checked_add_signed(by))
+            .and_then(|j| visible.get(j).copied())
+        else {
+            return;
+        };
+        if pinned(target, s) != pinned(v, s) {
+            return;
+        }
+        if let Some(j) = all.iter().position(|a| *a == target) {
+            all.swap(i, j);
+            s.hardware_order = all.iter().map(|a| a.name(false).into()).collect();
+        }
+    }
+
+    pub(super) fn gear(&mut self, ui: &mut Ui, th: &Theme, r: Rect) {
+        let b = ui.interact(id("hw.layout"), r);
+        if b.hovered || self.editing {
+            fill_shape(ui, th, r, th.radius(5.), th.surface(0.10));
+        }
+        if b.hovered {
+            ui.cursor(Cursor::Hand);
+        }
+        ui.cv.text(
+            "\u{e713}",
+            rect(r.x, r.y, 19., r.h),
+            &pixo_ui::TextStyle::icon(13., th.accent).middle().center(),
+        );
+        ui.cv.text(
+            &t(if self.editing { "Done" } else { "Layout" }),
+            rect(r.x + 20., r.y, 44., r.h),
+            &th.text(11.).middle().trim(),
+        );
+        ui.tip(&b, r, &t("Hardware layout"));
+        if b.clicked {
+            self.editing = !self.editing;
+            self.apps.armed = None;
+            if let Some(m) = &self.monitor {
+                m.set_app_view(self.app_view());
+            }
+        }
+    }
+
+    pub(super) fn layout_editor(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let th = cx.th;
+        let s = &mut *cx.settings;
+        let mut edited = false;
+        ui.cv.text(
+            &t("Hardware layout"),
+            rect(r.x, r.y, 112., 22.),
+            &th.title(12.).middle().trim(),
+        );
+        let pos = rect(r.x + 116., r.y, 145., 22.);
+        let toggle = capsule(
+            ui,
+            th,
+            id("hw.apps.position"),
+            pos,
+            &t(if s.hardware_apps_top {
+                "Apps at top"
+            } else {
+                "Apps at bottom"
+            }),
+            Tone::Plain,
+        );
+        ui.tip(&toggle, pos, &t("Move the Apps row in Overview"));
+        if toggle.clicked {
+            s.hardware_apps_top = !s.hardware_apps_top;
+            edited = true;
+        }
+        if capsule(
+            ui,
+            th,
+            id("hw.reset"),
+            rect(r.x + 266., r.y, 66., 22.),
+            &t("Reset"),
+            Tone::Plain,
+        )
+        .clicked
+        {
+            s.hardware_apps_top = false;
+            s.hardware_order.clear();
+            s.hardware_pins.clear();
+            edited = true;
+        }
+        let views = self.ordered(s);
+        let h = (r.h - 26.) / views.len() as f32;
+        for (i, &v) in views.iter().enumerate() {
+            let pin = pinned(v, s);
+            let y = r.y + 26. + i as f32 * h;
+            let key = id(v.name(false));
+            if pin {
+                fill_shape(
+                    ui,
+                    th,
+                    rect(r.x, y, r.w, h - 1.),
+                    th.radius(4.),
+                    th.surface(0.07),
+                );
+            }
+            ui.cv.text(
+                &t(v.name(th.is_neon())),
+                rect(r.x + 6., y, 130., h),
+                &th.text(11.).middle().trim(),
+            );
+            let rr = rect(r.x + 144., y, 80., h);
+            let b = ui.interact(mix(id("hw.pin"), key), rr);
+            let color = if pin || b.hovered { th.accent } else { th.dim };
+            if b.hovered {
+                ui.cursor(Cursor::Hand);
+            }
+            ui.cv.text(
+                if pin { "\u{e77a}" } else { "\u{e718}" },
+                rect(rr.x, rr.y, 18., h),
+                &pixo_ui::TextStyle::icon(11., color).middle().center(),
+            );
+            ui.cv.text(
+                &t(if pin { "Unpin" } else { "Pin" }),
+                rect(rr.x + 21., y, 58., h),
+                &th.text(10.5).color(color).middle().trim(),
+            );
+            if b.clicked {
+                s.hardware_pins.retain(|k| k != v.name(false));
+                if !pin {
+                    s.hardware_pins.push(v.name(false).into());
+                }
+                edited = true;
+            }
+            for (x, by, glyph, label) in [
+                (242., -1, "\u{e70e}", "Move up"),
+                (293., 1, "\u{e70d}", "Move down"),
+            ] {
+                if !i
+                    .checked_add_signed(by)
+                    .and_then(|j| views.get(j))
+                    .is_some_and(|a| pinned(*a, s) == pin)
+                {
+                    continue;
+                }
+                let rr = rect(r.x + x, y, 34., h);
+                let b = circle_button(ui, th, mix(id(label), key), rr, glyph, 11.);
+                ui.tip(&b, rr, &t(label));
+                if b.clicked {
+                    self.move_section(s, v, by);
+                    edited = true;
+                }
+            }
+        }
+        if edited {
+            changed(cx);
+        }
+    }
+}
+
+#[test]
+fn layout_persists_and_handles_absent_battery_and_old_settings() {
+    let mut s = Settings::default();
+    assert!(serde_json::to_value(&s)
+        .unwrap()
+        .get("HardwareOrder")
+        .is_none());
+    let mut p = HardwarePage::sample(Sample::Idle);
+    p.move_section(&mut s, View::Apps, -1);
+    assert_eq!(p.ordered(&s)[5], View::Apps);
+    s.hardware_pins = vec!["Apps".into(), "Apps".into(), "Obsolete".into()];
+    s.hardware_apps_top = true;
+    let s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert!(s.hardware_apps_top);
+    assert_eq!(p.ordered(&s)[0], View::Apps);
+    assert_eq!(p.ordered(&s).len(), 9);
+    p.had_battery = true;
+    assert!(p.ordered(&s).contains(&View::Battery));
+}
+
+#[test]
+fn gear_and_apps_sort_are_clickable_without_touching_processes() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let off = gfx.offscreen(440, 216, 1.).unwrap();
+    for key in ["mono", "neon", "crystal"] {
+        let mut p = HardwarePage::sample(Sample::Busy);
+        let th = Theme::for_key(key, 12);
+        let mut s = Settings::default();
+        let mut input = pixo_ui::Input::default();
+        input.mouse_in = true;
+        let mut state = pixo_ui::UiState::default();
+        let mut cmds = vec![];
+        let mut menu = Default::default();
+        for (n, (x, y)) in [(38., 198.), (250., 17.), (38., 198.), (250., 27.)]
+            .into_iter()
+            .enumerate()
+        {
+            input.mouse = pixo_ui::pt(x, y);
+            for i in 0..3 {
+                input.pressed[0] = i == 1;
+                input.down[0] = i == 1;
+                input.released[0] = i == 2;
+                let mut cv = off.begin(&gfx);
+                cv.fill_rect(rect(0., 0., 440., 216.), &th.body);
+                let mut ui = Ui::begin(cv, &mut input, &mut state, (n * 3 + i) as f64 * 0.04);
+                p.draw(
+                    &mut ui,
+                    &mut Cx {
+                        th: &th,
+                        settings: &mut s,
+                        cmds: &mut cmds,
+                        menu: &mut menu,
+                        current: true,
+                    },
+                    rect(0., 0., 440., 216.),
+                );
+                off.end(&gfx, ui.end()).unwrap();
+                input.end_frame();
+            }
+            match n {
+                0 => assert!(p.editing),
+                1 => assert!(s.hardware_apps_top && cmds.contains(&Cmd::SettingsChanged)),
+                2 => {
+                    assert!(!p.editing);
+                    p.set_view(View::Apps);
+                }
+                _ => assert_eq!(p.apps.sort, 1),
+            }
+        }
+    }
+}
+
+#[test]
+fn idle_charts_do_not_request_frames_for_other_metrics() {
+    let p = HardwarePage::sample(Sample::Busy);
+    assert!(p.hist.moving(View::Cpu));
+    for view in [
+        View::Network,
+        View::Memory,
+        View::Battery,
+        View::Apps,
+        View::Alerts,
+    ] {
+        assert!(!p.hist.moving(view));
+    }
+}

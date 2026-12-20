@@ -1,0 +1,82 @@
+//! The companion's right-click order and seasonal defaults.
+use pixo_ui::{pt, rect, rgb, Color, Point, Ui};
+const HATS: [&str; 7] = ["none", "beanie", "cap", "party", "crown", "santa", "witch"];
+pub fn current(choice: &str, month: u32, day: u32) -> &str {
+    if choice != "auto" {
+        return choice;
+    }
+    match (month, day) {
+        (12, 1..=26) => "santa",
+        (12, 31) | (1, 1) => "party",
+        (10, 24..=31) => "witch",
+        _ => "none",
+    }
+}
+pub fn next(hat: &str) -> &'static str {
+    HATS.iter()
+        .position(|h| *h == hat)
+        .map_or("none", |i| HATS[(i + 1) % HATS.len()])
+}
+pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str) {
+    let white = rgb(0xfafafa);
+    match hat {
+        "santa" => {
+            ui.cv.fill_path(
+                "M -8 -5 Q -4 -16 5 -11 L 10 -7 Q 6 -9 5 -7 L 7 -5 Z",
+                c,
+                1.,
+                rgb(0xe6384e),
+            );
+            ui.cv
+                .fill_rrect(rect(c.x - 8.5, c.y - 7.2, 16.8, 2.5), 1.25, white);
+            ui.cv.fill_ellipse(pt(c.x + 9., c.y - 7.), 1.5, 1.5, white);
+        }
+        "beanie" => {
+            ui.cv
+                .fill_ellipse(pt(c.x, c.y - 6.), 7.5, 4.4, rgb(0xb6354f));
+            ui.cv.fill_ellipse(pt(c.x, c.y - 10.5), 1.6, 1.6, white);
+            ui.cv
+                .fill_rrect(rect(c.x - 8., c.y - 6.4, 16., 2.5), 1., rgb(0xf26d72));
+        }
+        "cap" => {
+            ui.cv
+                .fill_path("M -7 -4 C -7 -13 6 -13 7 -4 Z", c, 1., accent);
+            ui.cv.fill_rrect(
+                rect(c.x + 1., c.y - 5., 10., 1.7),
+                0.8,
+                accent.mix(rgb(0), 0.25),
+            );
+        }
+        "crown" => ui.cv.fill_path(
+            "M -6 -5 L -7 -11 L -3 -8 L 0 -12 L 3 -8 L 7 -11 L 6 -5 Z",
+            c,
+            1.,
+            rgb(0xffd23f),
+        ),
+        "party" => {
+            ui.cv
+                .fill_path("M -5 -5 L -2 -12 L 5 -6 Z", c, 1., rgb(0xfd5685));
+            ui.cv
+                .fill_ellipse(pt(c.x - 2., c.y - 11.5), 1.3, 1.3, rgb(0xffd23f));
+        }
+        "witch" => {
+            let purple = rgb(0x9856eb);
+            ui.cv
+                .fill_path("M -6 -5 L -2 -12 L 3 -12 L 1 -10 L 6 -5 Z", c, 1., purple);
+            ui.cv.fill_ellipse(pt(c.x, c.y - 5.), 10., 1.4, purple);
+        }
+        _ => {}
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn seasonal_and_manual() {
+        assert_eq!(current("auto", 12, 26), "santa");
+        assert_eq!(current("auto", 12, 27), "none");
+        assert_eq!(current("none", 12, 25), "none");
+        assert_eq!(current("auto", 10, 24), "witch");
+        assert_eq!(next("witch"), "none");
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "pixo-page-weather"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pixo-ui.workspace = true
+pixo-core.workspace = true
+pixo-kit.workspace = true
+pixo-tools.workspace = true
+pixo-sound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Globalization", "Devices_Geolocation", "Win32_System_WinRT"]

@@ -1,0 +1,14 @@
+[package]
+name="pixo-page-flow"
+version.workspace=true
+edition.workspace=true
+[dependencies]
+pixo-ui.workspace=true
+pixo-kit.workspace=true
+pixo-core.workspace=true
+pixo-tools.workspace=true
+
+serde.workspace=true
+
+pixo-notify.workspace=true
+windows={workspace=true,features=["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_UI_Input_KeyboardAndMouse"]}

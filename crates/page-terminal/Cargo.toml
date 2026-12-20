@@ -1,0 +1,12 @@
+[package]
+name = "pixo-page-terminal"
+edition.workspace = true
+version.workspace = true
+[dependencies]
+pixo-core.workspace = true
+pixo-ui.workspace = true
+pixo-kit.workspace = true
+pixo-sound.workspace = true
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"]

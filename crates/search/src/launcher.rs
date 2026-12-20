@@ -1,0 +1,696 @@
+//! What the notch's search knows: every app in the Start menu (desktop and Store apps, through the shell's own
+//! Apps folder), your recent files, what's in Downloads, Desktop and Documents, and the Windows settings pages
+//! people look for most. Built in the background on a thread of its own, refreshed at most every few minutes, never
+//! while you type; how often you open each thing is remembered so the usual ones come first.
+
+use crate::file_index::is_junk;
+use crate::fold::{fold, initials, stem};
+use crate::shell;
+use pixo_core::{log_err, store, Wake};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Recent, FOLDERID_Videos};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Kind {
+    #[default]
+    App,
+    File,
+    Folder,
+    Setting,
+}
+
+impl Kind {
+    /// The name it's saved under (the same as Pixo 2's, whose files are read as they are).
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::App => "App",
+            Kind::File => "File",
+            Kind::Folder => "Folder",
+            Kind::Setting => "Setting",
+        }
+    }
+}
+
+/// One thing the search can open. `target`: what to start ("shell:AppsFolder\…", a path, "ms-settings:…").
+/// `detail`: where a file is ("Downloads › Invoices"), or a settings page's other words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub target: String,
+    pub kind: Kind,
+    pub detail: Option<String>,
+    /// The name folded for matching: lower case, no accents (made once).
+    pub key: String,
+    /// Its initials, word starts and CamelCase humps alike ("InvoiceCalc" → "ic").
+    pub initials: String,
+}
+
+impl Entry {
+    pub fn new(name: impl Into<String>, target: impl Into<String>, kind: Kind, detail: Option<&str>) -> Entry {
+        let name = name.into();
+        Entry { key: fold(&name).into_owned(), initials: initials(stem(&name)), name, target: target.into(), kind, detail: detail.map(str::to_string) }
+    }
+
+    /// Desktop app IDs may start with a Windows known-folder GUID.
+    pub fn local_path(&self) -> Option<String> {
+        let raw = self.target.strip_prefix("shell:AppsFolder\\").unwrap_or(&self.target);
+        let path = if let Some((guid, tail)) = raw.strip_prefix('{').and_then(|s| s.split_once("}\\")) {
+            let hex = guid.replace('-', "");
+            if hex.len() != 32 || tail.contains(':') || tail.starts_with(['\\','/']) { return None; }
+            let id = windows::core::GUID::from_u128(u128::from_str_radix(&hex, 16).ok()?);
+            shell::known_folder(&id)?.join(tail)
+        } else {
+            PathBuf::from(raw)
+        };
+        path.is_absolute().then(|| path.to_string_lossy().into_owned())
+    }
+
+    /// "App|shell:AppsFolder\…": what its habits are filed under.
+    pub fn id(&self) -> String {
+        format!("{}|{}", self.kind.name(), self.target)
+    }
+}
+
+/// How often, and when last (minutes since 1970, as Pixo 2 saved it).
+type Seen = (i32, i64);
+
+#[derive(Default)]
+struct Picks {
+    by_start: HashMap<String, HashMap<String, Seen>>,
+    recent: Vec<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct PicksData {
+    picks: HashMap<String, HashMap<String, Vec<i64>>>,
+    recent: Vec<String>,
+}
+
+struct Inner {
+    entries: Mutex<Arc<Vec<Entry>>>,
+    /// When the list was last built (`tick_ms`).
+    built_at: AtomicU64,
+    building: AtomicBool,
+    /// Keys in lower case: capitals in a path don't make it another thing.
+    usage: Mutex<HashMap<String, Seen>>,
+    picks: Mutex<Picks>,
+    picks_version: AtomicU32,
+    wake: Wake,
+}
+
+const USAGE_FILE: &str = "launcher.json";
+const PICKS_FILE: &str = "launcher-picks.json";
+const MAX_PREFIXES: usize = 1500;
+const MAX_RECENT: usize = 25;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn minutes_now() -> i64 {
+    pixo_core::time::now_unix() / 60
+}
+
+#[derive(Clone)]
+pub struct LauncherIndex {
+    inner: Arc<Inner>,
+}
+
+impl LauncherIndex {
+    /// Reads what was learned before (two small files: a millisecond or two). `wake` is called, from the index's
+    /// own thread, each time a new list is ready.
+    pub fn new(wake: Wake) -> LauncherIndex {
+        let mut usage = HashMap::new();
+        if let Some(saved) = store::load::<HashMap<String, Vec<i64>>>(USAGE_FILE) {
+            for (k, v) in saved {
+                if let [count, last] = v[..] {
+                    usage.insert(k.to_lowercase(), (count as i32, last));
+                }
+            }
+        }
+        let mut picks = Picks::default();
+        if let Some(data) = store::load::<PicksData>(PICKS_FILE) {
+            for (start, map) in data.picks {
+                let m: HashMap<String, Seen> = map.into_iter().filter_map(|(k, v)| if let [count, last] = v[..] { Some((k, (count as i32, last))) } else { None }).collect();
+                if !m.is_empty() {
+                    picks.by_start.insert(start, m);
+                }
+            }
+            picks.recent = data.recent.into_iter().filter(|r| !r.trim().is_empty()).take(MAX_RECENT).collect();
+        }
+        Self::with(usage, picks, wake)
+    }
+
+    fn with(usage: HashMap<String, Seen>, picks: Picks, wake: Wake) -> LauncherIndex {
+        LauncherIndex {
+            inner: Arc::new(Inner {
+                entries: Mutex::default(),
+                built_at: AtomicU64::new(0),
+                building: AtomicBool::new(false),
+                usage: Mutex::new(usage),
+                picks: Mutex::new(picks),
+                picks_version: AtomicU32::new(0),
+                wake,
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(entries: Vec<Entry>) -> LauncherIndex {
+        let index = Self::with(HashMap::new(), Picks::default(), pixo_core::no_wake());
+        *lock(&index.inner.entries) = Arc::new(entries);
+        index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_now(&self) {
+        *lock(&self.inner.entries) = Arc::new(build());
+    }
+
+    /// Everything known, as last built. Instant (a counted pointer).
+    pub fn entries(&self) -> Arc<Vec<Entry>> {
+        lock(&self.inner.entries).clone()
+    }
+
+    /// Builds (or refreshes) the list in the background when it's missing or older than 5 minutes. Instant: the
+    /// work (about a second) is on a thread of its own, at the lowest priority, that ends when it's done.
+    pub fn refresh(&self, force: bool) {
+        let inner = &self.inner;
+        let fresh = !lock(&inner.entries).is_empty() && pixo_core::time::tick_ms().saturating_sub(inner.built_at.load(Ordering::Relaxed)) < 5 * 60_000;
+        if !force && fresh || inner.building.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let inner = inner.clone();
+        let started = std::thread::Builder::new().name("Launcher index".into()).spawn(move || {
+            shell::thread_priority(-2);
+            let list = build();
+            *lock(&inner.entries) = Arc::new(list);
+            inner.built_at.store(pixo_core::time::tick_ms(), Ordering::Relaxed);
+            inner.building.store(false, Ordering::Release);
+            (inner.wake)();
+        });
+        if started.is_err() {
+            self.inner.building.store(false, Ordering::Release);
+            log_err!("launcher index: no thread");
+        }
+    }
+
+    // ───── how often you open things
+
+    /// Counts one more opening. Instant; the count is saved on a short-lived thread.
+    pub fn used(&self, e: &Entry) {
+        let snapshot: HashMap<String, [i64; 2]> = {
+            let mut usage = lock(&self.inner.usage);
+            let u = usage.entry(e.id().to_lowercase()).or_insert((0, 0));
+            *u = (u.0.saturating_add(1), minutes_now());
+            usage.iter().map(|(k, v)| (k.clone(), [v.0 as i64, v.1])).collect()
+        };
+        let _ = std::thread::Builder::new().spawn(move || {
+            store::save(USAGE_FILE, &snapshot);
+        });
+    }
+
+    /// 0 for never, rising with how often and how recently it was opened. Instant.
+    pub fn habit(&self, e: &Entry) -> f64 {
+        let Some(&(count, last)) = lock(&self.inner.usage).get(&e.id().to_lowercase()) else { return 0.0 };
+        let days = (minutes_now() - last) as f64 / 1440.0;
+        (1.0 + count as f64).ln() * 18.0 + (14.0 - days).max(0.0)
+    }
+
+    /// What you open most, for the empty search. `hidden`: targets the user took out. Instant.
+    pub fn favourites(&self, n: usize, hidden: &[String]) -> Vec<Entry> {
+        let entries = self.entries();
+        let mut liked: Vec<(&Entry, f64)> = entries.iter().filter(|e| e.kind == Kind::App && !hidden.contains(&e.target)).map(|e| (e, self.habit(e))).filter(|x| x.1 > 0.0).collect();
+        liked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        liked.into_iter().take(n).map(|x| x.0.clone()).collect()
+    }
+
+    // ───── what you picked for what you typed ("ch" + Enter was Chrome twice: "ch" means Chrome now)
+
+    /// Remembers that, for what was typed (and every shorter start of it), this was the one you wanted. Instant.
+    pub fn picked(&self, query: &str, e: &Entry) {
+        let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+        if q.is_empty() {
+            return;
+        }
+        let (key, now) = (e.id(), minutes_now());
+        {
+            let mut picks = lock(&self.inner.picks);
+            for len in 1..=q.len().min(24) {
+                let map = picks.by_start.entry(q[..len].iter().collect()).or_default();
+                let count = map.get(&key).map_or(1, |v| (v.0 + 1).min(50));
+                map.insert(key.clone(), (count, now));
+                if map.len() > 4 {
+                    // a few per start is plenty
+                    if let Some(oldest) = map.iter().filter(|x| *x.0 != key).min_by_key(|x| x.1 .1).map(|x| x.0.clone()) {
+                        map.remove(&oldest);
+                    }
+                }
+            }
+            if picks.by_start.len() > MAX_PREFIXES {
+                let mut by_age: Vec<(i64, String)> = picks.by_start.iter().map(|(k, m)| (m.values().map(|v| v.1).max().unwrap_or(0), k.clone())).collect();
+                by_age.sort();
+                for (_, old) in by_age.into_iter().take(picks.by_start.len() - MAX_PREFIXES) {
+                    picks.by_start.remove(&old);
+                }
+            }
+        }
+        self.save_picks();
+    }
+
+    /// A lift for what you usually pick when you type this: big enough to put it first, fading over a few weeks.
+    /// Instant.
+    pub fn pick_boost(&self, query: &str, e: &Entry) -> f64 {
+        let q: String = query.trim().to_lowercase().chars().take(24).collect();
+        if q.is_empty() {
+            return 0.0;
+        }
+        let Some((count, last)) = lock(&self.inner.picks).by_start.get(&q).and_then(|m| m.get(&e.id()).copied()) else { return 0.0 };
+        let fresh = (1.0 - (minutes_now() - last) as f64 / 1440.0 / 45.0).max(0.4);
+        (180.0 + 60.0 * count.min(4) as f64 / 4.0) * fresh
+    }
+
+    /// What you searched for and then ran something, newest first (↑ in the empty box brings them back). Instant.
+    pub fn recent(&self) -> Vec<String> {
+        lock(&self.inner.picks).recent.clone()
+    }
+
+    /// Puts a search at the top of the recent ones. Instant.
+    pub fn searched(&self, query: &str) {
+        let q = query.trim();
+        if q.chars().count() < 2 {
+            return;
+        }
+        {
+            let recent = &mut lock(&self.inner.picks).recent;
+            let lower = q.to_lowercase();
+            recent.retain(|r| r.to_lowercase() != lower);
+            recent.insert(0, q.to_string());
+            recent.truncate(MAX_RECENT);
+        }
+        self.save_picks();
+    }
+
+    /// Instant.
+    pub fn forget_recent(&self) {
+        lock(&self.inner.picks).recent.clear();
+        self.save_picks();
+    }
+
+    /// Back to knowing nothing about you: no picks, no counts (Frequent starts over). Instant.
+    pub fn forget_learned(&self) {
+        lock(&self.inner.picks).by_start.clear();
+        lock(&self.inner.usage).clear();
+        self.save_picks();
+        let _ = std::thread::Builder::new().spawn(|| {
+            let path = pixo_core::paths::data(USAGE_FILE);
+            let _ = std::fs::remove_file(&path);
+            store::delete_backup(&path);
+        });
+    }
+
+    /// Many picks in a row are saved once, 1.2 s after the last (on a thread that sleeps till then).
+    fn save_picks(&self) {
+        let v = self.inner.picks_version.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let inner = self.inner.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            if inner.picks_version.load(Ordering::Acquire) != v {
+                return;
+            }
+            let data = {
+                let picks = lock(&inner.picks);
+                PicksData { picks: picks.by_start.iter().map(|(p, m)| (p.clone(), m.iter().map(|(k, v)| (k.clone(), vec![v.0 as i64, v.1])).collect())).collect(), recent: picks.recent.clone() }
+            };
+            store::save(PICKS_FILE, &data);
+        });
+    }
+}
+
+// ───────────────────────────── building ─────────────────────────────
+
+fn build() -> Vec<Entry> {
+    let mut list = apps();
+    list.extend(SETTINGS_PAGES.iter().map(|&(name, target, words)| Entry::new(name, target, Kind::Setting, Some(words))));
+    list.extend(places());
+    files(&mut list);
+    // one entry per target, apps first
+    let mut seen = HashSet::new();
+    list.retain(|e| seen.insert(e.id().to_lowercase()));
+    list.shrink_to_fit();
+    list
+}
+
+/// Apps: the shell's Apps folder has them all, desktop and Store, with names as the Start menu shows them.
+fn apps() -> Vec<Entry> {
+    let _com = shell::Com::sta(); // the shell's Apps folder is a COM object that wants STA
+    shell::apps().into_iter().filter(|(name, path)| !name.trim().is_empty() && !path.trim().is_empty() && !is_noise(name)).map(|(name, path)| Entry::new(name, format!("shell:AppsFolder\\{path}"), Kind::App, None)).collect()
+}
+
+/// Start menu clutter nobody searches for.
+fn is_noise(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.starts_with("uninstall") || n.contains("readme") || n.ends_with(" help") || n.ends_with(" website") || n.contains("release notes") || n.ends_with(" documentation") || n.ends_with(" manual") || n.ends_with(" license")
+}
+
+fn folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    shell::known_folder(id).filter(|p| p.is_dir())
+}
+
+/// The folders everybody has ("open downloads"), wherever they were moved to.
+fn places() -> Vec<Entry> {
+    let mut list = Vec::new();
+    for (name, id) in [("Downloads", &FOLDERID_Downloads), ("Documents", &FOLDERID_Documents), ("Desktop", &FOLDERID_Desktop), ("Pictures", &FOLDERID_Pictures), ("Music", &FOLDERID_Music), ("Videos", &FOLDERID_Videos)] {
+        if let Some(path) = folder(id) {
+            list.push(Entry::new(name, path.to_string_lossy(), Kind::Folder, Some("Place")));
+        }
+    }
+    list.push(Entry::new("This PC", "shell:MyComputerFolder", Kind::Folder, Some("Place")));
+    list.push(Entry::new("Recycle Bin", "shell:RecycleBinFolder", Kind::Folder, Some("Place")));
+    list
+}
+
+/// Files: recent ones, and the three folders people keep things in.
+fn files(found: &mut Vec<Entry>) {
+    if let Some(recent) = folder(&FOLDERID_Recent) {
+        let mut links: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(recent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+            .filter_map(|e| Some((e.metadata().ok().filter(|m| !m.is_dir())?.modified().ok()?, e.path())))
+            .collect();
+        links.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, path) in links.into_iter().take(150) {
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = stem(&file);
+            // ("report.docx.lnk" is a file; "Projects.lnk" a folder)
+            let kind = if stem(name).len() == name.len() { Kind::Folder } else { Kind::File };
+            found.push(Entry::new(name, path.to_string_lossy(), kind, Some("Recent")));
+        }
+    }
+    for (id, label) in [(&FOLDERID_Downloads, "Downloads"), (&FOLDERID_Desktop, "Desktop"), (&FOLDERID_Documents, "Documents")] {
+        if let Some(dir) = folder(id) {
+            walk(&dir, label, 0, found);
+        }
+    }
+}
+
+/// Two levels deep, at most 1500 things per folder, no hidden or system files.
+fn walk(dir: &Path, label: &str, depth: u32, into: &mut Vec<Entry>) {
+    let Ok(list) = std::fs::read_dir(dir) else { return };
+    for e in list.flatten().take(1500) {
+        let Ok(meta) = e.metadata() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if meta.file_attributes() & (0x2 | 0x4) != 0 || name.starts_with('.') {
+            continue;
+        }
+        let path = e.path();
+        if meta.is_dir() {
+            into.push(Entry::new(name.as_str(), path.to_string_lossy(), Kind::Folder, Some(label)));
+            if depth < 1 {
+                walk(&path, &format!("{label} › {name}"), depth + 1, into);
+            }
+        } else if !is_junk(&name, false) {
+            into.push(Entry::new(name, path.to_string_lossy(), Kind::File, Some(label)));
+        }
+    }
+}
+
+/// The settings pages people look for: name, what opens it, and other words for it.
+const SETTINGS_PAGES: [(&str, &str, &str); 23] = [
+    ("Bluetooth & devices", "ms-settings:bluetooth", "bluetooth headphones mouse"),
+    ("Wi-Fi", "ms-settings:network-wifi", "wifi wireless internet network"),
+    ("Display", "ms-settings:display", "screen resolution scale brightness monitor"),
+    ("Night light", "ms-settings:nightlight", "blue light"),
+    ("Sound", "ms-settings:sound", "audio speakers microphone volume"),
+    ("Battery & power", "ms-settings:powersleep", "power sleep battery saver energy"),
+    ("Apps", "ms-settings:appsfeatures", "uninstall installed programs"),
+    ("Startup apps", "ms-settings:startupapps", "start with windows boot"),
+    ("Notifications", "ms-settings:notifications", "alerts do not disturb"),
+    ("Personalization", "ms-settings:personalization", "wallpaper background colors theme"),
+    ("Windows Update", "ms-settings:windowsupdate", "updates upgrade"),
+    ("Storage", "ms-settings:storagesense", "disk space cleanup"),
+    ("Mouse", "ms-settings:mousetouchpad", "pointer cursor"),
+    ("Touchpad", "ms-settings:devices-touchpad", "gestures trackpad"),
+    ("Keyboard & language", "ms-settings:regionlanguage", "input layout language"),
+    ("Printers & scanners", "ms-settings:printers", "print"),
+    ("Accounts", "ms-settings:yourinfo", "user profile sign in"),
+    ("Privacy & security", "ms-settings:privacy", "camera microphone location permissions"),
+    ("Date & time", "ms-settings:dateandtime", "clock timezone"),
+    ("Gaming", "ms-settings:gaming-gamebar", "game bar xbox"),
+    ("Control Panel", "control.exe", "control panel classic"),
+    ("Task Manager", "taskmgr.exe", "processes performance kill"),
+    ("Device Manager", "devmgmt.msc", "drivers hardware"),
+];
+
+// ───────────────────────────── matching ─────────────────────────────
+
+/// A score with what's known about the user added (`bonus`: habit, picks…, 450 at most). An exact name wins across
+/// sections, even against a habitual or recent fuzzy match. Instant.
+pub fn ranked(e: &Entry, terms: &str, score: f64, bonus: f64) -> f64 {
+    if score <= 0.0 {
+        return 0.0;
+    }
+    if e.key == fold(terms.trim()) {
+        return 2000.0 + score;
+    }
+    score + bonus.min(450.0)
+}
+
+/// How well a query fits a name: the whole name first, then the start of a word, then the initials ("vsc" →
+/// Visual Studio Code), then inside a word, then the letters in order. 0 means no match. Instant (well under a
+/// microsecond for most names; nothing is allocated unless the query has capitals or accents).
+pub fn score(query: &str, e: &Entry) -> f64 {
+    let q = fold(query.trim()); // accents don't matter: "resume" finds "Résumé"
+    let (q, k) = (q.as_ref(), e.key.as_str());
+    if q.is_empty() {
+        return 0.0;
+    }
+    let len = |s: &str| s.chars().count() as f64;
+    let q_len = q.chars().count();
+    let mut s = if k == q {
+        1000.0
+    } else if k.starts_with(q) {
+        800.0 - (len(k) - q_len as f64).min(100.0)
+    } else if word_start(k, q) {
+        650.0 - len(k).min(100.0)
+    } else if q_len >= 2 && (e.initials.starts_with(q) || key_initials(k).starts_with(q)) {
+        600.0 // "vsc", "ic" (InvoiceCalc)
+    } else if let Some(at) = k.find(q) {
+        450.0 - len(&k[..at])
+    } else if let Some(all) = Some(q).filter(|q| q.contains(' ')).map(|q| all_words(k, &e.initials, q)).filter(|a| *a > 0.0) {
+        all // words in any order: "notch dynamic"
+    } else if e.kind == Kind::Setting && e.detail.as_deref().is_some_and(|d| d.contains(q)) {
+        420.0
+    } else if (4..=64).contains(&q_len) && matches!(e.kind, Kind::App | Kind::Setting) && near(k, q) {
+        330.0
+    } else if q_len >= 3 && !q.contains(' ') && in_order(k, q) {
+        200.0 - len(k).min(100.0) // a typo: "spotfy", "dicord"
+    } else {
+        return 0.0;
+    };
+    // apps and settings matter more than files of the same name
+    s += match e.kind {
+        Kind::App => 60.0,
+        Kind::Setting => 30.0,
+        Kind::Folder => 5.0,
+        Kind::File => 0.0,
+    };
+    s
+}
+
+/// Every word typed is in the name (any order): 520 when each starts a word, 400 when they're only inside.
+fn all_words(k: &str, initials: &str, q: &str) -> f64 {
+    let mut starts = true;
+    for w in q.split(' ').filter(|w| !w.is_empty()) {
+        if k.starts_with(w) || word_start(k, w) {
+            continue;
+        }
+        if k.contains(w) || initials.starts_with(w) {
+            starts = false;
+            continue;
+        }
+        return 0.0;
+    }
+    if starts {
+        520.0
+    } else {
+        400.0
+    }
+}
+
+fn word_start(k: &str, q: &str) -> bool {
+    let mut prev: Option<char> = None;
+    for (i, c) in k.char_indices() {
+        if prev.is_some_and(|p| !p.is_alphanumeric()) && k[i..].starts_with(q) {
+            return true;
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+fn key_initials(k: &str) -> String {
+    let mut out = String::new();
+    let mut prev = ' ';
+    for c in k.chars() {
+        if c.is_alphanumeric() && !prev.is_alphanumeric() {
+            out.push(c);
+        }
+        prev = c;
+    }
+    out
+}
+
+/// A word in the name that's one slip away from what was typed (two for long words).
+fn near(k: &str, q: &str) -> bool {
+    let (k, q): (Vec<char>, Vec<char>) = (k.chars().collect(), q.chars().collect());
+    let max = if q.len() >= 8 { 2 } else { 1 };
+    let mut table = Vec::new();
+    for i in 0..k.len() {
+        if i > 0 && k[i - 1].is_alphanumeric() {
+            continue;
+        }
+        for len in q.len() - max..=q.len() + max {
+            if len > 0 && i + len <= k.len() && distance(&k[i..i + len], &q, &mut table) <= max {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Edits between two short strings, a swap of neighbours counting as one.
+fn distance(a: &[char], b: &[char], d: &mut Vec<usize>) -> usize {
+    let (n, m) = (a.len(), b.len());
+    let w = m + 1;
+    d.clear();
+    d.resize((n + 1) * w, 0);
+    for i in 0..=n {
+        d[i * w] = i;
+    }
+    for (j, cell) in d.iter_mut().enumerate().take(m + 1) {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[(i - 1) * w + j] + 1).min(d[i * w + j - 1] + 1).min(d[(i - 1) * w + j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[(i - 2) * w + j - 2] + 1);
+            }
+            d[i * w + j] = v;
+        }
+    }
+    d[n * w + m]
+}
+
+fn in_order(k: &str, q: &str) -> bool {
+    let mut want = q.chars().peekable();
+    for c in k.chars() {
+        if want.peek() == Some(&c) {
+            want.next();
+        }
+    }
+    want.peek().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str) -> Entry {
+        Entry::new(name, format!("shell:AppsFolder\\{name}"), Kind::App, None)
+    }
+
+    fn file(name: &str) -> Entry {
+        Entry::new(name, format!("C:\\x\\{name}"), Kind::File, Some("Documents"))
+    }
+
+    #[test]
+    fn scores() {
+        let code = app("Visual Studio Code");
+        assert_eq!(score("visual studio code", &code), 1060.0);
+        assert_eq!(score("Visual", &code), 800.0 - 12.0 + 60.0);
+        assert_eq!(score("studio", &code), 650.0 - 18.0 + 60.0);
+        assert_eq!(score("vsc", &code), 660.0); // initials
+        assert_eq!(score("isual", &code), 450.0 - 1.0 + 60.0);
+        assert_eq!(score("code visual", &code), 580.0); // words in any order, each starting a word
+        assert_eq!(score("code isual", &code), 460.0);
+        assert_eq!(score("vizual", &code), 390.0); // one slip away
+        assert_eq!(score("vslstdcd", &code), 200.0 - 18.0 + 60.0); // the letters in order
+        assert_eq!(score("xyz", &code), 0.0);
+        assert_eq!(score("  ", &code), 0.0);
+        // accents and capitals don't matter
+        assert_eq!(score("resume", &file("Résumé.pdf")), 800.0 - 4.0);
+        assert_eq!(score("ic", &file("InvoiceCalc.xlsx")), 600.0); // CamelCase humps
+        // a typo finds an app, not a file
+        assert_eq!(score("spotfy", &app("Spotify")), 390.0);
+        assert_eq!(score("sptfy", &file("Spotify.txt")), 200.0 - 11.0);
+        assert_eq!(score("dicsord", &app("Discord")), 390.0); // a swap of neighbours is one slip
+        let bt = Entry::new("Bluetooth & devices", "ms-settings:bluetooth", Kind::Setting, Some("bluetooth headphones mouse"));
+        assert_eq!(score("headphones", &bt), 450.0);
+        assert_eq!(score("x", &Entry::new("X", "x", Kind::Folder, None)), 1005.0);
+    }
+
+    #[test]
+    fn exact_names_win() {
+        let e = app("Notes");
+        assert_eq!(ranked(&e, " NOTES ", 1060.0, 9999.0), 3060.0);
+        assert_eq!(ranked(&e, "note", 795.0, 9999.0), 1245.0);
+        assert_eq!(ranked(&e, "note", 795.0, 20.0), 815.0);
+        assert_eq!(ranked(&e, "zzz", 0.0, 500.0), 0.0);
+    }
+
+    #[test]
+    fn noise_and_names() {
+        assert!(is_noise("Uninstall Foo") && is_noise("Foo Help") && is_noise("Foo README") && is_noise("Bar release notes 2") && !is_noise("Helper") && !is_noise("Notes"));
+        let e = file("Budget 2026.xlsx");
+        assert_eq!((e.key.as_str(), e.initials.as_str(), e.id().as_str()), ("budget 2026.xlsx", "b2", "File|C:\\x\\Budget 2026.xlsx"));
+        assert_eq!(distance(&['a', 'b'], &['b', 'a'], &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn learns_in_memory() {
+        // (nothing here saves: only `picked`, `used` and the like write, to this copy's own data folder)
+        let index = LauncherIndex::with(HashMap::new(), Picks::default(), pixo_core::no_wake());
+        let (chrome, chess) = (app("Chrome"), app("Chess"));
+        assert_eq!(index.pick_boost("ch", &chrome), 0.0);
+        {
+            let mut picks = lock(&index.inner.picks);
+            picks.by_start.entry("ch".into()).or_default().insert(chrome.id(), (2, minutes_now()));
+            picks.by_start.entry("ch".into()).or_default().insert(chess.id(), (9, minutes_now() - 100 * 1440));
+        }
+        assert_eq!(index.pick_boost(" CH ", &chrome), 210.0);
+        assert_eq!(index.pick_boost("ch", &chess), 240.0 * 0.4); // faded, never below 40%
+        assert_eq!(index.pick_boost("c", &chrome), 0.0);
+        lock(&index.inner.usage).insert(chrome.id().to_lowercase(), (3, minutes_now()));
+        assert!((index.habit(&chrome) - (4f64.ln() * 18.0 + 14.0)).abs() < 0.01 && index.habit(&chess) == 0.0);
+        *lock(&index.inner.entries) = Arc::new(vec![chess.clone(), chrome.clone()]);
+        assert_eq!(index.favourites(5, &[]), [chrome.clone()]);
+        assert!(index.favourites(5, &[chrome.target.clone()]).is_empty());
+    }
+
+    /// Builds the real list. Counts and time only.
+    #[test]
+    #[ignore]
+    fn probe_build() {
+        let t = std::time::Instant::now();
+        let list = build();
+        let count = |k: Kind| list.iter().filter(|e| e.kind == k).count();
+        let bytes: usize = list.iter().map(|e| std::mem::size_of::<Entry>() + e.name.capacity() + e.target.capacity() + e.key.capacity() + e.initials.capacity() + e.detail.as_ref().map_or(0, String::capacity)).sum();
+        println!("launcher build: {} ms, {} apps, {} files, {} folders, {} settings, ~{} KB", t.elapsed().as_millis(), count(Kind::App), count(Kind::File), count(Kind::Folder), count(Kind::Setting), bytes / 1024);
+        assert!(count(Kind::App) > 10 && count(Kind::Setting) == 23);
+        assert!(list.iter().filter(|e| e.kind == Kind::App).all(|e| !e.target.contains("::{")), "an app's target is its id or path, not a shell namespace path");
+        let t = std::time::Instant::now();
+        let hits = list.iter().filter(|e| score("set", e) > 0.0).count();
+        println!("launcher score pass over {} entries: {} µs, {hits} hits", list.len(), t.elapsed().as_micros());
+    }
+}

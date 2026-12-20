@@ -1,0 +1,1784 @@
+//! What the notch shows: its body, and inside it the status line, the pages and the page bar.
+
+use pixo_core::settings::Settings;
+use pixo_core::time::{local_now, LocalTime};
+use pixo_kit::{pages, Cmd, Cx, Page, Theme, PAGE_H, PAGE_W};
+use pixo_ui::{id, mix, pt, rect, stop, white, Color, Cursor, Ease, Paint, Rect, Size, Spring, SpringStyle, Stroke, TextStyle, Ui, LEFT};
+
+use crate::shape::{self, Bend, ClosedStyle, Mode, Shape, Sizes};
+
+use crate::island::Style as Island;
+
+const STATUS_H: f32 = 34.0;
+
+#[derive(Default)]
+struct PageWheel {
+    last: f64,
+    sum: f32,
+    stepped: bool,
+}
+impl PageWheel {
+    fn step(&mut self, delta: f32, now: f64) -> Option<i32> {
+        if delta == 0. { return None; }
+        if now - self.last > 0.22 || (self.stepped && self.sum.signum() != delta.signum()) {
+            self.sum = 0.;
+            self.stepped = false;
+        }
+        self.last = now;
+        if self.stepped { return None; }
+        self.sum += delta;
+        if self.sum.abs() < 100. / 120. { return None; }
+        self.stepped = true;
+        Some(if self.sum > 0. { 1 } else { -1 })
+    }
+}
+
+#[test]
+fn wheel_keeps_one_step_per_gesture_and_reverses_immediately() {
+    let mut wheel = PageWheel::default();
+    assert_eq!(wheel.step(0.45, 0.), None);
+    assert_eq!(wheel.step(0.45, 0.1), Some(1));
+    assert_eq!(wheel.step(1., 0.2), None);
+    assert_eq!(wheel.step(1., 0.35), None);
+    assert_eq!(wheel.step(-1., 0.4), Some(-1));
+    assert_eq!(wheel.step(-1., 0.65), Some(-1));
+}
+const EAR: f32 = 10.0;
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// A page nobody has built yet: its name, so the shell can be used whole.
+struct Blank(usize);
+
+impl Page for Blank {
+    fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        ui.cv.text(pages::GLYPHS[self.0], rect(r.x, r.cy() - 30.0, r.w, 30.0), &TextStyle::icon(22.0, cx.th.faint));
+        let name = if self.0 == 0 { "Home" } else { pages::NAMES[self.0] };
+        ui.cv.text(name, rect(r.x, r.cy() + 4.0, r.w, 18.0), &cx.th.text_dim(12.0).center());
+    }
+}
+
+/// What the notch shows from the PC, read from the services by the shell (plain data: a picture of the
+/// notch can be drawn from made-up values).
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    pub saver: bool,
+    /// 0..1 and whether it charges; None on a PC without a battery.
+    pub battery: Option<(f32, bool)>,
+    pub cpu: Option<f32>,
+    pub song: Option<Song>,
+    /// How loud the PC plays right now, 0..1 (drives the little bars beside the song).
+    pub level: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Song {
+    pub playing: bool,
+    pub art: Option<std::sync::Arc<Vec<u8>>>,
+    pub art_serial: u64,
+    pub track_serial: u64,
+    pub accent: [u8; 3],
+}
+
+pub struct Notice {
+    pub app_icon: Option<pixo_ui::Image>,
+    pub glyph: String,
+    pub title: String,
+    pub sub: String,
+    pub until: f64,
+    pub toast: Option<u32>,
+    pub action: Option<crate::device_feedback::Action>,
+    pub clicked: bool,
+}
+
+pub struct View {
+    pub notice: Option<Notice>,
+    pub settings: Settings,
+    pub th: Theme,
+    pub sizes: Sizes,
+    pub mode: Mode,
+    pub bend: Bend,
+    pub shape: Shape,
+    pub live: Live,
+    pub line_progress: Option<(f32, f64)>,
+    pub line_head: pixo_media::playhead::Playhead,
+    pub game: Option<crate::game::Overlay>,
+    art: Option<(u64, Option<pixo_ui::Image>)>,
+    meter_bars: [Spring; 5],
+    meter_time: Option<f64>,
+    ambient_key: Option<&'static str>,
+    pub face: crate::face::Reactions,
+    greeting: Option<(i32, u32, u32, f64)>,
+    parts_turn_at: f64,
+    parts_turn: usize,
+    pages: Vec<Box<dyn Page>>,
+    /// The pages you can reach, in your order (page numbers).
+    pub order: Vec<usize>,
+    bar: Vec<usize>,
+    picker: pixo_page_settings::PagePicker,
+    pub launcher: bool,
+    grip_origin: Option<f32>,
+    pub shortcut_taken: bool,
+    quick: crate::quick_bar::QuickBar,
+    /// The page shown (a page number).
+    pub page: usize,
+    pub page_changed: bool,
+    // Call timestamps and manual navigation both use Windows uptime. Reading
+    // on_call alone on every hover would repeatedly hijack the user's page.
+    last_manual_ms: u64,
+    offered_call_ms: Option<u64>,
+    page_from: usize,
+    // On a third selection keep the outgoing strip intact until its trailing
+    // edge leaves the viewport. Only two pages are ever visible or drawn.
+    page_tail: usize,
+    page_dir: f32,
+    page_progress: Spring,
+    wheel_gesture: PageWheel,
+    bar_down: bool,
+    pub cmds: Vec<Cmd>,
+    pub menu: pixo_kit::Menu,
+    /// 1 while the closed notch floats under the screen's edge, 0 joined to it.
+    float: Spring,
+    /// Time scale only for the shell opening or closing. The original spring
+    /// constants and the rest of the page's animation clock stay untouched.
+    shell_speed: f32,
+    /// 0 when the notch has stepped out of the way (a fullscreen app), 1 when shown.
+    pub shown: bool,
+    /// The pointer is right under the closed notch: it turns nearly clear so what's beneath can be clicked.
+    pub dodged: bool,
+    /// A sideways nudge of the whole notch, in pixels (a shake, a bump at the last page).
+    pub nudge: Spring,
+    theme_hour: u32,
+    display: Size,
+}
+
+impl View {
+    pub fn new(mut settings: Settings) -> View {
+        let now = local_now();
+        let th = Theme::from_settings(&settings, now.hour);
+        let sizes = Sizes::from(&settings);
+        let bend = Bend::default();
+        let mode = base_style_mode(&sizes);
+        let (t, _) = shape::target(mode, &sizes, &bend);
+        let island=Island::of(&settings.island_style,mode);
+        let t=island.footprint(mode,&bend,t);
+        let order = visible_order(&settings);
+        if !order.contains(&settings.last_page) { settings.last_page = pages::HOME; }
+        let page = settings.last_page;
+        let floating = sizes.style != ClosedStyle::Notch && island == Island::Classic;
+        View {
+            display: pixo_ui::size(0., 0.),
+            bar: pixo_page_settings::bar_pages(&settings, th.is_neon()),
+            picker: Default::default(),
+            launcher: false,
+            grip_origin: None,
+            shortcut_taken: false,
+            quick: Default::default(),
+            pages: (0..pages::COUNT).map(|n| Box::new(Blank(n)) as Box<dyn Page>).collect(),
+            settings,
+            th,
+            sizes,
+            mode,
+            bend,
+            shape: Shape::new(t),
+            notice: None,
+            live: Live::default(),
+            line_progress: None,
+            line_head: Default::default(),
+            game: None,
+            art: None,
+            meter_bars: [Spring::new(3.); 5],
+            meter_time: None,
+            ambient_key: None,
+            face: Default::default(),
+            greeting: None,
+            parts_turn_at: 0.0,
+            parts_turn: 0,
+            page_changed: false,
+            last_manual_ms: 0,
+            offered_call_ms: None,
+            page_from: page,
+            page_tail: page,
+            page_dir: 1.,
+            page_progress: Spring::new(1.0),
+            wheel_gesture: PageWheel::default(),
+            bar_down: false,
+            order,
+            page,
+            cmds: Vec::new(),
+            menu: pixo_kit::Menu::default(),
+            shell_speed: 1.,
+            float: Spring::new(if floating { 1.0 } else { 0.0 }),
+            shown: true,
+            dodged: false,
+            nudge: Spring::new(0.0),
+            theme_hour: now.hour,
+        }
+    }
+
+    /// Puts a real page in place of the blank one.
+    // A closed notch always targets the shelf, even if it remembers Toolbox.
+    pub fn drop_destination(&self) -> Option<usize> {
+        if !self.shown || self.settings.locked || self.mode == Mode::Game { return None; }
+        if self.mode == Mode::Expanded && !self.launcher
+            && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD)
+        {
+            return self.order.contains(&self.page).then_some(self.page);
+        }
+        (self.settings.shelf_drop && self.order.contains(&pages::CLIPBOARD)).then_some(pages::CLIPBOARD)
+    }
+
+    pub fn receive_drop(&mut self, page: usize, payload: crate::transfer::Payload) {
+        if !self.go_page(page) { return; }
+        match payload {
+            crate::transfer::Payload::Files(files) => self.pages[page].drop_files(files, None),
+            crate::transfer::Payload::Text(text) => self.pages[page].drop_files(Vec::new(), Some(text)),
+        }
+    }
+
+    /// Service wakes also arrive for background tasks with no visible effect.
+    pub fn update_live(&mut self, next: Live) -> bool {
+        let previous = std::mem::replace(&mut self.live, next);
+        if self.live.song.is_none() { self.art = None; }
+        if previous.saver != self.live.saver && self.settings.eco_on_battery { return true; }
+        match self.mode {
+            Mode::Expanded | Mode::Drop | Mode::Osd => true,
+            Mode::Activity | Mode::Slim | Mode::Game => false,
+            Mode::Media => {
+                let key = |song: &Song| (song.playing, song.art_serial, song.track_serial, song.accent);
+                previous.song.as_ref().map(key) != self.live.song.as_ref().map(key)
+            }
+            Mode::Idle => self.settings.closed_parts.iter().any(|part| match part.as_str() {
+                "battery" => previous.battery != self.live.battery,
+                "cpu" => previous.cpu.map(f32::round) != self.live.cpu.map(f32::round),
+                _ => false,
+            }),
+        }
+    }
+
+    pub fn release_graphics(&mut self) {
+        self.art = None;
+        if let Some(n)=&mut self.notice {n.app_icon=None;}
+        self.release_page_graphics();
+    }
+
+    pub fn release_page_graphics(&mut self) {
+        for page in &mut self.pages {
+            page.release_graphics();
+        }
+    }
+
+    pub fn start_timer(&mut self, seconds:u64)->bool {self.pages[pages::TOOLS].start_timer(seconds)}
+    pub fn timer_action(&mut self) -> Option<Cmd> { self.pages[pages::TOOLS].timed_action(&self.settings) }
+
+    pub fn background(&mut self) {
+        for page in &mut self.pages {
+            page.background(&mut self.settings);
+        }
+    }
+
+    pub fn open_battery(&mut self) -> bool {
+        if !self.order.contains(&pages::HARDWARE) { return false; }
+        // Select before shown() so a previously open alert log isn't marked read.
+        self.pages[pages::HARDWARE].open_section("battery", &self.settings);
+        self.go_page(pages::HARDWARE)
+    }
+
+    pub fn open_preferences(&mut self, section: &str) {
+        if self.go_page(pages::SETTINGS) {
+            self.pages[pages::SETTINGS].open_section(section, &self.settings);
+        }
+    }
+
+    pub fn set_page(&mut self, number: usize, page: Box<dyn Page>) {
+        if number < self.pages.len() {
+            self.pages[number] = page;
+        }
+    }
+
+    /// Settings changed: the theme, the sizes and the pages follow.
+    pub fn apply_settings(&mut self) {
+        self.theme_hour = local_now().hour;
+        self.th = Theme::from_settings(&self.settings, self.theme_hour);
+        self.sizes = Sizes::from(&self.settings);
+        self.fit_panel(self.display);
+        self.order = visible_order(&self.settings);
+        self.bar = pixo_page_settings::bar_pages(&self.settings, self.th.is_neon());
+        if !self.order.contains(&self.settings.last_page) {
+            self.settings.last_page = pages::HOME;
+            self.page_changed = true;
+        }
+        if !self.order.contains(&self.page) {
+            self.go_page(self.settings.last_page);
+        }
+        if !self.order.contains(&self.page_from) || !self.order.contains(&self.page_tail) {
+            self.snap_page(self.page);
+        }
+        if self.mode == Mode::Idle || self.mode == Mode::Slim {
+            self.mode = base_style_mode(&self.sizes);
+        }
+        self.retarget();
+    }
+
+    pub fn fit_panel(&mut self, display: Size) {
+        self.display = display;
+        let k = pixo_page_settings::shape_prefs::panel_scale(&self.settings.panel_size,
+            display.w as f64, display.h as f64, (shape::EXPANDED.w as f64, shape::EXPANDED.h as f64)) as f32;
+        if self.sizes.k != k {
+            self.sizes.k = k;
+            self.retarget();
+        }
+    }
+
+    pub fn resume_chat(&mut self){
+        self.picker.close();
+        self.menu.close();
+        self.launcher=true;
+        let mut cx=Cx{th:&self.th,settings:&mut self.settings,cmds:&mut self.cmds,menu:&mut self.menu,current:true};
+        self.pages[pages::SEARCH].resume_chat(&mut cx);
+        self.retarget();
+    }
+    pub fn open_launcher(&mut self) {
+        self.picker.close();
+        self.menu.close();
+        self.launcher = true;
+        let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
+        self.pages[pages::SEARCH].launch_search(&mut cx);
+        self.retarget();
+    }
+
+    /// Automatic call routing is temporary. A manual choice in this session still wins.
+    pub fn prepare_call_page(&mut self, started_ms: u64) {
+        if self.mode == Mode::Expanded || !self.settings.calls_open_on_call
+            || !self.order.contains(&pages::CALLS)
+            || started_ms <= self.last_manual_ms
+            || self.offered_call_ms == Some(started_ms)
+        {
+            return;
+        }
+        self.offered_call_ms = Some(started_ms);
+        self.snap_page(pages::CALLS);
+    }
+
+    /// A toast opens a temporary page. Preserve the user's last manual page.
+    pub fn prepare_alert_page(&mut self, page:usize) -> bool {
+        if !self.order.contains(&page) || !self.mode.is_base() { return false; }
+        self.snap_page(page);
+        true
+    }
+
+    /// Reply on a toast is the user's own click: with the notch already open it goes to Flow like any page change
+    /// (before, the click did nothing there).
+    pub fn reply_page(&mut self) -> bool {
+        if self.mode.is_base() { self.prepare_alert_page(pages::FLOW) } else { self.go_page(pages::FLOW) }
+    }
+
+    pub fn focus_reply(&mut self, entry_id:&str)->bool {
+        self.page == pages::FLOW && self.pages[pages::FLOW].open_reply(entry_id)
+    }
+
+    pub(crate) fn snap_page(&mut self, page: usize) {
+        self.page = page;
+        self.page_from = page;
+        self.page_tail = page;
+        self.page_progress.snap(1.0);
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        let was_open = self.mode == Mode::Expanded;
+        self.mode = mode;
+        if was_open {
+            self.wheel_gesture = PageWheel::default();
+            if self.launcher {
+                self.launcher = false;
+                if self.page != pages::SEARCH { self.pages[pages::SEARCH].hidden(); }
+            }
+            self.picker.close();
+            self.menu.close();
+            self.pages[self.page].hidden();
+            self.snap_page(self.settings.last_page);
+        }
+        if mode == Mode::Expanded {
+            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
+            self.pages[self.page].shown(&mut cx);
+        }
+        self.retarget();
+        if was_open || mode == Mode::Expanded {
+            // Playback rate relative to the original motion at the General defaults.
+            let (reference, seconds) = if mode == Mode::Expanded {
+                (0.35, self.settings.notch_open_seconds)
+            } else {
+                (0.25, self.settings.notch_close_seconds)
+            };
+            self.shell_speed = (reference / seconds.clamp(0.1, 2.)) as f32;
+        }
+    }
+
+    fn advance_shell(&mut self, dt: f32) -> bool {
+        let scaled = dt * self.shell_speed;
+        let moving = self.shape.step(scaled) | !self.float.step_fine(scaled);
+        if !moving {
+            self.shell_speed = 1.;
+        }
+        moving
+    }
+
+    /// Aims the body at what the mode and the pointer ask for now.
+    pub fn retarget(&mut self) {
+        self.bend.open_h = if self.mode != Mode::Expanded { 0. }
+            else if self.full_chat() { shape::EXPANDED.h + self.chat_extra() }
+            else if self.launcher { shape::EXPANDED.h }
+            else { STATUS_H + self.pages[self.page].height() + (shape::EXPANDED.h - STATUS_H - PAGE_H) };
+        let (t, style) = shape::target(self.mode, &self.sizes, &self.bend);
+        let island=Island::of(&self.settings.island_style,self.mode);
+        let t=island.footprint(self.mode,&self.bend,t);
+        self.shape.go(self.mode, t, style, self.th.quiet);
+        let floats = island==Island::Classic && self.sizes.style != ClosedStyle::Notch && !matches!(self.mode, Mode::Expanded | Mode::Drop);
+        self.float.style(SpringStyle::Close);
+        self.float.target = if floats { 1.0 } else { 0.0 };
+    }
+
+    pub fn picker_open(&self) -> bool {
+        self.mode == Mode::Expanded && !self.launcher && self.pages[self.page].picker_open()
+    }
+
+    pub fn full_chat(&self) -> bool {
+        self.mode==Mode::Expanded && (self.launcher || self.page==pages::SEARCH)
+            && self.pages[pages::SEARCH].full_chat()
+    }
+
+    pub fn chat_limit(&self) -> f32 {
+        (self.display.h * 0.60 / self.sizes.k.max(0.1) - shape::EXPANDED.h).max(0.)
+    }
+
+    fn chat_extra(&self) -> f32 {
+        (self.settings.ai_chat_extra as f32).clamp(0.,self.chat_limit())
+    }
+
+    fn chat_grip(&mut self,ui:&mut Ui,panel:Rect) {
+        let area=rect(panel.cx()-45.,panel.bottom()-13.,90.,12.);
+        let hit=ui.drag_interact(id("chat.height"),area);
+        let lit=hit.hovered || hit.held;
+        if lit { ui.cursor(pixo_ui::Cursor::SizeNS); }
+        ui.tip(&hit,area,"Drag to resize · Double-click to reset");
+        ui.cv.fill_rrect(rect(area.cx()-20.,area.cy()-2.,40.,4.),2.,
+            if lit {self.th.accent}else{self.th.ink.a(0.27)});
+        if hit.double_clicked {
+            self.grip_origin=None;
+            self.settings.ai_chat_extra=0.;
+            self.cmds.push(Cmd::SettingsChanged);
+            self.retarget();
+            ui.animate();
+        } else if hit.pressed {
+            self.grip_origin=Some(self.chat_extra());
+        }
+        if let Some(start)=self.grip_origin {
+            if hit.held || hit.released {
+                let extra=(start+hit.drag_total.y).round().clamp(0.,self.chat_limit());
+                if extra != self.chat_extra() {
+                    self.settings.ai_chat_extra=extra as f64;
+                    self.retarget();
+                    self.shape.h.snap(self.shape.h.target);
+                    ui.animate();
+                }
+            }
+            if !hit.held {
+                self.grip_origin=None;
+                if self.chat_extra()!=start { self.cmds.push(Cmd::SettingsChanged); }
+            }
+        }
+    }
+
+    fn page_layers(&self) -> [(usize, f32); 2] {
+        let p = self.page_progress.value.clamp(-1.0, 1.0);
+        let dir = self.page_dir;
+        if p < 0. {
+            [(self.page_tail, -(1. + p) * dir), (self.page_from, -p * dir)]
+        } else {
+            [(self.page_from, -p * dir), (self.page, (1. - p) * dir)]
+        }
+    }
+
+    fn start_page_motion(&mut self, target: usize) {
+        let [a, b] = self.page_layers();
+        let dir = if self.pos_of(target) > self.pos_of(self.page) { 1. } else { -1. };
+        let (from, tail, progress, direction) = if a.1.abs() >= 1. || b.1.abs() >= 1. {
+            let visible = if a.1.abs() < 1. { a.0 } else { b.0 };
+            (visible, visible, if visible == target { 1. } else { 0. }, dir)
+        } else if target == a.0 || target == b.0 {
+            // Reverse toward the actual location, even when the original
+            // jump skipped pages or the bar order changed in flight.
+            let (to, other) = if target == a.0 { (a, b) } else { (b, a) };
+            (other.0, other.0, 1. - to.1.abs(), to.1.signum())
+        } else {
+            let (lead, trail) = if a.1 * dir > 0. { (a, b) } else { (b, a) };
+            (lead.0, trail.0, -lead.1.abs(), dir)
+        };
+        let speed = self.page_progress.velocity * self.page_dir * direction;
+        self.page_from = from;
+        self.page_tail = tail;
+        self.page_dir = direction;
+        // C# uses critical damping. The previous velocity follows a reversal,
+        // bounded to keep the outer edge of the strip inside the viewport.
+        self.page_progress.configure(0.25, 1.);
+        self.page_progress.value = progress;
+        self.page_progress.velocity = if progress == 0. || progress == 1. { 0. } else {
+            let room = if progress < 0. { 1. + progress } else { progress };
+            speed.clamp(-24. * room, 24. * (1. - progress))
+        };
+        self.page_progress.target = 1.;
+    }
+
+    fn pos_of(&self, page: usize) -> usize {
+        self.order.iter().position(|p| *p == page).unwrap_or(0)
+    }
+
+    /// Shows a page (by number). `false` if it isn't one you can reach.
+    pub fn go_page(&mut self, page: usize) -> bool {
+        if !self.order.contains(&page) { return false; }
+        self.last_manual_ms = pixo_core::time::tick_ms();
+        if self.settings.last_page != page {
+            self.settings.last_page = page;
+            self.page_changed = true;
+        }
+        if page == self.page { return true; }
+        self.pages[self.page].hidden();
+        self.cmds.push(Cmd::HoldOpen(false));
+        self.cmds.push(Cmd::WantKeyboard(false));
+        self.start_page_motion(page);
+        self.page = page;
+        if self.mode == Mode::Expanded {
+            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
+            self.pages[page].shown(&mut cx);
+        }
+        self.retarget();
+        true
+    }
+
+    /// The next (+1) or previous (−1) page; a small bump at either end.
+    pub fn turn_page(&mut self, dir: i32) {
+        let at = self.pos_of(self.page) as i32 + dir;
+        if at < 0 || at >= self.order.len() as i32 {
+            self.nudge.style(SpringStyle::Pop);
+            self.nudge.velocity += -(dir as f32) * 120.0;
+            return;
+        }
+        self.go_page(self.order[at as usize]);
+    }
+
+    /// The body's box in the window right now (window width `win_w`).
+    pub fn body(&self, win_w: f32) -> Rect {
+        let (w, h) = (self.shape.w.value, self.shape.h.value);
+        rect(win_w / 2.0 - w / 2.0 + self.nudge.value, self.sizes.gap * self.float.value, w, h)
+    }
+
+    /// Where the body is heading (hover tests use this, so they don't chase a moving shape).
+    pub fn body_target(&self, win_w: f32) -> Rect {
+        let (w, h) = (self.shape.w.target, self.shape.h.target);
+        rect(win_w / 2.0 - w / 2.0, self.sizes.gap * self.float.target, w, h)
+    }
+
+    pub fn reduce_motion(&self, windows_motion: bool) -> bool {
+        !windows_motion || (self.settings.eco_on_battery && self.live.saver)
+    }
+
+    pub fn meter_active(&self, reduced: bool) -> bool {
+        self.mode == Mode::Media && self.shown && !reduced && self.settings.animated_visualizer
+            && self.live.song.as_ref().is_some_and(|s| s.playing)
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, win: Size) {
+        if ui.st.reduce_motion {
+            self.shape.snap(shape::Target { w: self.shape.w.target, h: self.shape.h.target, r: self.shape.r.target });
+            self.float.snap(self.float.target);
+            self.nudge.snap(0.0);
+            self.page_progress.snap(1.0);
+        }
+        let dt = ui.st.dt;
+        let speed = self.shell_speed;
+        let moving = self.advance_shell(dt) | !self.nudge.step(dt);
+        if moving {
+            ui.animate();
+        }
+        let now = local_now();
+        if now.hour != self.theme_hour && self.th.brew.is_some() {
+            // Coffee: the brew of the hour
+            self.theme_hour = now.hour;
+            self.th = Theme::from_settings(&self.settings, now.hour);
+        }
+        let seen = ui.fade(id("notch.seen"), self.shown, 0.16);
+        let clear = ui.tween(id("notch.dodge"), if self.dodged { 0.06 } else { 1.0 }, if self.dodged { 0.14 } else { 0.24 }, Ease::OutCubic);
+        if seen <= 0.004 {
+            return;
+        }
+        ui.push_alpha(seen * clear);
+        let body = self.body(win.w);
+        let r = self.shape.r.value.min(body.h / 2.0).min(body.w / 2.0);
+        let float = self.float.value;
+        // The shell, rim and animated content must share the same silhouette.
+        let top_r = r * float.clamp(0., 1.);
+        let radii = [top_r, top_r, r, r];
+        let th = &self.th;
+        let opacity = (self.settings.body_opacity.clamp(40, 100) as f32) / 100.0;
+
+        let island = Island::of(&self.settings.island_style,self.mode);
+        let styled = island != Island::Classic && body.h < 64. && body.w < 350.;
+        if styled {
+            let accent = self.live.song.as_ref().filter(|_|self.mode==Mode::Media)
+                .map(|song|th.c(rgb_of(song.accent))).unwrap_or(th.accent);
+            ui.cv.push_alpha(opacity);
+            island.draw(ui, th, body, self.mode, accent, self.live.level, self.meter_active(ui.st.reduce_motion));
+            ui.cv.pop();
+        } else {
+            // the ears: the body flows out of the screen's edge
+            let ears = ui.fade(id("notch.ears"), self.mode != Mode::Slim && self.sizes.style == ClosedStyle::Notch || matches!(self.mode, Mode::Expanded | Mode::Drop), 0.16) * (1.0 - float);
+            if ears > 0.01 && !th.is_neon() {
+                let e = EAR.min(body.h / 2.0);
+                let k = e / EAR;
+                ui.cv.push_alpha(ears * opacity);
+                ui.cv.fill_path("M0,0 L10,0 L10,10 A10,10 0 0 0 0,0 Z", pt(body.x - e, body.y), k, th.top);
+                ui.cv.fill_path("M10,0 L0,0 L0,10 A10,10 0 0 1 10,0 Z", pt(body.right(), body.y), k, th.top);
+                ui.cv.pop();
+            }
+
+            ui.cv.push_alpha(opacity);
+            ui.cv.fill_rrect4(body, radii, &th.body);
+            ui.cv.pop();
+            // the rim: a thin line of the theme's colour along the sides and the bottom
+            let open = ((body.h - 40.0) / (shape::EXPANDED.h - 40.0)).clamp(0.0, 1.0);
+            let rim = th.rim.a(th.rim.a * (th.rim_idle * (1.0 - open) + (th.rim_idle * 0.75) * open));
+            ui.cv.push_clip(rect(body.x - 1.0, body.y + (1.0 - float) * 1.0, body.w + 2.0, body.h + 1.0));
+            ui.cv.stroke_rrect4(body.inset(0.5), radii.map(|v| (v - 0.5).max(0.0)), Paint::vertical(&[stop(0.0, rim.a(rim.a * float)), stop(1.0, rim)]), 1.0);
+            ui.cv.pop();
+        }
+        ui.mark_solid(body);
+
+        // inside
+        let show_open = ui.fade(id("notch.open"), self.mode == Mode::Expanded, (if self.mode == Mode::Expanded { 0.18 } else { 0.09 }) / speed);
+        if show_open > 0.01 || self.launcher {
+            let grow = ui.tween(id("notch.open.zoom"), if self.mode == Mode::Expanded { 1.0 } else { 0.93 }, 0.3 / speed, Ease::Spring(0.72));
+            ui.push_clip_rrect4(body, radii);
+            ui.push_alpha(show_open);
+            // During an open resize the contents travel with the panel edge.
+            let k = (body.w / shape::EXPANDED.w).clamp(0.9, 1.2) * grow;
+            ui.push_zoom(k, pt(body.cx(), body.y));
+            let panel = rect(body.cx() - shape::EXPANDED.w / 2.0, body.y, shape::EXPANDED.w, body.h / k.max(0.01));
+            let replay = self.ambient_key.replace(self.th.key) != Some(self.th.key);
+            crate::ambient::draw(ui, &self.th, &self.settings.particles, panel, replay, self.page, self.mode == Mode::Expanded && self.shown && !self.dodged);
+            // A closing page is still visible for a few frames. It must not
+            // accept footer clicks or gestures intended for the closed notch.
+            ui.push_disabled(self.mode != Mode::Expanded);
+            self.menu.capture_wheel(ui);
+            self.draw_open(ui, panel, &now);
+            ui.pop();
+            ui.pop();
+            ui.pop();
+            ui.pop();
+        }
+        if show_open <= 0.01 { self.ambient_key = None; }
+        if show_open < 0.99 {
+            ui.push_alpha(1.0 - show_open);
+            self.draw_closed(ui, body, &now);
+            ui.pop();
+        }
+        ui.pop();
+        let inside = self.body(win.w);
+        self.menu.draw(ui, &self.th, inside);
+        if self.settings.hover_hints { self.draw_tip(ui, win); }
+    }
+
+    fn draw_open(&mut self, ui: &mut Ui, panel: Rect, now: &LocalTime) {
+        let chat=self.full_chat();
+        if (self.launcher || chat) && self.mode == Mode::Expanded {
+            let height=if chat { (panel.h-20.).max(252.) } else { PAGE_H };
+            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
+            self.pages[pages::SEARCH].draw(ui, &mut cx, rect(panel.x, panel.y + 10., PAGE_W, height));
+            if chat!=self.full_chat(){
+                self.grip_origin=None;
+                self.retarget();
+                ui.animate();
+            } else if chat && self.chat_limit()>0. {
+                self.chat_grip(ui,panel);
+            }
+            return;
+        }
+        if self.picker.is_open() {
+            if ui.take_key(pixo_ui::vk::ESCAPE, false, false) {
+                self.picker.close();
+            } else {
+                let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
+                self.picker.draw(ui, &mut cx, panel, self.page);
+                return;
+            }
+        }
+        // Reserve horizontal travel before a tab strip, converter or slider
+        // consumes it. Vertical travel remains local to the hovered control.
+        let mut sideways = 0.;
+        let mut swipe = 0;
+        let can_turn = self.mode == Mode::Expanded && !self.menu.is_open() && !self.picker_open() && ui.contains_mouse(panel);
+        if can_turn {
+            swipe = ui.input.take_swipe();
+            // Preserve local Shift+wheel shortcuts such as Converter's ten-unit step.
+            if !ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
+            if sideways.abs() > ui.input.wheel.abs() {
+                ui.input.wheel = 0.;
+            } else {
+                sideways = 0.;
+            }
+        }
+        // ── status line: the clock, the page's name, the battery
+        let status = rect(panel.x + 24.0, panel.y, panel.w - 48.0, STATUS_H);
+        let clock = format!("{:02}:{:02}", now.hour, now.minute);
+        ui.wake_in(60.0 - now.second as f64 + 0.05);
+        let cs = self.th.number(13.0).color(self.th.clock).middle();
+        let cw = ui.cv.measure(&clock, &cs, f32::INFINITY).w;
+        ui.cv.text(&clock, status, &cs);
+        let date = format!("{} {} {}", DAYS[now.weekday as usize % 7], now.day, MONTHS[(now.month as usize + 11) % 12]);
+        let ds = self.th.text_dim(12.0).middle();
+        let dw = ui.cv.measure(&date, &ds, f32::INFINITY).w;
+
+        let mut right_w = 0.0;
+        if let Some((level, charging)) = self.live.battery {
+            let text = format!("{}%", (level * 100.0).round() as i32);
+            let ts = TextStyle::new(12.0, self.th.ink.fade(0.85)).tabular().middle().right();
+            let tw = ui.cv.measure(&text, &ts, f32::INFINITY).w;
+            let icon = rect(status.right() - 24.0, status.cy() - 5.5, 24.0, 11.0);
+            battery_icon(ui, &self.th, icon, level, charging, self.live.saver);
+            if self.notice.is_none() {
+                let area = icon.inset_xy(-2., -5.);
+                let hit = ui.interact(id("status.battery"), area);
+                ui.tip(&hit, area, &pixo_core::loc::t(if self.live.saver { "Battery details · Ctrl+click to turn off energy saver" } else { "Battery details · Ctrl+click to turn on energy saver" }));
+                if hit.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
+                if hit.right_clicked {
+                    self.cmds.push(Cmd::OpenPowerSettings);
+                } else if hit.clicked {
+                    self.cmds.push(Cmd::battery_click(ui.input.ctrl));
+                }
+            }
+            ui.cv.text(&text, rect(icon.x - 6.0 - tw, status.y, tw, STATUS_H), &ts);
+            right_w = 24.0 + 6.0 + tw;
+        }
+        if self.notice.is_none() {
+            right_w += self.quick.draw(ui, &self.th, status, right_w, self.page == pages::HOME,
+                &mut self.settings, &mut self.cmds, self.shortcut_taken);
+        }
+        // ── the pages: the one in view and, while they slide, its neighbour
+        let pager = rect(panel.x, panel.y + STATUS_H, PAGE_W, (panel.h - STATUS_H - (shape::EXPANDED.h - STATUS_H - PAGE_H)).max(0.0));
+        if !self.page_progress.step_fine(ui.st.dt) {
+            ui.animate();
+        }
+        ui.push_clip(pager);
+        for (number, offset) in self.page_layers() {
+            if offset.abs() >= 1.0 { continue; }
+            let dx = offset * PAGE_W;
+            let current = number == self.page;
+            let slide = self.settings.page_slide;
+            let r = rect(pager.x + if slide { dx } else { 0.0 }, pager.y, PAGE_W, self.pages[number].height());
+            let alpha = if slide { 1.0 } else { 1.0 - offset.abs() };
+            if alpha <= 0.01 {
+                continue;
+            }
+            ui.push_alpha(alpha);
+            ui.push_disabled(!current);
+            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current };
+            self.pages[number].draw(ui, &mut cx, r);
+            ui.pop();
+            ui.pop();
+        }
+        ui.pop();
+
+        if self.full_chat() {
+            self.retarget();
+            ui.animate();
+        }
+        // Home refreshes its device snapshot in draw(). Render outside the pager clip.
+        let start = status.x + cw + 7.0;
+        let available = status.right() - right_w - 12.0 - start;
+        let used = if self.notice.is_none() {
+            self.pages[self.page].draw_status(ui, &self.th, rect(start, status.y, available, STATUS_H))
+        } else { 0.0 };
+        if used == 0.0 {
+            ui.cv.text(&date, rect(start, status.y + 0.5, 120.0, STATUS_H), &ds);
+        } else {
+            let hit = rect(status.x, status.y, cw, STATUS_H);
+            let response = ui.interact(id("status.clock"), hit);
+            ui.tip(&response, hit, &date);
+        }
+        let side = (cw + 7.0 + if used > 0.0 { used } else { dw }).max(right_w) + 12.0;
+        let title = self.notice.as_ref().map_or(pages::NAMES[self.page], |n| n.title.as_str());
+        if !title.is_empty() {
+            let room = rect(status.x + side, status.y, (status.w - 2.0 * side).max(0.0), STATUS_H);
+            let style = self.th.text_dim(12.0).semibold().center().middle().trim();
+            let width = ui.cv.measure(title, &style, f32::INFINITY).w;
+            let left = start + if used>0. {used} else {dw} + 4.;
+            let right = status.right() - right_w - 4.;
+            if self.settings.notch_face && self.notice.is_none() && right-left >= width+26. {
+                let center = (room.cx()-width*0.5-15.).clamp(left+11.,right-width-15.);
+                let slot = rect(center-21.,status.cy()-12.,42.,24.);
+                let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
+                self.face.interact(ui,&hit);
+                let hat=crate::outfit::current(&self.settings.face_outfit,now.month,now.day);
+                crate::face::draw(ui,&self.th,slot,false,0.,hat,&self.face);
+                ui.cv.text(title,rect(center+14.,room.y,width+1.,room.h),&style);
+            } else {
+                ui.cv.text(title, room, &style);
+            }
+        }
+
+        // sideways wheel (or Shift + wheel) turns the page, one page per gesture
+        let footer = rect(panel.x, pager.bottom(), panel.w, panel.bottom() - pager.bottom());
+        if self.mode != Mode::Expanded {
+            self.bar_down = false;
+            self.draw_bar(ui, footer);
+            return;
+        }
+        if can_turn && ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
+        let delta = if sideways != 0. { sideways } else { -ui.wheel_over(status) - ui.wheel_over(footer) };
+        let turn = if swipe != 0 { Some(swipe) } else { self.wheel_gesture.step(delta, ui.st.time) };
+        if let Some(dir) = turn {
+            self.turn_page(dir);
+            ui.animate();
+        }
+
+        self.draw_bar(ui, footer);
+    }
+
+    /// The page bar: one icon per page, a lit capsule gliding under the one in view.
+    fn draw_bar(&mut self, ui: &mut Ui, bar: Rect) {
+        let neon = self.th.is_neon();
+        let n = self.bar.len() + usize::from(!neon);
+        if n < 2 { return; }
+        let dot_w = (376.0 / n as f32).floor().clamp(20., if neon {28.} else {42.});
+        let cap = (if neon { 22.0f32 } else { 31.0 }).min(dot_w - 2.0);
+        let row = rect(bar.cx() - dot_w * n as f32 / 2.0, bar.y + (bar.h - 2.0 - 18.0) / 2.0, dot_w * n as f32, 18.0);
+        // the lit capsule follows the pages as they move, stretching a little on the way
+        // Hidden pins map to the final "All pages" cell without changing swipe order.
+        let cell_of = |page:usize| self.bar.iter().position(|&p|p==page).unwrap_or(n-1) as f32;
+        // A separate spring follows the actual icon, never snapping back to
+        // the prior cell on a third click. Stretch once per trip, not per icon.
+        let end = cell_of(self.page);
+        let key = id("bar.position");
+        if self.page_progress.value == 1. || ui.st.reduce_motion { ui.spring_snap(key, end); }
+        let pos = ui.spring_fine(key, end, 0.21, 1.).clamp(0., (n - 1) as f32);
+        let stretch = (end - pos).abs().min(1.);
+        let stretch_key = id("bar.stretch");
+        if ui.st.reduce_motion { ui.spring_snap(stretch_key, 0.); }
+        let extra = ui.spring_with(stretch_key, stretch * 4., 0.12, 1.);
+        let lit = rect(row.x + pos * dot_w + (dot_w - cap) / 2.0 - extra / 2.0, row.y + 0.5, cap + extra, 17.0);
+        let accent = self.th.accent;
+        if neon {
+            ui.cv.fill_rrect(lit, 7., Paint::glow(accent.a(0.44)));
+        } else {
+            ui.cv.fill_rrect(lit, 8.0, accent.mix(Color::WHITE, 0.2).a(0.2));
+            ui.cv.stroke_rrect(lit, 8.0, accent.mix(Color::WHITE, 0.4).a(0.22), 1.0);
+        }
+        let mut go = None;
+        if !ui.input.down[LEFT] {
+            self.bar_down = false;
+        }
+        for (at, number) in self.bar.iter().enumerate() {
+            let cell = rect(row.x + at as f32 * dot_w, row.y, dot_w, 18.0);
+            let resp = ui.interact(mix(id("bar"), *number as u64), cell.inset_xy(0.0, -2.0));
+            if resp.hovered {
+                ui.cursor(Cursor::Hand);
+            }
+            let on = *number == self.page;
+            let hot = ui.fade(mix(id("bar.hot"), *number as u64), resp.hovered || on, 0.12);
+            let (rest, lit_o) = if neon { (0.83, 1.0) } else { (0.5, 0.95) };
+            let color = if on { self.th.ink.mix(accent, if neon { 1.0 } else { 0.25 }) } else { self.th.ink };
+            ui.cv.text(pages::GLYPHS[*number], cell, &TextStyle::icon(11.0, color.fade(rest + (lit_o - rest) * hot)));
+            let name = if *number == 0 { "Home" } else { pages::NAMES[*number] };
+            ui.tip(&resp, cell, name);
+            if resp.pressed {
+                self.bar_down = true;
+            }
+            // press and slide along the bar: the pages follow the pointer
+            let mx = ui.mouse().x;
+            if resp.clicked || (self.bar_down && mx >= cell.x && mx < cell.right()) {
+                go = Some(*number);
+            }
+        }
+        if !neon {
+            let more = rect(row.right()-dot_w,row.y,dot_w,row.h);
+            let resp = ui.interact(id("bar.all"),more.inset_xy(0.,-2.));
+            if resp.hovered { ui.cursor(Cursor::Hand); }
+            let alpha = if resp.hovered || !self.bar.contains(&self.page) { 1. } else { 0.76 };
+            ui.cv.text("\u{E712}", more, &TextStyle::icon(14.,self.th.ink.fade(alpha)));
+            ui.tip(&resp, more, &pixo_core::loc::t("All pages"));
+            if resp.clicked || resp.right_clicked {
+                self.picker.show(resp.right_clicked);
+                ui.animate();
+            }
+        }
+        if let Some(p) = go {
+            if self.go_page(p) {
+                ui.animate();
+            }
+        }
+    }
+
+    /// The closed notch's content: the song, or the small readings you chose (clock, battery…).
+    fn draw_closed(&mut self, ui: &mut Ui, body: Rect, now: &LocalTime) {
+        if self.mode == Mode::Drop {
+            if body.h >= 38. {
+                ui.cv.text(&pixo_core::loc::t("Drop here to save to Clipboard"), body, &self.th.text(14.).semibold().center().middle().trim());
+            }
+            return;
+        }
+        if self.mode == Mode::Game {
+            if let Some(game) = self.game { game.draw(ui, body, &self.settings, &self.th); }
+            return;
+        }
+        if let Some((f, delay)) = self.line_progress {
+            let bar=body.inset(1.);
+            ui.cv.fill_rrect(rect(bar.x,bar.y,bar.w*f,bar.h),bar.h/2.,self.th.accent);
+            if f < 1. { ui.wake_in(delay); }
+        }
+        if self.settings.notch_face && self.shown && matches!(self.mode, Mode::Idle | Mode::Media) {
+            let music = self.mode == Mode::Media && self.live.song.as_ref().is_some_and(|s| s.playing);
+            let hit = ui.interact(id("closed.face"), crate::face::bounds(body));
+            self.face.interact(ui, &hit);
+            if body.h >= 18. && !self.settings.locked && self.greeting.is_none_or(|(y,m,d,_)| (y,m,d) != (now.year,now.month,now.day)) {
+                let today = format!("{:04}-{:02}-{:02}", now.year, now.month, now.day);
+                let start = if today == self.settings.face_hello_day { -1. } else { ui.st.time };
+                if start >= 0. && !pixo_sound::greeting_ready() { pixo_sound::wake(); }
+                self.greeting = Some((now.year, now.month, now.day, start));
+            }
+            if let Some((_,_,_,start)) = self.greeting.filter(|v| v.3 >= 0.) {
+                let age = ui.st.time - start;
+                if age < 0.7 { ui.wake_in(0.7-age); }
+                else if age < 2.8 && !pixo_sound::greeting_ready() { ui.wake_in(0.095); }
+                else if !hit.pressed && body.h >= 18. && !self.settings.locked {
+                    self.settings.face_hello_day = format!("{:04}-{:02}-{:02}",now.year,now.month,now.day);
+                    self.greeting = Some((now.year,now.month,now.day,-1.));
+                    self.cmds.push(Cmd::SettingsChanged);
+                    self.face.react("hello",ui.st.time);
+                    if pixo_sound::greeting_ready() { pixo_sound::face("hello"); }
+                }
+            }
+            let mut hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
+            if hit.right_clicked {
+                hat = crate::outfit::next(hat);
+                self.settings.face_outfit = hat.to_owned();
+                self.cmds.push(Cmd::SettingsChanged);
+                pixo_sound::play("Pick");
+            }
+            crate::face::draw(ui, &self.th, body, music, self.live.level, hat, &self.face);
+        }
+        match self.mode {
+            Mode::Activity => {
+                let Some(n) = &mut self.notice else { return };
+                let icon = rect(body.x + 11., body.y, 20., body.h);
+                if let Some(image)=&n.app_icon {
+                    ui.cv.image(image,icon.place(20.,20.,0.5,0.5),4.,1.,pixo_ui::Fit::Contain);
+                } else if self.settings.notch_face && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}") {
+                    // Decorative only. The alert retains the entire click target.
+                    let slot = rect(body.x, body.y, 42., body.h);
+                    let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
+                    crate::face::draw(ui, &self.th, slot, false, 0., hat, &self.face);
+                } else {
+                    ui.cv.text(&n.glyph, icon, &TextStyle::icon(14., self.th.accent).middle());
+                }
+                let mut label = rect(body.x + 36., body.y, body.w - 46., body.h);
+                if n.action.as_ref().is_some_and(|a|a.available(&self.order)) && !self.settings.locked {
+                    // An alert replaced between press and release must not inherit the click.
+                    let hit = ui.interact(id("alert.action") ^ n.until.to_bits(), body);
+                    if hit.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
+                    if hit.clicked { n.clicked = true; }
+                    label.w = (label.w - 50.).max(0.);
+                    let b = rect(body.right()-58.,body.cy()-11.,50.,22.);
+                    let hover = ui.fade(id("alert.action.hover"), hit.hovered, 0.11);
+                    ui.cv.fill_rrect(b,6.,self.th.accent.a(0.14 + 0.12 * hover));
+                    let caption = match n.action {
+                        Some(crate::device_feedback::Action::Reply(_)) => "Reply",
+                        Some(crate::device_feedback::Action::Snooze(_)) => "Snooze",
+                        _ => "Open",
+                    };
+                    ui.cv.text(&pixo_core::loc::t(caption),b,&self.th.text(11.).center().middle().trim());
+                }
+                if n.sub.is_empty() {
+                    ui.cv.text(&n.title, label, &self.th.title(12.).middle().trim());
+                } else {
+                    let line = label.h / 2.;
+                    ui.cv.text(&n.title, rect(label.x, label.y, label.w, line), &self.th.title(11.).middle().trim());
+                    ui.cv.text(&n.sub, rect(label.x, label.y + line, label.w, line), &self.th.text_dim(10.).middle().trim());
+                }
+            }
+            Mode::Media if self.settings.island_style=="eclipse" => {}
+            Mode::Media => {
+                let Some(song) = self.live.song.clone() else { return };
+                if self.art.as_ref().map(|a| a.0) != Some(song.art_serial) {
+                    let img = song.art.as_ref().and_then(|b| ui.cv.g.image_from_bytes(b, 96));
+                    self.art = Some((song.art_serial, img));
+                }
+                let show = ui.fade(id("closed.media"), true, 0.18);
+                ui.push_alpha(show);
+                let art = rect(body.x + 13.0, body.cy() - 10.0, 20.0, 20.0);
+                let rad = if self.th.is_neon() { 0.0 } else { 6.0 };
+                match self.art.as_ref().and_then(|a| a.1.as_ref()) {
+                    Some(img) => ui.cv.image(img, art, rad, 1.0, pixo_ui::Fit::Cover),
+                    None => {
+                        ui.cv.fill_rrect(art, rad, rgb_of([0x1E, 0x1E, 0x21]));
+                        ui.cv.text("\u{E8D6}", art, &TextStyle::icon(10.0, self.th.faint));
+                    }
+                }
+                // five bars moving with the sound; resting low while paused
+                let color = self.th.c(rgb_of(song.accent));
+                let active = self.meter_active(ui.st.reduce_motion);
+                let level = if active { self.live.level.clamp(0.0, 1.0).sqrt() } else { 0.0 };
+                if active {
+                    ui.wake_in(1.0 / 30.0);
+                }
+                let t = ui.st.time as f32;
+                // Follow the meter's own 30 Hz timer. A regular UI spring would
+                // ask for a full display-rate redraw between every audio sample.
+                let elapsed = self.meter_time.map(|at| (ui.st.time - at) as f32);
+                self.meter_time = active.then_some(ui.st.time);
+                let right = body.right() - 15.0;
+                for i in 0..5 {
+                    let wob = 0.55 + 0.45 * (t * (5.3 + i as f32 * 1.7) + i as f32 * 1.9).sin();
+                    let want = 3.0 + 11.0 * level * wob;
+                    let h = if active {
+                        let bar = &mut self.meter_bars[i];
+                        if let Some(dt) = elapsed.filter(|dt| (0.0..0.15).contains(dt)) {
+                            bar.target = want;
+                            bar.step(dt);
+                        } else {
+                            bar.configure(0.16, 0.8);
+                            bar.snap(want);
+                        }
+                        bar.value
+                    } else { [4., 8., 12., 6., 4.][i] };
+                    let x = right - (5 - i) as f32 * 4.6 + 2.0;
+                    ui.cv.fill_rrect(rect(x, body.cy() - h / 2.0, 2.6, h), if self.th.is_neon() { 0.0 } else { 1.3 }, color);
+                }
+                ui.pop();
+            }
+            Mode::Idle if self.bend.parts_w > 0.0 && !self.bend.peek => {
+                let (l, r) = self.parts(now, ui.st.time);
+                let st = TextStyle::new(11.5, self.th.ink.fade(0.92)).font(self.th.font_body).semibold().tabular().middle();
+                let row = rect(body.x + 13.0, body.y, body.w - 26.0, body.h.min(26.0));
+                ui.cv.text(&l, row, &st);
+                ui.cv.text(&r, row, &st.right());
+                // Rotate multiple readings every five seconds. A fixed clock
+                // only needs a frame at the next minute boundary.
+                if self.settings.closed_parts.len() > 2 {
+                    ui.wake_in((self.parts_turn_at + 5. - ui.st.time).max(0.01));
+                }
+                ui.wake_in(60.05 - now.second as f64);
+            }
+            _ => {}
+        }
+    }
+
+    /// The closed notch's two readings: the left side shows the 1st, 3rd… of what you turned on, the right the
+    /// 2nd, 4th…; each side moves on every five seconds.
+    fn parts(&mut self, now: &LocalTime, time: f64) -> (String, String) {
+        if time - self.parts_turn_at >= 5.0 {
+            self.parts_turn_at = time;
+            self.parts_turn += 1;
+        }
+        let mut all: Vec<String> = Vec::new();
+        let known = ["clock", "date", "battery", "weather", "cpu", "claude"];
+        let mut order: Vec<&str> = self.settings.closed_part_order.iter().map(String::as_str).filter(|k| known.contains(k)).collect();
+        for k in known {
+            if !order.contains(&k) {
+                order.push(k);
+            }
+        }
+        for key in order {
+            if !self.settings.closed_parts.iter().any(|p| p == key) {
+                continue;
+            }
+            let text = match key {
+                "clock" => Some(format!("{:02}:{:02}", now.hour, now.minute)),
+                "date" => Some(format!("{} {}", DAYS[now.weekday as usize % 7], now.day)),
+                "battery" => self.live.battery.map(|(l, c)| format!("{}{}%", if c { "\u{26A1}" } else { "" }, (l * 100.0).round() as i32)),
+                "cpu" => self.live.cpu.map(|c| format!("CPU {c:.0}%")),
+                _ => None, // shortcut: weather and Claude session parts need their services; added with those pages
+            };
+            all.extend(text);
+        }
+        let side = |odd: usize| -> String {
+            let mine: Vec<&String> = all.iter().enumerate().filter(|(i, _)| i % 2 == odd).map(|(_, s)| s).collect();
+            if mine.is_empty() {
+                String::new()
+            } else {
+                mine[self.parts_turn % mine.len()].clone()
+            }
+        };
+        (side(0), side(1))
+    }
+
+    /// Does the closed notch show readings, and how wide must it be for them?
+    pub fn measure_parts(&mut self, g: &pixo_ui::Gfx) {
+        let shown = self.sizes.style != ClosedStyle::Line && self.sizes.idle.h >= 20.0 && !self.settings.closed_parts.is_empty();
+        let w = if shown {
+            let (l, r) = self.parts(&local_now(), self.parts_turn_at);
+            let st = TextStyle::new(11.5, Color::WHITE).font(self.th.font_body).semibold().tabular();
+            let (lw, rw) = (g.measure(&l, &st, f32::INFINITY).w, g.measure(&r, &st, f32::INFINITY).w);
+            if l.is_empty() && r.is_empty() {
+                0.0
+            } else {
+                // room in the middle for the face
+                (lw.max(rw) * 2.0 + 26.0 + 44.0).ceil()
+            }
+        } else {
+            0.0
+        };
+        if (w - self.bend.parts_w).abs() > 0.5 {
+            self.bend.parts_w = w;
+            self.retarget();
+        }
+    }
+
+    /// The hint for what's under the pointer, drawn over everything.
+    fn draw_tip(&mut self, ui: &mut Ui, win: Size) {
+        let Some(tip) = ui.st.tip.clone() else { return };
+        let th = &self.th;
+        let st = TextStyle::new(11.5, th.ink.fade(0.92)).font(th.font_body).line_height(16.0).wrap();
+        let m = ui.cv.measure(&tip.text, &st, 280.0);
+        let (w, h) = (m.w.ceil() + 20.0, m.h.ceil() + 13.0);
+        let mut x = (tip.anchor.cx() - w / 2.0).clamp(4.0, win.w - w - 4.0);
+        let above = tip.anchor.y - h - 6.0;
+        let y = if above > 2.0 { above } else { tip.anchor.bottom() + 6.0 };
+        if x < 4.0 {
+            x = 4.0;
+        }
+        let r = rect(x.round(), y.round(), w, h);
+        let a = ui.fade(mix(id("tip"), tip.id), true, 0.12);
+        ui.push_alpha(a);
+        let rad = if th.is_neon() { 0.0 } else { th.radius(10.0) };
+        ui.cv.fill_rrect(r, rad, th.sheet);
+        ui.cv.stroke_rrect(r, rad, th.sheet_edge, 1.0);
+        ui.cv.text(&tip.text, rect(r.x + 10.0, r.y + 6.0, m.w.ceil() + 1.0, m.h.ceil() + 1.0), &st);
+        ui.pop();
+    }
+}
+
+fn rgb_of(c: [u8; 3]) -> Color {
+    Color::rgba(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0)
+}
+
+fn base_style_mode(z: &Sizes) -> Mode {
+    if z.style == ClosedStyle::Line {
+        Mode::Slim
+    } else {
+        Mode::Idle
+    }
+}
+
+/// The pages you can reach: your order, without the ones you hid (Home and Settings can't be hidden).
+fn visible_order(s: &Settings) -> Vec<usize> {
+    let mut order = pages::order(&s.page_order);
+    order.retain(|p| *p == pages::HOME || *p == pages::SETTINGS || !s.hidden_pages.contains(&(*p as i32)));
+    order
+}
+
+/// The battery as a small drawing: a shell, its level, a cap; green while it charges, red when nearly empty.
+pub fn battery_icon(ui: &mut Ui, th: &Theme, r: Rect, level: f32, charging: bool, saver: bool) {
+    let shell = rect(r.x, r.y, r.w - 2.5, r.h);
+    let neon = th.is_neon();
+    let rad = if neon { 0.0 } else { 3.2 };
+    ui.cv.stroke_rrect(shell, rad, th.ink.fade(0.42), 1.0);
+    ui.cv.fill_rrect(rect(shell.right() + 1.0, r.cy() - 2.0, 1.5, 4.0), if neon { 0.0 } else { 0.75 }, th.ink.fade(0.42));
+    let level = level.clamp(0.0, 1.0);
+    let color = if saver {
+        pixo_ui::rgb(0xFFCC20)
+    } else if charging {
+        th.c(pixo_kit::sys::GREEN)
+    } else if level <= 0.2 {
+        th.c(pixo_kit::sys::RED)
+    } else {
+        th.ink
+    };
+    let inner = shell.inset(2.0);
+    let fill = rect(inner.x, inner.y, (inner.w * level).max(1.5), inner.h);
+    ui.cv.fill_rrect(fill, if neon { 0.0 } else { 1.6 }, color);
+    if charging {
+        // a bolt over the level
+        let c = shell.center();
+        const BOLT: &str = "M0.8,-4.2 L-2.6,0.7 L-0.2,0.7 L-0.8,4.2 L2.6,-0.7 L0.2,-0.7 Z";
+        ui.cv.stroke_path(BOLT, c, 1.0, th.top, &Stroke::round(1.6));
+        ui.cv.fill_path(BOLT, c, 1.0, white(1.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touchpad_turns_from_header_page_and_footer_without_hover_warmup() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        for y in [14., 82., 148., 266.] {
+            let mut view = View::new(Settings::default());
+            view.set_mode(Mode::Expanded);
+            let mut st = UiState::default();
+            let mut input = Input::default();
+            input.mouse_in = true;
+            input.mouse = pt(210., y);
+            for i in 0..4 {
+                input.wheel_h = 0.48;
+                input.wheel = -0.06;
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, i as f64 * 0.04);
+                view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
+                surface.end(&gfx, ui.end()).unwrap();
+                assert_eq!(input.wheel, 0.);
+                assert_eq!(view.page, view.order[usize::from(i > 0)], "y={y} frame {i}");
+                input.end_frame();
+            }
+        }
+    }
+
+    #[test]
+    fn replacement_during_pointer_press_cannot_inherit_a_notice_click() {
+        use crate::device_feedback::Action;
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(300,64,1.0).unwrap();
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.mouse_in = true;
+        input.mouse = pt(21., 20.); // The decorative alert face must not steal the action.
+        let mut view = View::new(Settings::default());
+        view.settings.notch_face = true;
+        view.set_mode(Mode::Activity);
+        view.notice = Some(Notice {
+            glyph:String::new(), title:"Copied".into(), sub:"File".into(),
+            app_icon:None, until: 10., toast:None, action:Some(Action::Page(pages::CLIPBOARD)), clicked:false
+        });
+        for i in 0..6 {
+            if i==2 {
+                let n = view.notice.as_mut().unwrap();
+                n.until = 12.;
+                n.action = Some(Action::Page(pages::HARDWARE));
+            }
+            input.pressed[0] = i%3==1;
+            input.down[0] = input.pressed[0];
+            input.released[0] = i%3==2;
+            let mut ui = Ui::begin(surface.begin(&gfx),&mut input,&mut st,i as f64 * 0.02);
+            view.draw_closed(&mut ui,rect(0.,0.,280.,40.),&local_now());
+            surface.end(&gfx,ui.end()).unwrap();
+            assert_eq!(view.notice.as_ref().unwrap().clicked,i==5,"frame {i}");
+            input.end_frame();
+        }
+    }
+
+    #[test]
+    fn alert_navigation_never_changes_the_manual_page_or_opens_hidden_pages() {
+        let mut settings = Settings::default();
+        settings.hidden_pages = vec![pages::CLIPBOARD as i32];
+        let mut view = View::new(settings);
+        view.go_page(pages::MUSIC);
+        view.set_mode(Mode::Activity);
+        assert!(!view.prepare_alert_page(pages::CLIPBOARD));
+        assert!(view.prepare_alert_page(pages::HARDWARE));
+        view.set_mode(Mode::Expanded);
+        assert_eq!(view.page,pages::HARDWARE);
+        assert!(!view.prepare_alert_page(pages::HOME));
+        view.set_mode(Mode::Idle);
+        assert_eq!(view.page,pages::MUSIC);
+        // the user's own Reply click works with the notch open too
+        view.set_mode(Mode::Expanded);
+        assert!(view.reply_page());
+        assert_eq!(view.page,pages::FLOW);
+    }
+
+    #[test]
+    fn reply_lands_in_the_exact_draft_and_returns_to_the_manual_page() {
+        use pixo_notify::notif_history::History;
+        pixo_ui::win::init_com();
+        let dir = std::env::temp_dir().join(format!("pixo-test-reply-{}-{}",std::process::id(),pixo_core::time::tick_ms()));
+        let h = std::sync::Arc::new(History::in_folder(&dir));
+        let now = pixo_core::time::now_unix()*1000;
+        h.add(now-1000,"Discord","Sam","Hello");
+        let target = h.recent()[0].id.clone();
+        h.add(now,"Discord","Alex","Hi!");
+        let mut view = View::new(Settings::default());
+        view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample().with_history(h.clone())));
+        view.go_page(pages::MUSIC);
+        view.set_mode(Mode::Activity);
+        assert!(view.prepare_alert_page(pages::FLOW));
+        view.set_mode(Mode::Expanded);
+        assert!(view.focus_reply(&target));
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440,300,1.0).unwrap();
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.focused = true;
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, 1.);
+        view.draw_open(&mut ui, rect(0.,0.,440.,280.), &local_now());
+        surface.end(&gfx,ui.end()).unwrap();
+        assert_eq!(st.focus, id("flow.reply.discord|sam"));
+        view.set_mode(Mode::Idle);
+        assert_eq!(view.page,pages::MUSIC);
+        assert!(h.flush(2000));
+        drop(view);
+        drop(h);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn full_chat_height_is_clamped_and_leaving_restores_the_regular_panel() {
+        let mut s = Settings::default();
+        s.ai_chat_extra=240.;
+        let mut view=View::new(s);
+        view.set_page(pages::SEARCH,Box::new(crate::search_page::SearchPage::default()));
+        for (w,h) in [(1280.,720.),(1920.,1080.),(2560.,1440.)] {
+            view.fit_panel(pixo_ui::size(w,h));
+            view.set_mode(Mode::Expanded);
+            view.resume_chat();
+            assert!(view.full_chat());
+            assert!(view.shape.h.target<=h*0.6+0.1);
+            assert!(view.shape.h.target>shape::EXPANDED.h*view.sizes.k);
+            view.open_launcher();
+            assert!(!view.full_chat());
+            assert_eq!(view.shape.h.target,shape::EXPANDED.h*view.sizes.k);
+            view.set_mode(Mode::Idle);
+            assert_eq!(view.settings.ai_chat_extra,240.);
+        }
+    }
+
+    #[test]
+    fn launcher_starts_in_search_and_tab_opens_ai_without_changing_saved_notes_tab() {
+        pixo_ui::win::init_com();
+        let mut s = Settings::default();
+        s.search_page_notes = true;
+        s.hidden_pages = vec![pages::SEARCH as i32];
+        let mut view = View::new(s);
+        view.set_page(pages::SEARCH, Box::new(crate::search_page::SearchPage::default()));
+        view.set_mode(Mode::Expanded);
+        view.open_launcher();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 300, 1.0).unwrap();
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.focused = true;
+        for (i, field) in ["search.query", "chat.prompt", "note.find", "search.query"].iter().enumerate() {
+            if i != 0 {
+                input.keys.push(pixo_ui::KeyPress { vk: 9, ctrl: i > 1, shift: false, alt: false, repeat: false });
+            }
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, i as f64);
+            view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!(st.focus, id(field));
+            assert_eq!(view.full_chat(), i == 1);
+            assert!(view.settings.search_page_notes);
+            assert!(!view.settings.search_page_ai);
+            input.end_frame();
+        }
+        view.set_mode(Mode::Idle);
+        assert!(!view.launcher);
+        assert_eq!(view.page, pages::HOME);
+    }
+
+    #[test]
+    fn home_header_exposes_both_receiver_readings_after_drawing_the_page() {
+        let mut view = View::new(Settings::default());
+        let home = pixo_page_home::HomePage::sample(pixo_page_home::Sample::Playing);
+        view.set_page(pages::HOME, Box::new(home));
+        view.go_page(pages::HOME);
+        view.set_mode(Mode::Expanded);
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 300, 1.0).unwrap();
+        let now = pixo_core::time::local_now();
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.mouse_in = true;
+        let clock = format!("{:02}:{:02}", now.hour, now.minute);
+        for (i, expected) in ["G Pro X Superlight · 64%", "WH-1000XM4 · 80%"].iter().enumerate() {
+            for frame in 0..3 {
+                let cv = surface.begin(&gfx);
+                let style = view.th.number(13.0).middle();
+                let cw = cv.measure(&clock, &style, f32::INFINITY).w;
+                input.mouse = pt(24.0 + cw + 7.0 + 8.5 + i as f32 * 21.0, STATUS_H / 2.0);
+                let mut ui = Ui::begin(cv, &mut input, &mut st, (3 * i + frame) as f64);
+                view.draw_open(&mut ui, rect(0., 0., 440., 280.), &now);
+                surface.end(&gfx, ui.end()).unwrap();
+            }
+            assert!(st.tip.as_ref().is_some_and(|tip| tip.text.contains(expected)), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn drop_target_respects_visibility_and_never_uses_a_remembered_page_while_closed() {
+        let mut v = View::new(Settings::default());
+        v.shown = true;
+        v.settings.shelf_drop = true;
+        v.order = vec![pages::CLIPBOARD, pages::TOOLBOX, pages::FLOW];
+        v.page = pages::TOOLBOX;
+        v.mode = Mode::Idle;
+        assert_eq!(v.drop_destination(), Some(pages::CLIPBOARD));
+        v.settings.shelf_drop = false;
+        assert_eq!(v.drop_destination(), None);
+        v.mode = Mode::Expanded;
+        assert_eq!(v.drop_destination(), Some(pages::TOOLBOX));
+        v.page = pages::FLOW;
+        assert_eq!(v.drop_destination(), Some(pages::FLOW));
+        v.launcher = true;
+        assert_eq!(v.drop_destination(), None);
+        v.launcher = false;
+        v.settings.locked = true;
+        assert_eq!(v.drop_destination(), None);
+    }
+
+    #[test]
+    fn closed_notch_and_other_pages_leave_home_services_dormant() {
+        let mut v = View::new(Settings::default());
+        let home = pixo_page_home::HomePage::deferred(pixo_core::no_wake(), || {
+            panic!("Home services started before visiting the page")
+        });
+        v.set_page(pages::HOME, Box::new(home));
+        v.set_mode(Mode::Idle);
+        assert!(v.go_page(pages::SETTINGS));
+        v.set_mode(Mode::Expanded);
+        v.set_mode(Mode::Idle);
+        assert!(v.go_page(pages::HOME));
+    }
+
+    #[test]
+    fn closed_bars_move_on_timer_without_forcing_display_rate_frames() {
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(240, 42, 1.).unwrap();
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Media);
+        v.settings.island_style = "classic".into();
+        v.settings.notch_face = false;
+        v.live.song = Some(Song { playing: true, ..Default::default() });
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        let now = local_now();
+        for frame in 0..3 {
+            let time = 1. + frame as f64 / 30.;
+            v.live.level = if frame == 0 { 0. } else { 0.8 };
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, time);
+            v.draw_closed(&mut ui, rect(0., 0., 240., 42.), &now);
+            surface.end(&gfx, ui.end()).unwrap();
+            assert!(!st.animating);
+            assert!(st.wake_at.is_some_and(|at| at > time && at <= time + 0.034));
+        }
+        assert!(v.meter_bars.iter().all(|s| s.value > 3.));
+    }
+
+    #[test]
+    fn media_meter_respects_visibility_saver_and_both_motion_controls() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Media);
+        v.live.song = Some(Song { playing: true, ..Default::default() });
+        assert!(v.meter_active(v.reduce_motion(true)));
+        assert!(!v.meter_active(v.reduce_motion(false)));
+        v.live.saver = true;
+        assert!(!v.meter_active(v.reduce_motion(true)));
+        v.settings.eco_on_battery = false;
+        assert!(v.meter_active(v.reduce_motion(true)));
+        v.settings.animated_visualizer = false;
+        assert!(!v.meter_active(false));
+        v.settings.animated_visualizer = true;
+        v.shown = false;
+        assert!(!v.meter_active(false));
+    }
+
+    #[test]
+    fn distant_jumps_only_draw_the_endpoints_and_reverse_continuously() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        assert!(v.go_page(pages::SETTINGS));
+        v.page_progress.value = 0.25;
+        let [old, new] = v.page_layers();
+        assert_eq!(old, (pages::HOME, -0.25));
+        assert_eq!(new, (pages::SETTINGS, 0.75));
+        assert!(v.go_page(pages::HOME));
+        assert_eq!(v.page_layers(), [new, old]);
+    }
+
+    #[test]
+    fn quick_third_pick_preserves_both_visible_edges_and_reverses() {
+        for progress in [0.2, 0.5, 0.85] {
+            let mut v = View::new(Settings::default());
+            v.set_mode(Mode::Expanded);
+            v.go_page(pages::MUSIC);
+            v.page_progress.value = progress;
+            v.page_progress.velocity = 3.;
+            let before = v.page_layers();
+            for page in [pages::SETTINGS, pages::HOME, pages::FLOW, pages::MUSIC] {
+                v.go_page(page);
+                for (number, offset) in v.page_layers() {
+                    assert!(before.iter().any(|(n, x)| number == *n && (offset - x).abs() < 1e-5));
+                }
+            }
+            v.go_page(pages::SETTINGS);
+            for _ in 0..60 {
+                if v.page_progress.step_fine(1. / 60.) { break; }
+                let [left, right] = v.page_layers();
+                assert!(((left.1 - right.1).abs() - 1.).abs() < 1e-5);
+            }
+            assert_eq!(v.page_layers()[1], (pages::SETTINGS, 0.));
+            assert_eq!(v.settings.last_page, pages::SETTINGS);
+        }
+    }
+
+    #[test]
+    fn pages_turn_and_stop_at_the_ends() {
+        let mut s = Settings::default();
+        s.page_order.clear();
+        s.hidden_pages.clear();
+        let mut v = View::new(s);
+        assert_eq!(v.page, pages::HOME);
+        v.turn_page(-1);
+        assert_eq!(v.page, pages::HOME, "nothing before the first page");
+        v.turn_page(1);
+        assert_eq!(v.page, pages::MUSIC);
+        assert!(v.go_page(pages::SETTINGS));
+        v.turn_page(1);
+        assert_eq!(v.page, pages::SETTINGS, "nothing after the last page");
+    }
+
+    #[test]
+    fn last_page_survives_collapse_launcher_auto_calls_and_restart() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        assert!(v.go_page(pages::MUSIC));
+        v.set_mode(Mode::Idle);
+        v.set_mode(Mode::Expanded);
+        assert_eq!(v.page, pages::MUSIC);
+        assert_eq!(v.page_progress.value, 1.);
+        v.open_launcher();
+        v.set_mode(Mode::Idle);
+        v.prepare_call_page(v.last_manual_ms + 1);
+        v.set_mode(Mode::Expanded);
+        assert_eq!(v.page, pages::CALLS);
+        assert_eq!(v.settings.last_page, pages::MUSIC);
+        v.set_mode(Mode::Media);
+        assert_eq!(v.page, pages::MUSIC);
+        let mut next = View::new(v.settings);
+        assert_eq!(next.page, pages::MUSIC);
+        next.prepare_call_page(1);
+        next.set_mode(Mode::Expanded);
+        assert!(next.go_page(pages::CALLS));
+        next.set_mode(Mode::Idle);
+        assert_eq!(next.page, pages::CALLS);
+    }
+
+    #[test]
+    #[ignore = "writes to a fresh isolated PIXO_DATA profile"]
+    fn persisted_flow_survives_restarting_during_the_same_call() {
+        use pixo_notify::calls::Calls;
+        assert!(pixo_core::paths::is_test_copy());
+        assert!(!pixo_core::paths::data("settings.json").exists());
+        let apps = [r"C:\Example\Discord.exe".to_owned()];
+        let mut calls = Calls::new(0);
+        calls.on_toast(24_000, "Discord", "Sam", "Incoming call", true);
+        for ms in [25_000, 26_000] {
+            calls.on_capture(ms, &apps, &|_| true);
+        }
+        let mut view = View::new(Settings::default());
+        view.prepare_call_page(calls.auto_open_start().unwrap());
+        view.set_mode(Mode::Expanded);
+        assert_eq!(view.page, pages::CALLS);
+        assert!(view.go_page(pages::FLOW));
+        view.set_mode(Mode::Idle);
+        assert!(view.settings.save_now());
+        let mut resumed = View::new(Settings::load());
+        let mut detector = Calls::new(30_000);
+        for ms in [31_000, 32_000, 55_000] {
+            detector.on_capture(ms, &apps, &|_| true);
+            if let Some(start) = detector.auto_open_start() {
+                resumed.prepare_call_page(start);
+            }
+            resumed.set_mode(Mode::Expanded);
+            assert_eq!(resumed.page, pages::FLOW);
+            resumed.set_mode(Mode::Idle);
+        }
+        assert!(detector.on_call());
+        assert!(resumed.settings.calls_open_on_call);
+        // Home is intentionally omitted from JSON when selected. It must
+        // override the older saved Flow page even after the process exits.
+        resumed.set_mode(Mode::Expanded);
+        assert!(resumed.go_page(pages::HOME));
+        assert!(resumed.settings.save_now());
+        let mut home = View::new(Settings::load());
+        for ms in [60_000, 61_000] { detector.on_capture(ms, &[], &|_| true); }
+        for ms in [62_000, 63_000] { detector.on_capture(ms, &apps, &|_| true); }
+        if let Some(start) = detector.auto_open_start() { home.prepare_call_page(start); }
+        home.set_mode(Mode::Expanded);
+        assert_eq!(home.page, pages::HOME);
+    }
+
+    #[test]
+    fn one_call_cannot_keep_stealing_the_page_on_hover() {
+        let mut v = View::new(Settings::default());
+        v.settings.calls_open_on_call = true;
+        v.prepare_call_page(1);
+        v.set_mode(Mode::Expanded);
+        assert_eq!(v.page, pages::CALLS);
+        assert!(v.go_page(pages::FLOW));
+        for closed in [Mode::Idle, Mode::Media, Mode::Slim] {
+            v.set_mode(closed);
+            v.prepare_call_page(1);
+            v.set_mode(Mode::Expanded);
+            assert_eq!((v.page, v.settings.last_page), (pages::FLOW, pages::FLOW));
+        }
+        v.set_mode(Mode::Idle);
+        // A distinct call in the same app can offer Calls once again.
+        let new_call = v.last_manual_ms + 10;
+        v.prepare_call_page(new_call);
+        assert_eq!(v.page, pages::CALLS);
+        v.set_mode(Mode::Expanded);
+        v.set_mode(Mode::Idle);
+        v.prepare_call_page(new_call);
+        assert_eq!(v.page, pages::FLOW);
+        v.settings.calls_open_on_call = false;
+        v.prepare_call_page(new_call + 1);
+        assert_eq!(v.page, pages::FLOW);
+    }
+
+    #[test]
+    fn a_manual_choice_after_call_start_beats_the_first_hover() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        assert!(v.go_page(pages::MUSIC));
+        v.set_mode(Mode::Idle);
+        v.prepare_call_page(v.last_manual_ms);
+        assert_eq!(v.page, pages::MUSIC);
+    }
+
+    #[test]
+    fn last_page_rejects_hidden_and_unknown_ids() {
+        let mut s = Settings::default();
+        s.last_page = usize::MAX;
+        assert_eq!(View::new(s.clone()).page, pages::HOME);
+        s.last_page = pages::MUSIC;
+        s.hidden_pages = vec![pages::MUSIC as i32, pages::CALLS as i32];
+        let mut v = View::new(s);
+        v.prepare_call_page(1);
+        assert_eq!(v.page, pages::HOME);
+        assert!(v.go_page(pages::TOOLS));
+        v.settings.hidden_pages.push(pages::TOOLS as i32);
+        v.apply_settings();
+        assert_eq!((v.page, v.settings.last_page), (pages::HOME, pages::HOME));
+    }
+
+    #[test]
+    fn hidden_pages_cannot_be_reached() {
+        let mut s = Settings::default();
+        s.page_order.clear();
+        s.hidden_pages = vec![pages::MUSIC as i32, pages::HOME as i32, pages::SETTINGS as i32];
+        let mut v = View::new(s);
+        assert!(!v.order.contains(&pages::MUSIC));
+        assert!(v.order.contains(&pages::HOME) && v.order.contains(&pages::SETTINGS));
+        assert!(!v.go_page(pages::MUSIC));
+    }
+
+    #[test]
+    fn panel_scale_changes_only_the_open_panel_and_obeys_display_limits() {
+        let mut view = View::new(Settings::default());
+        let closed = view.sizes.idle;
+        view.fit_panel(pixo_ui::size(1920.,1080.));
+        view.set_mode(Mode::Expanded);
+        for (name, factor) in [("compact", 0.9), ("standard", 1.), ("large", 1.1), ("xl", 1.2)] {
+            view.settings.panel_size = name.into();
+            view.apply_settings();
+            assert_eq!(view.shape.w.target, 440. * factor);
+            assert_eq!(view.shape.h.target, 272. * factor);
+            assert_eq!(view.sizes.idle.w, closed.w);
+            assert_eq!(view.sizes.idle.h, closed.h);
+        }
+        view.fit_panel(pixo_ui::size(1280.,560.));
+        assert_eq!(view.sizes.k, 1.132);
+        view.fit_panel(pixo_ui::size(1920.,1080.));
+        assert_eq!(view.sizes.k, 1.2);
+    }
+
+    #[test]
+    fn timed_notch_motion_replays_the_original_springs_at_the_selected_speed() {
+        for seconds in [0.1, 0.25, 0.35, 2.] {
+            let mut settings = Settings::default();
+            settings.closed_style = "capsule".into();
+            settings.notch_open_seconds = seconds;
+            settings.notch_close_seconds = seconds;
+            let mut v = View::new(settings);
+            for (mode, reference) in [(Mode::Expanded, 0.35), (Mode::Idle, 0.25)] {
+                let before = v.shape.h.value;
+                v.set_mode(mode);
+                assert_eq!(v.shape.h.value, before);
+                let speed = (reference / seconds) as f32;
+                assert_eq!(v.shell_speed, speed);
+                let (mut w, mut h, mut r, mut gap) = (v.shape.w, v.shape.h, v.shape.r, v.float);
+                for _ in 0..1200 {
+                    let moving = v.advance_shell(1. / 120.);
+                    let dt = (1. / 120.) * speed;
+                    w.step(dt);
+                    h.step(dt);
+                    r.step(dt);
+                    gap.step_fine(dt);
+                    assert_eq!((v.shape.w.value, v.shape.h.value, v.shape.r.value, v.float.value),
+                               (w.value, h.value, r.value, gap.value));
+                    if !moving { break; }
+                }
+                assert_eq!(v.shape.h.value, h.target);
+                assert_eq!(v.shell_speed, 1.);
+            }
+            v.set_mode(Mode::Expanded);
+            v.advance_shell(1. / 120.);
+            let current = v.shape.h.value;
+            v.set_mode(Mode::Idle);
+            assert_eq!(v.shape.h.value, current);
+        }
+    }
+
+    #[test]
+    fn closed_styles_return_to_their_own_shape_after_opening() {
+        for (style, mode, gap) in [("notch", Mode::Idle, 0.), ("capsule", Mode::Idle, 8.), ("line", Mode::Slim, 5.)] {
+            let mut settings = Settings::default();
+            settings.closed_style = style.into();
+            settings.edge_gap = 8.;
+            settings.line_gap = 5.;
+            let mut view = View::new(settings);
+            assert_eq!(view.mode, mode);
+            assert_eq!(view.sizes.gap, gap);
+            let base = if mode == Mode::Slim { view.sizes.slim } else { view.sizes.idle };
+            for state in [Mode::Expanded, mode] {
+                view.set_mode(state);
+                for _ in 0..120 {
+                    if !view.shape.step(1. / 120.) { break; }
+                }
+                assert_eq!(view.shape.w.value, view.shape.w.target);
+                assert_eq!(view.shape.h.value, view.shape.h.target);
+            }
+            assert_eq!((view.shape.w.value, view.shape.h.value), (base.w, base.h));
+        }
+    }
+
+    #[test]
+    fn background_updates_redraw_only_visible_readings() {
+        let mut v = View::new(Settings::default());
+        v.mode = Mode::Idle;
+        v.settings.closed_parts = vec!["clock".into()];
+        let cpu = |value| Live { cpu: Some(value), ..Default::default() };
+        assert!(!v.update_live(cpu(14.)));
+        v.settings.closed_parts.push("cpu".into());
+        assert!(!v.update_live(cpu(14.2)));
+        assert!(v.update_live(cpu(14.9)));
+        v.mode = Mode::Slim;
+        assert!(!v.update_live(cpu(40.)));
+        v.mode = Mode::Expanded;
+        assert!(v.update_live(cpu(40.)));
+    }
+
+    #[test]
+    fn opening_asks_for_the_open_size() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        assert_eq!(v.shape.h.target, shape::EXPANDED.h * v.sizes.k);
+        assert_eq!(v.shape.w.target, shape::EXPANDED.w * v.sizes.k);
+    }
+}

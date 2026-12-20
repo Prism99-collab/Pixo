@@ -1,0 +1,533 @@
+//! The controls every page is built from, drawn in the current theme's family:
+//! Plain (Original), Glass (the material themes) or Cut (Neon).
+
+use pixo_ui::{pt, rect, stop, white, Align, Color, Cursor, EditResult, EditStyle, Id, Paint, Point, Rect, Response, TextStyle, Ui};
+use pixo_ui::mix;
+
+use crate::theme::{Theme, NEON_CYAN, NEON_YELLOW};
+
+/// A plate cut at 45° on its top-right and bottom-left corners (Neon's shape), as a path.
+pub fn cut_path(r: Rect, cut: f32) -> String {
+    let c = cut.min(r.w / 2.0).min(r.h / 2.0);
+    format!("M{},{} L{},{} L{},{} L{},{} L{},{} L{},{} Z", r.x, r.y, r.right() - c, r.y, r.right(), r.y + c, r.right(), r.bottom(), r.x + c, r.bottom(), r.x, r.bottom() - c)
+}
+
+/// Keep shared interactive shapes soft even for themes with angular decoration.
+fn soft_radius(th: &Theme, r: Rect, radius: f32) -> f32 {
+    if th.is_neon() { radius.max(8.).min(r.w.min(r.h) * 0.5) } else { radius }
+}
+
+pub fn fill_shape(ui: &mut Ui, th: &Theme, r: Rect, radius: f32, paint: impl Into<Paint>) {
+    ui.cv.fill_rrect(r, soft_radius(th, r, radius), paint);
+}
+
+pub fn stroke_shape(ui: &mut Ui, th: &Theme, r: Rect, radius: f32, paint: impl Into<Paint>, width: f32) {
+    ui.cv.stroke_rrect(r, soft_radius(th, r, radius), paint, width);
+}
+
+/// Let the underlying material show through rather than tracing a second rim.
+pub fn card(ui: &mut Ui, th: &Theme, r: Rect, radius: f32) {
+    fill_shape(ui, th, r, th.radius(radius).max(8.), th.tile_flat.fade(0.68));
+}
+
+pub fn control_radius(_th: &Theme, r: Rect) -> f32 {
+    (r.h.min(r.w) * 0.38).clamp(0.0, 14.0)
+}
+
+fn secondary(th: &Theme) -> Color {
+    th.pills.unwrap_or_else(|| if th.is_neon() { NEON_CYAN } else { th.ink.mix(th.accent, 0.32) })
+}
+
+pub fn plate(ui: &mut Ui, th: &Theme, r: Rect, _radius: f32) {
+    faded_surface(ui, r, secondary(th), 0.09, false);
+}
+
+/// The scale a pressable thing is drawn at: it gives under the pointer and springs back when let go.
+/// Use with `ui.push_zoom(k, r.center())` … `ui.pop()`.
+pub fn press_scale(ui: &mut Ui, id: Id, held: bool, pressed: f32) -> f32 {
+    let (response, ratio) = if held { (0.12, 1.0) } else { (0.24, 0.80) };
+    ui.spring_fine(mix(id, 0x9e55), if held { pressed } else { 1.0 }, response, ratio)
+}
+
+/// A small button holding one icon (media controls, the little actions in a header).
+pub fn circle_button(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, size: f32) -> Response {
+    circle_button_in(ui, th, id, r, glyph, size, th.ink)
+}
+
+pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, size: f32, color: Color) -> Response {
+    let resp = ui.interact(id, r);
+    if resp.clicked { ui.st.control_cue = Some("Tap"); }
+    if resp.hovered {
+        ui.cursor(Cursor::Hand);
+    }
+    let k = press_scale(ui, id, resp.held, 0.92);
+    let hover = ui.feedback(mix(id, 1), &resp, 0.6);
+    ui.push_zoom(k, r.center());
+    if hover > 0.01 {
+        ui.cv.fill_oval(r, Paint::glow(secondary(th).a(hover * 0.35)));
+    }
+    ui.cv.text(glyph, r, &TextStyle::icon(size, color));
+    ui.pop();
+    resp
+}
+
+/// A list row that lights up under the pointer. Draw the row's content after it, on top.
+pub fn row_button(ui: &mut Ui, th: &Theme, id: Id, r: Rect) -> Response {
+    let resp = ui.interact(id, r);
+    if resp.clicked { ui.st.control_cue = Some("Tap"); }
+    if resp.hovered {
+        ui.cursor(Cursor::Hand);
+    }
+    let hover = ui.feedback(mix(id, 1), &resp, 0.58);
+    if hover > 0.01 {
+        faded_surface(ui, r, secondary(th), hover * 0.19, false);
+    }
+    resp
+}
+
+/// A switch, 36 × 21 (Neon: 36 × 18), centred in `r`. Returns true when clicked: flip your value.
+pub fn switch(ui: &mut Ui, th: &Theme, id: Id, r: Rect, on: bool) -> bool {
+    let resp = ui.interact(id, r);
+    if resp.clicked { ui.st.control_cue = Some(if on { "Off" } else { "On" }); }
+    if resp.hovered {
+        ui.cursor(Cursor::Hand);
+    }
+    if th.is_neon() {
+        let b = r.place(36.0, 18.0, 0.5, 0.5);
+        let t = ui.tween(mix(id, 1), if on { 1.0 } else { 0.0 }, 0.16, pixo_ui::Ease::OutQuart);
+        let tint = neon_tint(th);
+        let hover = ui.feedback(mix(id, 4), &resp, 0.68);
+        let hue = th.ink.mix(tint, t);
+        ui.cv.fill_rrect(b, 9., Paint::horizontal(&[
+            stop(0., hue.a(0.08 + hover * 0.05)),
+            stop(1., hue.a(0.17 + t * 0.28 + hover * 0.08)),
+        ]));
+        let knob = th.ink.a(0.72).mix(tint.mix(Color::WHITE, 0.34), t);
+        ui.cv.fill_rrect(rect(b.x + 2. + 18. * t, b.y + 2., 14., 14.), 7., knob);
+        return resp.clicked;
+    }
+    let b = r.place(36.0, 21.0, 0.5, 0.5);
+    let x = ui.spring_fine(mix(id, 1), if on { 1.0 } else { 0.0 }, 0.24, 0.84);
+    let fill = ui.tween(mix(id, 2), if on { 1.0 } else { 0.0 }, 0.18, pixo_ui::Ease::OutCubic);
+    ui.cv.fill_rrect(b, 10.5, &th.switch_off);
+    if fill > 0.01 {
+        ui.cv.push_alpha(fill);
+        ui.cv.fill_rrect(b, 10.5, &th.switch_on);
+        ui.cv.pop();
+    }
+    let hover = ui.feedback(mix(id, 4), &resp, 0.68);
+    if hover > 0.01 {
+        ui.cv.fill_rrect(b, 10.5, th.ink.a(0.1 * hover));
+    }
+    let knob = Color::WHITE.mix(th.knob_on, fill);
+    // held: the knob widens a touch toward where it will go
+    let wide = ui.fade(mix(id, 3), resp.held, 0.08) * 3.0;
+    // Anchor the stretched knob to its moving centre, including a rapid reversal.
+    let kx = b.x + 2.0 + (15.0 - wide) * x.clamp(0., 1.);
+    ui.cv.fill_rrect(rect(kx, b.y + 2.0, 17.0 + wide, 17.0), 8.5, knob);
+    resp.clicked
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// The theme's control material.
+    Plain,
+    /// Filled with the accent: the one main action.
+    Accent,
+    /// Chosen among its neighbours (a tab, a filter that's on).
+    Selected,
+    /// A destructive action.
+    Danger,
+}
+
+/// The width a capsule takes for its label (10 px of padding each side).
+pub fn capsule_width(ui: &Ui, th: &Theme, label: &str) -> f32 {
+    (ui.cv.measure(label, &th.text(11.5), f32::INFINITY).w + 20.0).ceil()
+}
+
+// Custom accent choices range from black to fluorescent pink. Preserve the
+// chosen hue while keeping a minimum brightness on the dark control surface.
+fn neon_tint(th: &Theme) -> Color {
+    th.accent.mix(Color::WHITE, (0.54 - th.accent.luma()).max(0.08))
+}
+
+/// Standard foreground for controls drawn with capsule_shell.
+pub fn capsule_ink(th: &Theme, tone: Tone) -> Color {
+    match tone {
+        Tone::Accent | Tone::Selected if th.is_neon() => th.ink,
+        Tone::Accent => th.on_accent,
+        Tone::Danger => th.c(crate::theme::sys::RED),
+        _ => th.ink,
+    }
+}
+
+/// A capsule button with a label (chips, start / reset, small actions). Usually 26 high.
+pub fn capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, label: &str, tone: Tone) -> Response {
+    let (resp, k) = draw_capsule(ui, th, id, r, tone);
+    ui.push_zoom(k, r.center());
+    let color = capsule_ink(th, tone);
+    let mut st = th.text(11.5).color(color).center().middle().trim();
+    if tone != Tone::Plain {
+        st = st.medium();
+    }
+    // Compact timer presets need enough space for two or three digits.
+    let padding = ((r.w - 22.) * 0.5).clamp(1., 8.);
+    ui.cv.text(label, r.inset_xy(padding, 0.0), &st);
+    ui.pop();
+    resp
+}
+
+/// The capsule's body alone: draw your own content over `r` after it (inside the same press scale if wanted).
+pub fn capsule_shell(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> Response {
+    draw_capsule(ui, th, id, r, tone).0
+}
+
+// Advance the spring once. Both the plate and the label use the same transform.
+fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Response, f32) {
+    let resp = ui.interact(id, r);
+    if resp.clicked { ui.st.control_cue = Some("Press"); }
+    if resp.hovered {
+        ui.cursor(Cursor::Hand);
+    }
+    let k = press_scale(ui, id, resp.held, 0.96);
+    let active = ui.feedback(mix(id, 1), &resp, 0.75);
+    ui.push_zoom(k, r.center());
+    match tone {
+        Tone::Accent if !th.is_neon() => {
+            // Keep the primary label on its contrast-tested accent.
+            let face = th.accent.mix(th.on_accent, active * 0.08);
+            ui.cv.fill_rrect(r, control_radius(th, r), Paint::horizontal(&[
+                stop(0., face.a(0.48)), stop(0.2, face), stop(0.8, face), stop(1., face.a(0.48)),
+            ]));
+        }
+        Tone::Accent => faded_surface(ui, r, neon_tint(th), 0.34 + active * 0.09, true),
+        Tone::Selected => faded_surface(ui, r, selected_tint(th), 0.29 + active * 0.07, true),
+        Tone::Danger => faded_surface(ui, r, th.c(crate::theme::sys::RED), 0.10 + active * 0.12, false),
+        Tone::Plain => faded_surface(ui, r, secondary(th), 0.08 + active * 0.12, false),
+    }
+    ui.pop();
+    (resp, k)
+}
+
+fn selected_tint(th: &Theme) -> Color {
+    let base = th.pills.unwrap_or_else(|| if th.is_neon() { neon_tint(th) } else { th.accent });
+    base.mix(th.ink, if base.luma() < 0.28 { 0.38 } else { 0.12 })
+}
+
+/// A broad center fading into the page, with a low highlight for selection.
+pub fn faded_surface(ui: &mut Ui, r: Rect, tint: Color, strength: f32, lit: bool) {
+    if strength <= 0. || r.w <= 0. || r.h <= 0. { return; }
+    let radius = (r.h.min(r.w) * 0.45).min(18.);
+    let color = tint.a(strength);
+    ui.cv.fill_rrect(r, radius, Paint::Radial {
+        center: pt(0.5, if lit { 0.76 } else { 0.5 }),
+        radius: pt(0.53, if lit { 0.94 } else { 0.76 }), absolute: false,
+        stops: vec![stop(0., color), stop(0.42, color.fade(0.85)), stop(1., color.fade(0.))],
+    });
+    if lit {
+        ui.cv.fill_rrect(r, radius, Paint::Radial {
+            center: pt(0.50, 1.02), radius: pt(0.38, 0.32), absolute: false,
+            stops: vec![stop(0., tint.a(0.47)), stop(1., tint.a(0.))],
+        });
+    }
+}
+
+/// Shared sliding selection for standard and custom tab rows.
+pub fn segment_track(ui: &mut Ui, th: &Theme, _r: Rect, lit: Rect) {
+    faded_surface(ui, lit, selected_tint(th), 0.30, true);
+}
+
+/// Keep a stable accent per slot, including when a translated label changes.
+pub fn tab_tint(th: &Theme, index: usize) -> Color {
+    let base = selected_tint(th);
+    if th.quiet {
+        return th.ink;
+    }
+    let slot = index % 6;
+    if th.is_neon() && th.pills.is_none() {
+        match slot {
+            1 => return NEON_CYAN,
+            2 => return NEON_YELLOW,
+            _ => {}
+        }
+    }
+    let (h, s, v) = base.to_hsv();
+    let offset = [0., -64., 48., -133., 105., 170.][slot];
+    Color::from_hsv(h + offset, s.min(0.76), v.max(0.68))
+}
+
+/// Short, feathered hints leave the page visible between choices. A longer,
+/// brighter mark follows the active tab even in monochrome.
+pub fn tab_mark(ui: &mut Ui, r: Rect, tint: Color, active: bool, hover: f32) {
+    let hot = hover.clamp(0., 1.);
+    let width = (r.w * 0.66).min(54.) * if active { 1. } else { 0.5 + hot * 0.25 };
+    let color = tint.a(if active { 0.94 } else { 0.42 + 0.28 * hot });
+    ui.cv.fill_rect(rect(r.cx() - width * 0.5, r.bottom() - 2.5, width, if active { 1.7 } else { 1. }),
+        Paint::horizontal(&[stop(0., tint.a(0.)), stop(0.38, color), stop(0.62, color), stop(1., tint.a(0.))]));
+}
+
+#[test]
+fn tab_accents_follow_theme_and_keep_mono_neutral() {
+    let th = Theme::for_key("g6", 12);
+    let mut colors = std::collections::HashSet::new();
+    for slot in 0..6 {
+        assert!(colors.insert(tab_tint(&th, slot).to_hex()));
+    }
+    let mono = Theme::for_key("mono", 12);
+    assert!((0..6).all(|i| tab_tint(&mono, i).to_hsv().1 < 0.01));
+}
+
+fn segment_position(ui: &mut Ui, key: Id, neon: bool, target: f32, limit: f32) -> f32 {
+    if ui.st.reduce_motion { ui.spring_snap(key, target); }
+    if neon {
+        ui.spring_with(key, target, 0.24, 0.93).clamp(0., limit.max(0.))
+    } else {
+        ui.spring_with(key, target, 0.23, 1.).clamp(0., limit.max(0.))
+    }
+}
+
+/// A row of choices in one track; the highlight slides to the chosen one. Returns the newly picked index.
+pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], selected: usize) -> Option<usize> {
+    let n = labels.len().max(1);
+    let w = r.w / n as f32;
+    let target = selected.min(n - 1) as f32 * w;
+    let x = segment_position(ui, mix(id, 0xfff), th.is_neon(), target, r.w - w);
+    let lit = rect(r.x + x + 2.0, r.y + 2.0, w - 4.0, r.h - 4.0);
+    let selected_tint = tab_tint(th, selected);
+    faded_surface(ui, lit, selected_tint, 0.27, true);
+    tab_mark(ui, rect(lit.x, r.y, lit.w, r.h), selected_tint, true, 0.);
+    let mut picked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let cell = rect(r.x + i as f32 * w, r.y, w, r.h);
+        let resp = ui.interact(mix(id, i as u64), cell);
+        if resp.hovered {
+            ui.cursor(Cursor::Hand);
+        }
+        let on = i == selected;
+        let hover = ui.feedback(mix(id, 0x1000 + i as u64), &resp, if on { 0. } else { 0.68 });
+        let tint = tab_tint(th, i);
+        if !on {
+            tab_mark(ui, cell, tint, false, hover);
+            faded_surface(ui, cell.inset(2.), tint, 0.055 + hover * 0.16, false);
+        }
+        let size = if w < 72.0 || r.h < 24.0 { 10.5 } else { 11.5 };
+        let mut st = th.text(size).center().middle().trim();
+        st.color = if on { th.ink } else { th.ink.mix(tint, 0.27).fade(0.88 + hover * 0.12) };
+        if on {
+            st = st.semibold();
+        }
+        ui.cv.text(label, cell.inset_xy(4.0, 0.0), &st);
+        if resp.clicked && !on {
+            ui.st.control_cue = Some("Pick");
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// Opt in only for tab bars. Ordinary segmented settings in scroll views
+/// must leave the wheel to their parent. Clamp at both ends and still consume
+/// the event there, so the next wheel tick cannot move content underneath.
+pub fn tab_segment(ui: &mut Ui, th: &Theme, key: Id, r: Rect, labels: &[&str], selected: usize) -> Option<usize> {
+    if let Some(index) = segment(ui, th, key, r, labels, selected) {
+        *ui.keep(mix(key, 0x2100), 0.) = 0.;
+        ui.wheel_over(r);
+        return Some(index);
+    }
+    wheel_selection(ui, key, r, labels.len(), selected)
+}
+
+/// Accumulate partial touchpad steps, without leaking wheel events to a parent.
+pub fn wheel_selection(ui: &mut Ui, key: Id, r: Rect, count: usize, selected: usize) -> Option<usize> {
+    let wheel = ui.wheel_over(r);
+    // A diagonal touchpad packet must not also turn the outer page.
+    if wheel != 0. { ui.input.wheel_h = 0.; }
+    let carry = mix(key, 0x2100);
+    if wheel == 0. || count == 0 || ui.st.active != 0 {
+        return None;
+    }
+    let now = ui.st.time as f32;
+    let last = std::mem::replace(ui.keep(mix(key, 0x2101), now), now);
+    let ticks = ui.keep(carry, 0.);
+    if now - last > 0.35 || wheel.signum() != ticks.signum() {
+        *ticks = 0.;
+    }
+    *ticks += (wheel * 120.).round();
+    if ticks.abs() < 120. {
+        return None;
+    }
+    *ticks %= 120.;
+    // Coalesced wheel bursts must not skip over intermediate tabs.
+    let next = selected.saturating_add_signed(if wheel < 0. { 1 } else { -1 }).min(count - 1);
+    if next == selected {
+        return None;
+    }
+    ui.st.control_cue = Some("Pick");
+    ui.animate();
+    Some(next)
+}
+
+#[test]
+fn wheel_switches_tabs_only_inside_the_enabled_track() {
+    use pixo_ui::{Gfx, Input, UiState};
+    pixo_ui::win::init_com();
+    let gfx = Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(240, 36, 1.).unwrap();
+    let th = Theme::for_key("neon", 12);
+    let mut st = UiState::default();
+    let mut input = Input::default();
+    let r = rect(2., 2., 230., 28.);
+    let mut selected = 0;
+    for (time, wheel, x, expected) in [
+        (0., 1., 8., None),
+        (0.05, -1., 8., None),
+        (0.1, -0.5, 8., None),
+        (0.2, -0.5, 8., Some(1)),
+        (0.3, -3., 100., Some(2)),
+        (0.4, -1., 202., None),
+        (0.5, 1., 236., None),
+        (0.6, 0.5, 202., None),
+        (1.2, 0.5, 202., None),
+        (1.3, 0.5, 202., Some(1)),
+        (1.4, -0.5, 202., None),
+        (1.5, 0.5, 202., None),
+    ] {
+        input.mouse_in = true;
+        input.mouse = pt(x, 14.);
+        input.wheel = wheel;
+        input.wheel_h = 0.25;
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, time);
+        ui.push_disabled(time == 0.05);
+        let next = tab_segment(&mut ui, &th, 1, r, &["A", "B", "C"], selected);
+        ui.pop();
+        assert_eq!(next, expected);
+        let ignored = time == 0.05 || x > r.right();
+        assert_eq!(ui.input.wheel, if ignored { wheel } else { 0. });
+        assert_eq!(ui.input.wheel_h, if ignored { 0.25 } else { 0. });
+        selected = next.unwrap_or(selected);
+        surface.end(&gfx, ui.end()).unwrap();
+    }
+}
+
+/// A shortcut key drawn as a small keycap, 16 high. Returns its width; draws at `at` (top-left).
+pub fn keycap(ui: &mut Ui, th: &Theme, at: Point, text: &str) -> f32 {
+    let st = th.text(9.0).color(th.ink.fade(0.7)).center().middle();
+    let w = (ui.cv.measure(text, &st, f32::INFINITY).w + 8.0).ceil().max(16.0);
+    let r = rect(at.x, at.y, w, 16.0);
+    let rad = th.radius(5.0).max(5.0);
+    ui.cv.fill_rrect(r, rad, white(0.08));
+    ui.cv.text(text, r, &st);
+    w
+}
+
+/// A hairline between rows.
+pub fn divider(ui: &mut Ui, th: &Theme, r: Rect) {
+    ui.cv.fill_rect(rect(r.x, r.y, r.w, 1.0), th.line);
+}
+
+/// A small tag (a count, a state): text on a soft fill of its colour.
+pub fn badge(ui: &mut Ui, th: &Theme, at: Point, text: &str, color: Color) -> f32 {
+    let c = th.c(color);
+    let st = th.text(10.0).color(c).medium().center().middle();
+    let w = (ui.cv.measure(text, &st, f32::INFINITY).w + 12.0).ceil();
+    let r = rect(at.x, at.y, w, 17.0);
+    fill_shape(ui, th, r, control_radius(th, r), c.a(0.16));
+    ui.cv.text(text, r, &st);
+    w
+}
+
+/// A text box with its chrome. Returns what the edit did; the box takes the keyboard when clicked.
+pub fn field(ui: &mut Ui, th: &Theme, id: Id, r: Rect, text: &mut String, placeholder: &str) -> EditResult {
+    let focused = ui.has_focus(id);
+    let glow = ui.fade(mix(id, 0xf0c), focused, 0.12);
+    ui.cv.fill_rrect(r, control_radius(th, r), th.ink.a(0.055));
+    if glow > 0.01 {
+        let color = selected_tint(th).a(0.88 * glow);
+        ui.cv.fill_rrect(rect(r.x + 7., r.bottom() - 2., r.w - 14., 2.), 1., Paint::horizontal(&[
+            stop(0., color.fade(0.)), stop(0.25, color), stop(0.75, color), stop(1., color.fade(0.)),
+        ]));
+    }
+    let mut style = EditStyle::new(th.text(12.5)).placeholder(placeholder);
+    style.placeholder_color = th.faint;
+    style.selection = th.accent.a(0.4);
+    style.caret = th.accent.mix(th.ink, 0.3);
+    ui.edit(id, r.inset_xy(10.0, 0.0), text, &style)
+}
+
+/// A setting's row: its name on the left (and a line under it, if any), the switch on the right.
+/// Returns true when the switch was clicked.
+pub fn switch_row(ui: &mut Ui, th: &Theme, id: Id, r: Rect, label: &str, note: &str, on: bool) -> bool {
+    let sw = rect(r.right() - 36.0, r.y, 36.0, r.h);
+    let text = rect(r.x, r.y, r.w - 46.0, r.h);
+    if note.is_empty() {
+        ui.cv.text(label, text, &th.text(12.0).middle().trim());
+    } else {
+        ui.cv.text(label, rect(text.x, text.cy() - 15.0, text.w, 16.0), &th.text(12.0).trim());
+        ui.cv.text(note, rect(text.x, text.cy() + 1.0, text.w, 14.0), &th.text_dim(10.5).trim());
+    }
+    switch(ui, th, id, sw, on)
+}
+
+/// A section's small heading inside a page.
+pub fn heading(ui: &mut Ui, th: &Theme, r: Rect, text: &str) {
+    let mut st = th.text_dim(11.0).medium().middle().trim();
+    if th.is_neon() {
+        st.color = NEON_YELLOW;
+        st.align = Align::Left;
+    }
+    ui.cv.text(text, r, &st);
+}
+
+#[test]
+fn segment_stays_in_track_and_reduced_motion_stops_it_immediately() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(240, 36, 1.).unwrap();
+    let mut input = pixo_ui::Input::default();
+    let mut st = pixo_ui::UiState::default();
+    for (frame, (target, limit)) in [(0., 160.), (160., 160.), (20., 20.), (160., 160.)].into_iter().enumerate() {
+        st.reduce_motion = frame == 3;
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 / 60.);
+        let x = segment_position(&mut ui, 1, false, target, limit);
+        let neon_x = segment_position(&mut ui, 2, true, target, limit);
+        assert!((0.0..=limit).contains(&neon_x));
+        if frame == 3 { assert_eq!(neon_x, target); }
+        assert!((0.0..=limit).contains(&x));
+        if frame == 1 { assert!(x > 0. && x < target); }
+        if frame == 3 { assert_eq!(x, target); }
+        surface.end(&gfx, ui.end()).unwrap();
+    }
+}
+
+#[test]
+fn neon_controls_preserve_ink_when_using_custom_accents() {
+    use pixo_ui::{id, rgb, Gfx, Input, UiState};
+    pixo_ui::win::init_com();
+    let gfx = Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(400, 186, 1.).unwrap();
+    for color in [NEON_YELLOW, Color::BLACK, rgb(0xff00ff)] {
+        let mut th = Theme::for_key("neon", 12);
+        th.accent = color;
+        assert_eq!(capsule_ink(&th, Tone::Selected), th.ink);
+        assert_eq!(capsule_ink(&th, Tone::Accent), th.ink);
+        let mut input = Input::default();
+        let mut state = UiState::default();
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 1.);
+        ui.cv.fill_rect(rect(0., 0., 400., 186.), &th.body);
+        segment(&mut ui, &th, id("usage"), rect(14., 12., 372., 28.), &["Limits", "Pace", "Cost"], 1);
+        segment(&mut ui, &th, id("search"), rect(14., 49., 372., 28.), &["Search", "Ask AI", "Notes"], 0);
+        segment(&mut ui, &th, id("shelf"), rect(14., 86., 148., 24.), &["Shelf", "Recent"], 0);
+        segment(&mut ui, &th, id("music"), rect(170., 86., 216., 24.), &["Lyrics", "Stage", "Cover", "Disc"], 2);
+        capsule(&mut ui, &th, id("send"), rect(14., 120., 119., 28.), "Send files", Tone::Accent);
+        capsule(&mut ui, &th, id("copy"), rect(141., 120., 119., 28.), "Clipboard", Tone::Plain);
+        capsule(&mut ui, &th, id("stop"), rect(268., 120., 118., 28.), "Stop", Tone::Plain);
+        switch(&mut ui, &th, id("enabled"), rect(14., 156., 36., 18.), true);
+        switch(&mut ui, &th, id("disabled"), rect(60., 156., 36., 18.), false);
+        surface.end(&gfx, ui.end()).unwrap();
+        if color == rgb(0xff00ff) {
+            if let Some(out) = std::env::var_os("PIXO_CONTROL_PREVIEW") {
+                surface.save_png(&gfx, std::path::Path::new(&out)).unwrap();
+            }
+        }
+    }
+}

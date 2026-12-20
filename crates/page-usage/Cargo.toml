@@ -1,0 +1,11 @@
+[package]
+name="pixo-page-usage"
+version.workspace=true
+edition.workspace=true
+
+[dependencies]
+pixo-ai.workspace=true
+pixo-core.workspace=true
+pixo-kit.workspace=true
+pixo-ui.workspace=true
+pixo-sound.workspace=true

@@ -1,0 +1,66 @@
+[package]
+name = "pixo"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "Pixo"
+path = "src/main.rs"
+
+[dependencies]
+pixo-sound.workspace = true
+pixo-ai.workspace = true
+pixo-docs.workspace = true
+pixo-search.workspace = true
+pixo-page-usage.workspace = true
+pixo-page-flow.workspace = true
+pixo-page-calls.workspace = true
+pixo-tools.workspace = true
+pixo-page-downloads.workspace = true
+pixo-page-toolbox.workspace = true
+pixo-page-clipboard.workspace = true
+pixo-ui.workspace = true
+pixo-core.workspace = true
+pixo-kit.workspace = true
+pixo-page-hardware.workspace = true
+pixo-page-home.workspace = true
+pixo-page-music.workspace = true
+pixo-page-settings.workspace = true
+pixo-page-converter.workspace = true
+pixo-page-terminal.workspace = true
+pixo-page-weather.workspace = true
+pixo-notify.workspace = true
+pixo-audio.workspace = true
+pixo-media.workspace = true
+pixo-power.workspace = true
+pixo-hw.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Speech",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell_Common",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
