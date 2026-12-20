@@ -1,94 +1,160 @@
 # Third-party notices
 
-Pixo includes the following open-source components. Each is used under its own license, reproduced below.
+Pixo 3 is written in Rust. These notices cover its libraries and build dependencies. The license of each component applies to that component.
 
-## .NET runtime and Windows Desktop (WPF, Windows Forms)
+## adler2 2.0.1, itoa 1.0.19, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, syn 2.0.119, syn 3.0.10, unicode-ident 1.0.27, zmij 1.0.23
 
-Pixo ships with its own copy of the .NET runtime so it runs without installing anything else.
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
 
-- Project: https://github.com/dotnet/runtime, https://github.com/dotnet/wpf, https://github.com/dotnet/winforms
-- License: MIT
-- Copyright (c) .NET Foundation and Contributors
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
 
-## System.Management
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
-- Project: https://github.com/dotnet/runtime
-- License: MIT
-- Copyright (c) .NET Foundation and Contributors
+## memchr 2.8.4
 
-## NAudio (NAudio.Wasapi, NAudio.Core)
+The MIT License (MIT)
 
-- Project: https://github.com/naudio/NAudio
-- License: MIT
-- Copyright (c) 2020 Mark Heath
+Copyright (c) 2015 Andrew Gallant
 
-## Whisper.net and whisper.cpp (offline voice)
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-- Project: https://github.com/sandrohanea/whisper.net, https://github.com/ggml-org/whisper.cpp
-- License: MIT
-- Copyright (c) 2023 Sandro Hanea; Copyright (c) 2023-2024 The ggml authors
-- The speech models are not included: they are downloaded on first use from the whisper.cpp project (Whisper models
-  by OpenAI, MIT License).
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
----
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
-## MIT License
+## miniz_oxide 0.8.9
 
-The components above are each licensed under the MIT License:
+MIT License
 
-> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
-> documentation files (the "Software"), to deal in the Software without restriction, including without limitation
-> the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
-> permit persons to whom the Software is furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all copies or substantial portions of
-> the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
-> THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-> TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
 
-## BatteryHub and HeadsetControl (wireless device batteries)
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Pixo includes BatteryHub 1.1.0 by krisgfx9 and HeadsetControl by Sapd, unmodified, in `Tools/BatteryHub`. They run as
-separate programs: Pixo starts `BatteryHub.exe --json` and reads the list of devices it prints. Both are licensed under
-the GNU General Public License v3 (the full text is in `Tools/BatteryHub/LICENSE.txt`).
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-- BatteryHub source: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor (tag v1.1.0)
-- HeadsetControl source: https://github.com/Sapd/HeadsetControl (4.3.0, also attached to BatteryHub's v1.1.0 release)
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
-## QRCoder (the Phone page)
+## unicode-ident 1.0.27
 
-Pixo uses QRCoder by Raffael Herrmann and contributors to work out the squares of the Phone page's code (Pixo draws
-them itself). MIT License. Source: https://github.com/codebude/QRCoder
+UNICODE LICENSE V3
 
-## yt-dlp, FFmpeg and QuickJS (the Downloads page)
+COPYRIGHT AND PERMISSION NOTICE
 
-Pixo includes these programs, unmodified, in `Tools/Downloads`. They run as separate programs, started by the
-Downloads page. They are fetched from their official releases when Pixo is built and checked against the checksums
-those releases publish.
+Copyright © 1991-2023 Unicode, Inc.
 
-- yt-dlp, released into the public domain (The Unlicense). Source: https://github.com/yt-dlp/yt-dlp
-- FFmpeg (`ffmpeg.exe`, `ffprobe.exe` and its libraries), licensed under the GNU General Public License v3 (the
-  license text is in `Tools/Downloads/ffmpeg/LICENSE.txt`). Source: https://ffmpeg.org; the builds and their build
-  scripts: https://github.com/yt-dlp/FFmpeg-Builds
-- QuickJS (quickjs-ng), MIT License. Source: https://github.com/quickjs-ng/quickjs
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
 
-## Fonts and icons
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
 
-Pixo uses fonts that come with Windows (Segoe UI, Segoe Fluent Icons / Segoe MDL2 Assets, Bahnschrift,
-Consolas). They aren't included in the app; Windows provides them.
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
 
-The Coffee theme includes three fonts, each under the SIL Open Font License 1.1 (the license texts are next to them in
-`src/DynamicNotch/Assets/Fonts/`):
-- Young Serif, Copyright 2023 The Young Serif Project Authors (https://github.com/noirblancrouge/YoungSerif)
-- Nunito, Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito), as static weights cut from
-  the variable font
-- Caveat, Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat), as a static weight cut from
-  the variable font
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
 
-## Installer
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 
-The installer is built with Inno Setup (https://jrsoftware.org/isinfo.php), used under its license.
+## windows 0.61.3, windows-collections 0.2.0, windows-core 0.61.2, windows-future 0.2.1, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.1.3, windows-numerics 0.2.0, windows-result 0.3.4, windows-strings 0.4.2, windows-threading 0.1.0
+
+MIT License
+
+    Copyright (c) Microsoft Corporation.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+
+## Interface sounds
+
+Kenney's Interface Sounds 1.0 are distributed under CC0. See [the original notice](assets/sounds/LICENSE-Kenney.txt).
+
+## Battery readers
+
+BatteryHub and HeadsetControl run as separate programs. The installer includes their license and notices in Tools/BatteryHub. See the [source links](assets/BatteryHub/README.txt) and [third-party notices](assets/BatteryHub/THIRD_PARTY_NOTICES.txt).
+
+## Other components and earlier releases
+
+Optional tools such as yt-dlp, FFmpeg, QuickJS and whisper.cpp have their own licenses. Windows supplies system fonts and icons. Pixo uses Inno Setup for packaging.
+
+See the [Pixo 2 notices](https://github.com/Prism99-collab/Pixo/blob/v2.4.0/THIRD-PARTY-NOTICES.md) for the earlier Windows desktop app.

@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.0.0] — 2026-12-20
+
+**Pixo is now a native Windows app written entirely in Rust.** The idea is still simple. If all you want to do is pause a song, check your microphone or send a file to your phone, you should be able to stay in the middle of what you’re doing.
+
+**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.0/Pixo-Setup-3.0.0-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.0/Pixo-Setup-3.0.0-arm64.exe)**
+
+![Music in the Dusk theme with a sample song and synced lyrics](https://raw.githubusercontent.com/Prism99-collab/Pixo/v3.0.0/docs/pixo3/music.png)
+
+### Start here
+
+- **Find your way around.** Open Pixo with **Win + Alt + N**. Swipe sideways with two fingers over the open notch to change pages. Touch and pen input are supported too.
+- **Make it yours.** Choose a theme, a font and the pages you want within reach. Set how quickly the notch opens and closes.
+- **Take a call.** Test your mic before joining. Check Flow for messages from supported apps. Replies depend on the app and permissions.
+- **Get a small job done.** Convert pictures in Toolbox, move text between your phone and PC, or ask the assistant to turn a table into a chart. Connect an AI provider first if you want to use the assistant.
+
+![Calls in Neon with the microphone test ready](https://raw.githubusercontent.com/Prism99-collab/Pixo/v3.0.0/docs/pixo3/call.png)
+
+### What it costs to keep open
+
+The x64 app executable is about **7.4 MiB**. With the notch closed, the x64 build averaged **0.07% CPU** and **75 MiB of RAM** on one Windows laptop. We measured the Pixo process across two 15-second idle samples in an isolated profile with notification monitoring off. RAM is the working set. Your numbers will vary with hardware, background services and open pages.
+
+### Updating from Pixo 2
+
+Open **Settings → Updates** in your current version or choose the installer above. Quit Pixo 2 before running the installer. Pixo 3 installs alongside it and copies supported settings, notes, reminders and other saved items into a separate profile on first launch. Your old profile stays intact. Check your shortcuts and AI connections, then turn off startup for Pixo 2 to keep two notches from opening.
+
+The installers are unsigned. You can verify your download against **SHA256SUMS.txt** below. [See more screenshots and setup tips](https://github.com/Prism99-collab/Pixo#readme). All screenshots use sample data.
+
+
 ## [2.4.0] — 2026-12-18
 
 ### A little more room on Home
