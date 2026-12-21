@@ -101,6 +101,20 @@ impl UsagePage {
             ..Self::sample()
         }
     }
+    /// Offscreen review of an isolated meter. Never scan external apps or request limits.
+    pub fn meter_preview() -> Self {
+        assert!(pixo_core::paths::is_test_copy());
+        let rows = ledger::api_rows();
+        let visible = COST_PROVIDERS.map(|(key, _)| rows.iter().any(|row| row.provider == key));
+        Self {
+            tab: 2,
+            ready: true,
+            visible,
+            found: visible,
+            rows: Some(rows),
+            ..Self::default()
+        }
+    }
     fn refresh(&mut self) {
         let Some(wake) = self.wake.clone() else {
             return;
@@ -187,7 +201,7 @@ impl UsagePage {
             let note = if !self.found[i] {
                 "Not detected"
             } else if i < 2 {
-                "Limits and cost"
+                "Use app sign-in for limits"
             } else {
                 "Cost only"
             };
@@ -240,14 +254,6 @@ impl UsagePage {
     fn limits(&mut self, ui: &mut Ui, cx: &Cx, r: Rect, now: i64) {
         let th = cx.th;
         let count = self.visible[..2].iter().filter(|x| **x).count();
-        if count == 0 {
-            return empty(
-                ui,
-                cx,
-                r,
-                "Choose Claude or ChatGPT to see subscription limits.",
-            );
-        }
         // Keep both gauges on the same baseline when only one provider
         // reports a second limit. Never invent a missing session.
         let paired = count == 2
@@ -613,8 +619,17 @@ impl UsagePage {
                 names.push(name)
             }
         }
-        if keys.len() == 1 {
-            return empty(ui, cx, r, "Choose a provider to see local costs.");
+        let add = keys.len() <= 5 && !self.visible[..2].iter().all(|v| *v);
+        let width = if add { r.w - 32. } else { r.w };
+        if add {
+            let a = rect(r.right() - 26., r.y, 26., 25.);
+            let resp = circle_button(ui, th, id("usage-add"), a, "\u{E710}", 13.);
+            ui.tip(&resp, a, "Choose providers, including Claude and ChatGPT");
+            if resp.clicked {
+                self.choose = true;
+                pixo_sound::play("Tap");
+                ui.wake_in(0.);
+            }
         }
         let index = keys.iter().position(|v| *v == self.provider).unwrap_or(0);
         if names.len() > 5 {
@@ -631,7 +646,7 @@ impl UsagePage {
             ui,
             th,
             id("cost-provider"),
-            rect(r.x, r.y, r.w, 25.),
+            rect(r.x, r.y, width, 25.),
             &names,
             index,
         ) {
@@ -1003,6 +1018,23 @@ impl Page for UsagePage {
                     ui.wake_in(0.);
                 }
             }
+        }
+        // Offer an explicit connection step instead of a dead end. Opening the
+        // chooser alone never grants access to either app's signed-in session.
+        let cost = self.tab == 2;
+        if !(if cost { &self.visible[..] } else { &self.visible[..2] }).iter().any(|v| *v) {
+            let center = body.y + body.h * 0.5;
+            let text = if cost { "Pick providers to see local costs." }
+                else { "Use Claude or ChatGPT to see your limits." };
+            empty(ui, cx, rect(body.x, center - 34., body.w, 25.), text);
+            if capsule(ui, th, id("usage-connect"),
+                rect(body.x + (body.w - 154.) * 0.5, center, 154., 30.),
+                "Choose providers", Tone::Accent).clicked {
+                self.choose = true;
+                ui.wake_in(0.);
+                pixo_sound::play("Tap");
+            }
+            return;
         }
         match self.tab {
             1 => self.pace(ui, cx, body, now),

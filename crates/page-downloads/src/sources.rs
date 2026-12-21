@@ -1,27 +1,31 @@
+//! What the typed text will be saved as, shown on the button before it's pressed.
 use super::*;
-use grab::spotify::{self, Source};
+use grab::{music, spotify::{self, Source}};
 use pixo_tools::{new_cancel, Cancel};
 
 #[derive(Default)]
 pub(super) struct Hint {
-    spotify: bool,
+    /// A music service's link (Spotify, Apple Music, Deezer) or a song typed in words: always found and saved as audio.
+    music: bool,
+    track: bool,
     auto: Mode,
 }
 impl Hint {
     pub fn parse(text: &str) -> Self {
         let link = grab::link_from_text(text);
-        let spotify =
-            text.trim().starts_with("spotify:") || link.as_ref().is_some_and(spotify::recognizes);
+        let typed = link.is_none() && !text.trim().is_empty();
+        let music = typed || text.trim().starts_with("spotify:") || link.as_ref().is_some_and(music::recognizes);
         Self {
-            spotify,
+            music,
+            track: spotify::track_url(text).is_some(),
             auto: link.as_ref().map(grab::suggested_mode).unwrap_or_default(),
         }
     }
-    pub fn needs_picker(&self, selected: Mode) -> bool {
-        self.spotify && !matches!(selected, Mode::Images | Mode::Page)
+    pub fn can_choose(&self, selected: Mode) -> bool {
+        self.track && self.mode(selected) == Mode::Audio
     }
     pub fn mode(&self, selected: Mode) -> Mode {
-        if self.needs_picker(selected) {
+        if self.music && !matches!(selected, Mode::Images | Mode::Page) {
             Mode::Audio
         } else if selected == Mode::Auto {
             self.auto
@@ -31,7 +35,6 @@ impl Hint {
     }
     pub fn label(&self, selected: Mode) -> &'static str {
         match self.mode(selected) {
-            Mode::Audio if self.spotify => "Find audio",
             Mode::Audio => "Save audio",
             Mode::Video => "Save video",
             Mode::File => "Save file",
@@ -187,7 +190,12 @@ fn source_modes() {
     assert_eq!(h.mode(Mode::Auto), Mode::Audio);
     assert_eq!(h.mode(Mode::Video), Mode::Video);
     let h = Hint::parse("spotify:track:4cOdK2wGLETKBW3PvgPWqT");
-    assert_eq!(h.label(Mode::Auto), "Find audio");
+    assert!(h.can_choose(Mode::Auto));
+    assert!(!h.can_choose(Mode::Page));
+    assert!(!Hint::parse("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy").can_choose(Mode::Auto));
+    assert_eq!(h.label(Mode::Auto), "Save audio");
+    assert_eq!(Hint::parse("daft punk get lucky").mode(Mode::Video), Mode::Audio);
+    assert_eq!(Hint::parse("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy").mode(Mode::Auto), Mode::Audio);
     assert_eq!(h.mode(Mode::Page), Mode::Page);
     assert_eq!(
         Hint::parse("https://example.org/photo.png").mode(Mode::Auto),

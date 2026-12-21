@@ -93,6 +93,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     view.set_page(pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::sample()));
     view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample()));
     let usage = match args.get(3).map(String::as_str) {
+        Some("meter") if pixo_core::paths::is_test_copy() => pixo_page_usage::UsagePage::meter_preview(),
         Some("cost") => pixo_page_usage::UsagePage::sample_cost(false),
         Some("chart") => pixo_page_usage::UsagePage::sample_cost(true),
         _ => pixo_page_usage::UsagePage::sample(),
@@ -134,6 +135,10 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         if !view.go_page(p) { return Err(format!("page {p} is hidden")); }
         // The capture settles UI springs independently of the live page transition.
         view.snap_page(p);
+        if p == pages::SEARCH && args.get(3).is_some_and(|s| s == "chat") && pixo_core::paths::is_test_copy() {
+            view.settings.ai_history = false;
+            view.resume_chat();
+        }
         view.apply_settings();
     }
     Ok(view)

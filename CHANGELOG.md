@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.0.2] — 2026-12-21
+
+**Pixo 3.0.2 for Windows** brings back a choice of recordings in Downloads, makes AI usage easier to set up and fixes a search shortcut conflict.
+
+**[Download Windows x64](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/Pixo-Setup-3.0.2-x64.exe)** for Intel or AMD · **[Download Windows ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/Pixo-Setup-3.0.2-arm64.exe)** for Snapdragon
+
+- **Downloads.** Type a song title or paste a supported Spotify, Apple Music or Deezer link. Pixo looks for a matching recording on YouTube Music or YouTube. For a Spotify track, use **Versions** to choose the recording yourself. Matches can differ from the original. Only save audio you have permission to use.
+- **AI usage.** If Claude or ChatGPT is missing, open **AI usage → Limits → Choose providers**. You decide whether Pixo can use each app’s sign-in. Cost now shows a clear lower bound when some models have no price and the known amount is less than a cent.
+- **Search.** If another app already has Alt+Space, Pixo can still answer the shortcut. You can change it or turn it off in Preferences.
+- **Updates.** When automatic checks are on, Pixo checks GitHub in the background and lets you know when a newer version is available. You choose when to install. Open **Preferences → Updates** for a manual check or the installer link.
+- **Upgrading from Pixo 2.** Setup offers to remove the older app so two notches don’t compete for the same shortcuts. Your profile stays on the PC.
+
+Run the installer over your current Pixo 3 installation. The installers are unsigned. You can compare your download with [SHA256SUMS.txt](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/SHA256SUMS.txt).
+
 ## [3.0.1] — 2026-12-21
 
 **The assistant can now see what you see, and it's much harder to trick.** Ask what's on your screen, have it summarize or translate the page you're reading, or let it press buttons in an open app. It still waits for your OK on anything that matters.

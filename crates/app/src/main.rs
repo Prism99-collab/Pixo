@@ -8,6 +8,7 @@ mod ambient;
 mod health;
 mod game;
 mod budget;
+mod updates;
 mod notch;
 mod phone;
 mod picker;

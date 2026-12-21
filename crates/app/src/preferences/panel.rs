@@ -260,8 +260,9 @@ impl Panel {
             match self.page {
                 1 => {
                     if let Some(rx) = &self.update {
-                        if let Ok(result) = rx.try_recv() {
-                            self.version = match result {
+                        let result = rx.try_recv();
+                        if !matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+                            self.version = match result.ok().flatten() {
                                 Some([a, b, c]) => format!("Latest release   {a}.{b}.{c}"),
                                 None => t("Could not check for updates"),
                             };
@@ -289,6 +290,9 @@ impl Panel {
                     }
                     if !self.version.is_empty() {
                         form.info("Release status", &self.version);
+                    }
+                    if form.action("Release notes and installers", "Choose x64 or ARM64 on GitHub", "View release") {
+                        crate::search_page::launch(crate::updates::RELEASE);
                     }
                 }
                 8 => {

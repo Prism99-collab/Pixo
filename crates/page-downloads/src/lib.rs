@@ -190,11 +190,6 @@ impl DownloadsPage {
         if url.trim().is_empty() {
             return;
         }
-        if sources::Hint::parse(url).needs_picker(Mode::from_key(&cx.settings.dl_kind)) {
-            self.keyboard(ui, cx, false);
-            self.sources = Some(sources::Picker::start(url, self.wake.clone()));
-            return;
-        }
         if g.start(url, cx.settings).is_some() {
             if draft {
                 self.draft.clear();
@@ -207,26 +202,27 @@ impl DownloadsPage {
         } else {
             cx.cmds.push(Cmd::Notice {
                 glyph: "\u{E7BA}".into(),
-                title: t("That isn't a link"),
+                title: t("Paste a link or type a song"),
                 sub: String::new(),
             });
         }
     }
     fn controls(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
-        let width = r.w - 134.;
+        let mode = Mode::from_key(&cx.settings.dl_kind);
+        let choose = self.hint.can_choose(mode);
+        let width = r.w - 134. - if choose { 75. } else { 0. };
         let edit = field(
             ui,
             th,
             id("dl.url"),
             rect(r.x, r.y, width, 32.),
             &mut self.draft,
-            &t("Paste any link"),
+            &t("Paste a link or type a song"),
         );
         if edit.changed {
             self.hint = sources::Hint::parse(&self.draft);
         }
-        let mode = Mode::from_key(&cx.settings.dl_kind);
         if edit.gained_focus {
             self.keyboard(ui, cx, true);
         }
@@ -235,11 +231,21 @@ impl DownloadsPage {
         {
             self.keyboard(ui, cx, false);
         }
+        if choose {
+            let versions = rect(r.x + width + 5., r.y + 1., 70., 30.);
+            let hit = capsule(ui, th, id("dl.versions"), versions, &t("Versions"), Tone::Plain);
+            ui.tip(&hit, versions, &t("Choose a matching recording"));
+            if hit.clicked && self.hint.can_choose(mode) {
+                self.keyboard(ui, cx, false);
+                self.sources = Some(sources::Picker::start(&self.draft, self.wake.clone()));
+                return;
+            }
+        }
         let go = capsule(
             ui,
             th,
             id("dl.go"),
-            rect(r.x + width + 5., r.y + 1., 96., 30.),
+            rect(r.right() - 129., r.y + 1., 96., 30.),
             &t(self.hint.label(mode)),
             Tone::Accent,
         );

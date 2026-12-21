@@ -4,6 +4,7 @@
 //! still moving, a service says its state changed, or a clock is due. A light timer watches the pointer
 //! (the window lets clicks through while closed, so Windows sends it no mouse messages then).
 
+mod search_keys;
 mod wheel;
 
 use std::cell::{Cell, RefCell};
@@ -226,6 +227,7 @@ pub struct Notch {
     chat:crate::chat_panel::SharedChat,
     detached:Option<crate::preferences::Window>,
     search_binding: String,
+    search_keys: search_keys::SearchKeys,
     previous_window: Option<HWND>,
     hold_open: bool,
     // ── what's in front
@@ -244,6 +246,7 @@ pub struct Notch {
     health: crate::health::Health,
     game: crate::game::Tracker,
     budget: crate::budget::Budget,
+    updates: crate::updates::Updates,
     transfers: Option<crate::transfer::Registration>,
     grab: pixo_tools::grab::Grab,
     alerts: Option<crate::alerts::Alerts>,
@@ -350,6 +353,7 @@ impl Notch {
             entered: false,
             preferences: None,chat,detached:None,
             search_binding: String::new(),
+            search_keys: Default::default(),
             previous_window: None,
             hold_open: false,
             startup,
@@ -365,6 +369,7 @@ impl Notch {
             services,
             device_feedback,
             budget: Default::default(),
+            updates: Default::default(),
             health,
             game: Default::default(),
             grab,
@@ -717,13 +722,16 @@ impl Notch {
     fn bind_search(&mut self) {
         let name = &self.view.settings.search_hotkey;
         if pixo_core::paths::is_test_copy() || self.search_binding == *name { return; }
-        unsafe {
+        let mods = search_modifiers(name);
+        let taken = unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_SEARCH);
-            self.view.shortcut_taken = search_modifiers(name).is_some_and(|mods|
-                RegisterHotKey(Some(self.hwnd), HOTKEY_SEARCH, mods | MOD_NOREPEAT, 0x20).is_err());
-        }
-        if self.view.shortcut_taken {
-            log!("Search shortcut {name} unavailable");
+            mods.is_some_and(|mods| RegisterHotKey(Some(self.hwnd), HOTKEY_SEARCH, mods | MOD_NOREPEAT, 0x20).is_err())
+        };
+        // another app holds it: Pixo still answers it, through a keyboard hook
+        self.search_keys.set(mods.filter(|_| taken));
+        self.view.shortcut_taken = taken && !self.search_keys.active();
+        if taken {
+            log!("Search shortcut {name} is held by another app{}", if self.search_keys.active() { ": answered through a keyboard hook" } else { "" });
         }
         self.search_binding.clone_from(name);
     }
@@ -942,7 +950,19 @@ impl Notch {
             }
             let quiet = allowed && self.view.game.is_none() && self.view.notice.is_none()
                 && !self.alerts.as_ref().is_some_and(|a| a.service.calls(|calls, _| calls.on_call()));
-            if let Some(alert) = self.device_feedback.smart_tick(&mut self.view.settings, now, quiet) {
+            if let Some(version) = self.updates.poll(&self.view.settings, now, quiet && !self.view.settings.meeting_mode) {
+                self.run(Cmd::Notice {
+                    glyph: "\u{E895}".into(),
+                    title: format!("Pixo {version} is available"),
+                    sub: "View release and installer".into(),
+                });
+                if let Some(n) = self.view.notice.as_mut() {
+                    n.action = Some(crate::device_feedback::Action::Settings(crate::updates::RELEASE));
+                    self.updates.shown(&mut self.view.settings, version);
+                    self.view.settings.save();
+                }
+            }
+            if let Some(alert) = self.device_feedback.smart_tick(&mut self.view.settings, now, quiet && self.view.notice.is_none()) {
                 self.show_device_notice(alert);
             }
             if let Some(cmd) = self.view.timer_action() { pixo_sound::play("Timer"); self.run(cmd); }

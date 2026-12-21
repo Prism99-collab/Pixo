@@ -6,9 +6,9 @@
 
 Change the song, check your mic or start a focus timer without leaving the window you’re working in.
 
-**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-arm64.exe)**
+**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/Pixo-Setup-3.0.2-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/Pixo-Setup-3.0.2-arm64.exe)**
 
-[What’s new in 3.0.1](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.1) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.0.2](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.2) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Music in Dusk with a sunset cover, synced lyrics and playback controls" />
 
@@ -20,9 +20,9 @@ Change the song, check your mic or start a focus timer without leaving the windo
 2. Move your pointer to the top edge or press <kbd>Win</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd>. Pick a page icon or swipe sideways with two fingers on the touchpad.
 3. Right-click the tray icon and open **Preferences**. Pick a theme, then put the pages you use most at the front.
 
-**Coming from Pixo 2?** Quit Pixo 2 before running the installer. Pixo 3 installs alongside it and copies supported settings, notes, reminders and other saved items into a separate profile on first launch. Your old profile stays intact. Check your shortcuts and AI connections, then turn off startup for Pixo 2 to keep two notches from opening.
+**Coming from Pixo 2?** Quit Pixo 2 before running the installer. Setup offers to remove Pixo 2 to avoid shortcut conflicts. It keeps the old profile. On first launch Pixo 3 copies supported settings, notes and reminders into its own profile. If you keep both apps, turn off startup for Pixo 2.
 
-The installers are unsigned. If Windows shows an unknown publisher warning, check that you downloaded from this repository and compare the installer’s SHA-256 with [the published checksums](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/SHA256SUMS.txt).
+The installers are unsigned. If Windows shows an unknown publisher warning, check that you downloaded from this repository and compare the installer’s SHA-256 with [the published checksums](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.2/SHA256SUMS.txt).
 
 ## A few favorites
 
@@ -38,10 +38,12 @@ The installers are unsigned. If Windows shows an unknown publisher warning, chec
 
 ## Beyond the controls
 
+- **AI usage** shows limits and estimated costs. Select **Choose providers** to enable Claude or ChatGPT. Each switch lets Pixo use that app’s existing sign-in.
+- **Downloads** accepts song titles and music links. For a Spotify track, choose **Versions** to compare matches. Pixo looks for available audio on YouTube, so the recording may differ. Only save material you have permission to use.
 - **Search** finds apps, files and folders. Open **Ask AI** for help with a document, a chart or a PC task. AI features require a configured provider.
 - **Phone** moves text and files over your local network. Scan the code on your phone and keep the pairing link private.
 - **Flow** brings recent work, projects and supported message notifications together. What appears and whether you can reply depend on the app and Windows permissions.
-- **Hardware** shows recent activity and available sensor readings. **AI usage** shows supported usage limits and cost estimates.
+- **Hardware** shows recent activity and available sensor readings.
 - **Appearance** lets you switch between a notch, an island and a line. Try the black Mono theme or the falling characters in Neon.
 
 ## Light on CPU and memory

@@ -1,0 +1,496 @@
+//! Music services that don't hand out their files (Spotify, Apple Music, Deezer) still say which songs a link holds.
+//! Each song is found on YouTube Music (the official studio audio first, then YouTube, by title and length), saved as
+//! audio, and named and tagged with the service's own title, artist and album. An album, a playlist or an artist's
+//! top songs go into a folder of their own. A song typed in words is found the same way.
+use super::*;
+
+/// One song, as the music service names it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// 0 when unknown.
+    pub seconds: f64,
+}
+
+/// What a link holds: one song, or a named list of them.
+#[derive(Debug, Default, PartialEq)]
+pub struct Songs {
+    pub name: String,
+    pub list: Vec<Song>,
+    pub single: bool,
+}
+
+/// What YouTube had for a search.
+#[derive(Clone, Debug, PartialEq)]
+struct Hit {
+    url: String,
+    title: String,
+    seconds: f64,
+}
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+fn tidy_text(s: &str) -> String {
+    s.replace('\u{a0}', " ").split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// A link this module answers: a music service's song, album, playlist or artist, or a YouTube Music search.
+pub fn recognizes(link: &Link) -> bool {
+    let host = link.host();
+    spotify::recognizes(link)
+        || on_domain(host, "deezer.com")
+        || matches!(host, "deezer.page.link" | "link.deezer.com" | "dzr.page.link")
+        || host == "music.apple.com"
+        || (host == "music.youtube.com" && link.path == "/search")
+}
+
+/// The link that finds `words` as a song (what the Downloads page queues for a song typed without a link).
+pub fn search_link(words: &str) -> Option<String> {
+    // Never turn a rejected URL, local file path or malformed service URI into
+    // a public music search. Valid links have already been handled by Grab.
+    let words = words.trim();
+    if words.contains("://") || words.contains('\\') || words.starts_with('/')
+        || words.starts_with("./") || words.starts_with("../")
+        || words.split_once(':').is_some_and(|(scheme, rest)| {
+            !rest.starts_with(char::is_whitespace) && !scheme.is_empty()
+                && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+        })
+        || words.chars().count() > 200
+    {
+        return None;
+    }
+    let words = tidy_text(words);
+    (words.chars().count() >= 2 && words.chars().count() <= 200).then(|| format!("https://music.youtube.com/search?q={}", http::url_encode(&words)))
+}
+
+fn get(url: &str, cancel: &Cancel) -> Result<String, String> {
+    let mut req = Request::get(url).header("User-Agent", BROWSER_UA).header("Accept-Language", "en-US,en;q=0.8");
+    req.timeout_ms = 12_000;
+    let (res, body) = fetch_request(&req, 8_000_000, true, cancel).map_err(|e| e.message)?;
+    if !res.ok() {
+        return Err(format!("the music service answered {}", res.status));
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn json(url: &str, cancel: &Cancel) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&get(url, cancel)?).map_err(|_| "the music service's answer couldn't be read".to_string())
+}
+
+/// The first `kind/id` a page names for `host` ("open.spotify.com/album/…"): where a short link leads.
+fn named_in(body: &str, host: &str, kinds: &[&str], id_ok: fn(&str) -> bool) -> Option<(String, String)> {
+    let mut at = 0;
+    while let Some(i) = body[at..].find(host) {
+        at += i + host.len();
+        let rest = body[at..].trim_start_matches('/');
+        let rest = rest.split_once('/').filter(|(lang, _)| lang.len() == 2 || lang.starts_with("intl-")).map_or(rest, |(_, r)| r);
+        for kind in kinds {
+            if let Some(tail) = rest.strip_prefix(kind).and_then(|t| t.strip_prefix('/')) {
+                let id: String = tail.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                if id_ok(&id) {
+                    return Some((kind.to_string(), id));
+                }
+            }
+        }
+    }
+    None
+}
+
+// ───────────────────────────── Spotify ─────────────────────────────
+
+fn spotify_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// "track", "album", "playlist" or "artist", and the id.
+fn spotify_target(link: &Link, cancel: &Cancel) -> Result<(String, String), String> {
+    const KINDS: [&str; 4] = ["track", "album", "playlist", "artist"];
+    if matches!(link.host(), "spotify.link" | "spotify.app.link") {
+        let page = get(&link.as_string(), cancel)?;
+        return named_in(&page, "open.spotify.com", &KINDS, spotify_id).ok_or_else(|| "This Spotify link doesn't lead to a song, album or playlist".into());
+    }
+    let mut parts = link.path.trim_matches('/').split('/').filter(|p| !p.starts_with("intl-") && *p != "embed");
+    let (kind, id) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if !KINDS.contains(&kind) {
+        return Err(if matches!(kind, "episode" | "show") { "Podcasts on Spotify can't be saved".into() } else { "Paste a Spotify song, album, playlist or artist".into() });
+    }
+    spotify_id(id).then(|| (kind.to_string(), id.to_string())).ok_or_else(|| "That Spotify link is cut short".into())
+}
+
+/// The songs of a Spotify page, from the public player Spotify gives every site (no account).
+fn spotify(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
+    let (kind, id) = spotify_target(link, cancel)?;
+    let html = get(&format!("https://open.spotify.com/embed/{kind}/{id}"), cancel)?;
+    spotify_songs(&html, &kind)
+}
+
+fn spotify_songs(html: &str, kind: &str) -> Result<Songs, String> {
+    const START: &str = "<script id=\"__NEXT_DATA__\" type=\"application/json\">";
+    let data = html.split_once(START).and_then(|(_, rest)| rest.split_once("</script>")).map(|(json, _)| json).ok_or("Spotify's page has changed: the songs couldn't be read")?;
+    let data: serde_json::Value = serde_json::from_str(data).map_err(|_| "Spotify's page couldn't be read")?;
+    let e = &data["props"]["pageProps"]["state"]["data"]["entity"];
+    let text = |v: &serde_json::Value| tidy_text(v.as_str().unwrap_or(""));
+    let name = [&e["name"], &e["title"]].into_iter().map(text).find(|s| !s.is_empty()).unwrap_or_default();
+    if kind == "track" {
+        let artist = e["artists"].as_array().into_iter().flatten().map(|a| text(&a["name"])).filter(|a| !a.is_empty()).collect::<Vec<_>>().join(", ");
+        if name.is_empty() {
+            return Err("Spotify didn't say which song this is".into());
+        }
+        let seconds = e["duration"].as_f64().unwrap_or(0.) / 1000.;
+        return Ok(Songs { name: name.clone(), list: vec![Song { title: name, artist, album: String::new(), seconds }], single: true });
+    }
+    let album = if kind == "album" { name.clone() } else { String::new() };
+    let list: Vec<Song> = e["trackList"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| Song { title: text(&t["title"]), artist: text(&t["subtitle"]), album: album.clone(), seconds: t["duration"].as_f64().unwrap_or(0.) / 1000. })
+        .filter(|s| !s.title.is_empty())
+        .collect();
+    if list.is_empty() {
+        return Err("This Spotify list is empty or private".into());
+    }
+    let name = if kind == "artist" { format!("{name} · top songs") } else { name };
+    Ok(Songs { name, list, single: false })
+}
+
+// ───────────────────────────── Deezer ─────────────────────────────
+
+fn deezer_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// The songs of a Deezer link, from Deezer's public API.
+fn deezer(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
+    const KINDS: [&str; 3] = ["track", "album", "playlist"];
+    let (kind, id) = if on_domain(link.host(), "deezer.com") {
+        named_in(&link.as_string(), "deezer.com", &KINDS, deezer_id)
+    } else {
+        named_in(&get(&link.as_string(), cancel)?, "deezer.com", &KINDS, deezer_id)
+    }
+    .ok_or("Paste a Deezer song, album or playlist")?;
+    let v = json(&format!("https://api.deezer.com/{kind}/{id}"), cancel)?;
+    if v.get("error").is_some() {
+        return Err("Deezer doesn't share this one".into());
+    }
+    let text = |v: &serde_json::Value| tidy_text(v.as_str().unwrap_or(""));
+    let song = |t: &serde_json::Value, album: &str| Song {
+        title: text(&t["title"]),
+        artist: text(&t["artist"]["name"]),
+        album: [text(&t["album"]["title"]), album.to_string()].into_iter().find(|a| !a.is_empty()).unwrap_or_default(),
+        seconds: t["duration"].as_f64().unwrap_or(0.),
+    };
+    let name = text(&v["title"]);
+    if kind == "track" {
+        return Ok(Songs { name, list: vec![song(&v, "")], single: true });
+    }
+    let album = if kind == "album" { name.clone() } else { String::new() };
+    let list: Vec<Song> = v["tracks"]["data"].as_array().into_iter().flatten().map(|t| song(t, &album)).filter(|s| !s.title.is_empty()).collect();
+    if list.is_empty() {
+        return Err("This Deezer list is empty or private".into());
+    }
+    Ok(Songs { name, list, single: false })
+}
+
+// ───────────────────────────── Apple Music ─────────────────────────────
+
+/// The songs of an Apple Music song or album, from Apple's public catalogue lookup.
+fn apple(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
+    let parts: Vec<&str> = link.path.trim_matches('/').split('/').collect();
+    let country = parts.first().filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic())).copied().unwrap_or("us");
+    let song_id = link.query.trim_start_matches('?').split('&').find_map(|p| p.strip_prefix("i=")).filter(|i| deezer_id(i));
+    let last = parts.last().copied().unwrap_or("");
+    let (kind, id) = match (parts.get(1).copied(), song_id) {
+        (_, Some(song)) => ("song", song),
+        (Some("song"), None) if deezer_id(last) => ("song", last),
+        (Some("album"), None) if deezer_id(last) => ("album", last),
+        (Some("playlist"), _) => return Err("Apple Music playlists can't be read: paste a song or an album".into()),
+        _ => return Err("Paste an Apple Music song or album".into()),
+    };
+    let entity = if kind == "album" { "&entity=song&limit=200" } else { "" };
+    let v = json(&format!("https://itunes.apple.com/lookup?id={id}&country={country}{entity}"), cancel)?;
+    let text = |v: &serde_json::Value| tidy_text(v.as_str().unwrap_or(""));
+    let results = v["results"].as_array().cloned().unwrap_or_default();
+    let list: Vec<Song> = results
+        .iter()
+        .filter(|r| r["wrapperType"] == "track")
+        .map(|r| Song { title: text(&r["trackName"]), artist: text(&r["artistName"]), album: text(&r["collectionName"]), seconds: r["trackTimeMillis"].as_f64().unwrap_or(0.) / 1000. })
+        .filter(|s| !s.title.is_empty())
+        .collect();
+    if list.is_empty() {
+        return Err("Apple Music doesn't list this one".into());
+    }
+    let name = if kind == "album" { results.iter().find(|r| r["wrapperType"] == "collection").map(|r| text(&r["collectionName"])).unwrap_or_default() } else { list[0].title.clone() };
+    Ok(Songs { name, single: kind == "song", list })
+}
+
+/// The songs a link holds. Blocks on the network.
+fn songs_of(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
+    let host = link.host();
+    if spotify::recognizes(link) {
+        spotify(link, cancel)
+    } else if host == "music.apple.com" {
+        apple(link, cancel)
+    } else if host == "music.youtube.com" {
+        let words = link.query.trim_start_matches('?').split('&').find_map(|p| p.strip_prefix("q=")).map(|q| String::from_utf8_lossy(&percent_decode(&q.replace('+', " "))).into_owned()).unwrap_or_default();
+        let words = tidy_text(&words);
+        if words.is_empty() {
+            return Err("Type the song to look for".into());
+        }
+        Ok(Songs { name: words.clone(), list: vec![Song { title: words, ..Default::default() }], single: true })
+    } else {
+        deezer(link, cancel)
+    }
+}
+
+// ───────────────────────────── finding a song ─────────────────────────────
+
+/// A title as words to compare: lower case, without "(feat. …)", "[Official Video]", " - 2011 Remaster" and the like.
+fn words_of(title: &str) -> Vec<String> {
+    let mut t = String::new();
+    let mut depth = 0;
+    for c in title.to_lowercase().chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => t.push(c),
+            _ => {}
+        }
+    }
+    // "Title - 2011 Remaster", "Title - Radio Edit": the version, not the name ("Artist - Title" stays whole)
+    let t = match t.rsplit_once(" - ") {
+        Some((name, version)) if ["remaster", "version", "edit", "mix", "mono", "stereo", "from ", "demo", "bonus", "single"].iter().any(|w| version.contains(w)) => name.to_string(),
+        _ => t,
+    };
+    t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "feat" | "ft" | "the" | "a")).map(str::to_string).collect()
+}
+
+/// Whether a found title is the song wanted: most of its words are there.
+fn same_song(want: &str, got: &str) -> bool {
+    let (want, got) = (words_of(want), words_of(got));
+    if want.is_empty() {
+        return false;
+    }
+    let shared = want.iter().filter(|w| got.contains(w)).count();
+    shared * 10 >= want.len() * 7
+}
+
+/// A different recording than the one wanted (live, a cover, a remix, sped up…), unless the wanted title says so.
+fn other_version(want: &str, got: &str) -> bool {
+    let (want, got) = (want.to_lowercase(), got.to_lowercase());
+    ["live", "cover", "karaoke", "instrumental", "remix", "sped up", "speed up", "slowed", "reverb", "8d", "nightcore", "reaction", "acoustic", "mashup", "1 hour", "loop"]
+        .iter()
+        .any(|w| got.contains(w) && !want.contains(w))
+}
+
+fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Vec<Hit> {
+    let mut cmd = Command::new(exe);
+    cmd.args(["--ignore-config", "--flat-playlist", "--playlist-end", "6", "--dump-json", "--no-warnings", "--skip-download", "--socket-timeout", "10", "--retries", "2", "--", what]);
+    let mut found = Vec::new();
+    let _ = run_program(&mut cmd, Some(Duration::from_secs(40)), cancel, &mut |line| {
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else { return };
+        let id = row["id"].as_str().unwrap_or("");
+        let live = matches!(row["live_status"].as_str(), Some("is_live" | "is_upcoming"));
+        if id.len() == 11 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) && !live {
+            let title = tidy_text(row["title"].as_str().unwrap_or(""));
+            if !title.is_empty() && found.len() < 6 {
+                found.push(Hit { url: format!("https://www.youtube.com/watch?v={id}"), title, seconds: row["duration"].as_f64().unwrap_or(0.) });
+            }
+        }
+    });
+    found
+}
+
+/// The best YouTube recording of a song: YouTube Music's own first, else the YouTube video closest in title and
+/// length. `None`: nothing like it.
+fn find(song: &Song, exe: &Path, cancel: &Cancel) -> Option<Hit> {
+    let artist = song.artist.split(',').next().unwrap_or("").trim();
+    let words = if artist.is_empty() { song.title.clone() } else { format!("{artist} {}", song.title) };
+    let music = hits(exe, &format!("https://music.youtube.com/search?q={}#songs", http::url_encode(&words)), cancel);
+    if let Some(hit) = music.iter().find(|h| same_song(&song.title, &h.title) && !other_version(&song.title, &h.title)) {
+        return Some(hit.clone());
+    }
+    if is_cancelled(cancel) {
+        return None;
+    }
+    let videos = hits(exe, &format!("ytsearch6:{words} audio"), cancel);
+    let off_by = |h: &Hit| if song.seconds > 0. && h.seconds > 0. { (h.seconds - song.seconds).abs() } else { 20. };
+    videos
+        .iter()
+        .filter(|h| same_song(&song.title, &h.title) && !other_version(&song.title, &h.title) && off_by(h) <= 45.)
+        .min_by(|a, b| off_by(a).total_cmp(&off_by(b)))
+        .or_else(|| music.first())
+        .cloned()
+}
+
+// ───────────────────────────── saving ─────────────────────────────
+
+/// The saved file renamed "Artist - Title" and tagged with the song's own names (what YouTube called it is no
+/// song's name). Gives where it ends up.
+fn tag(path: &Path, song: &Song) -> PathBuf {
+    let (Some(dir), ext) = (path.parent(), extension(&path.to_string_lossy()).to_string()) else { return path.to_path_buf() };
+    let artist = song.artist.trim();
+    let name = if artist.is_empty() { song.title.clone() } else { format!("{artist} - {}", song.title) };
+    let want = safe_name(&name) + &ext;
+    let tagged = free(dir, &format!("{}.tagging{ext}", safe_name(&name)));
+    let ffmpeg = heavy::ffmpeg_dir().join("ffmpeg.exe");
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(["-v", "error", "-y", "-i"]).arg(path).args(["-map", "0", "-c", "copy", "-id3v2_version", "3"]);
+    for (key, value) in [("title", song.title.as_str()), ("artist", artist), ("album_artist", artist.split(',').next().unwrap_or("").trim()), ("album", song.album.as_str())] {
+        if !value.is_empty() {
+            cmd.arg("-metadata").arg(format!("{key}={value}"));
+        }
+    }
+    cmd.arg(&tagged);
+    let ok = !song.title.is_empty() && matches!(run_program(&mut cmd, Some(Duration::from_secs(60)), &new_cancel(), &mut |_| {}), Ok(Ended::Exit(true))) && tagged.is_file();
+    let from = if ok && fs::remove_file(path).is_ok() { tagged } else {
+        let _ = fs::remove_file(&tagged);
+        path.to_path_buf()
+    };
+    let to = if from.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&want)) { from.clone() } else { free(dir, &want) };
+    if from != to && fs::rename(&from, &to).is_ok() { to } else { from }
+}
+
+/// Finds, saves and tags every song a music service's link holds (a list goes into a folder named after it).
+pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+    ensure_tools(st, report, cancel)?;
+    st.stage = Stage::Read;
+    report(st);
+    let songs = songs_of(link, cancel).map_err(|e| if is_cancelled(cancel) { stopped() } else { fail(e) })?;
+    let exe = heavy::tool_path(Tool::YtDlp);
+    let mut o = o.clone();
+    o.playlist = false;
+    if !songs.single {
+        o.folder = o.folder.join(safe_name(&songs.name));
+        fs::create_dir_all(&o.folder).map_err(|e| fail(format!("The folder can't be written ({e})")))?;
+    }
+    let total = songs.list.len();
+    let (mut saved, mut missed, mut last) = (0, 0, None);
+    for (i, song) in songs.list.iter().enumerate() {
+        if is_cancelled(cancel) {
+            return Err(stopped());
+        }
+        let label = if song.artist.is_empty() { song.title.clone() } else { format!("{} – {}", song.artist, song.title) };
+        let label = if songs.single { label } else { format!("{} · {}/{total} · {label}", songs.name, i + 1) };
+        (st.stage, st.title, st.done, st.total) = (Stage::Read, label.clone(), -1, -1);
+        report(st);
+        let Some(hit) = find(song, &exe, cancel) else {
+            missed += 1;
+            log!("grab: no recording found for a song ({}/{total})", i + 1);
+            continue;
+        };
+        // a song typed in words is named after what was found
+        let song = if song.artist.is_empty() && song.album.is_empty() { Song { title: clean_title(&hit.title), ..song.clone() } } else { song.clone() };
+        st.stage = Stage::None;
+        match media(&hit.url, &o, true, st, &mut *report, cancel) {
+            Ok(path) => {
+                let path = if songs.single && song.artist.is_empty() { path } else { tag(&path, &song) };
+                st.file = path.to_string_lossy().into_owned();
+                st.title = label;
+                saved += 1;
+                last = Some(path);
+            }
+            Err(e) if is_cancelled(cancel) => return Err(e),
+            Err(e) => {
+                missed += 1;
+                log!("grab: a song wasn't saved ({}/{total}): {}", i + 1, e.message);
+                if songs.single {
+                    return Err(e);
+                }
+            }
+        }
+        report(st);
+    }
+    st.stage = Stage::None;
+    if songs.single {
+        return last.ok_or_else(|| fail("This song wasn't found on YouTube"));
+    }
+    if saved == 0 {
+        return Err(fail("None of these songs were found on YouTube"));
+    }
+    st.files = saved;
+    st.title = if missed == 0 { format!("{} · {saved} songs", songs.name) } else { format!("{} · {saved} songs ({missed} not found)", songs.name) };
+    report(st);
+    Ok(o.folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_requires_words_instead_of_a_rejected_link() {
+        for text in ["ftp://example.org/a", "spotify:track:bad", "file:///tmp/song", r"C:\Music\song", "mailto:someone@example.org"] {
+            assert_eq!(search_link(text), None);
+        }
+        assert!(search_link("Artist: Song name").is_some());
+        assert!(search_link("Daft Punk - Get Lucky").is_some());
+    }
+
+    #[test]
+    fn titles_compare_as_songs() {
+        assert!(same_song("Don't Stop the Party (feat. TJR)", "Pitbull - Don't Stop The Party [Official Audio]") || same_song("Don't Stop the Party (feat. TJR)", "Don't Stop the Party"));
+        assert!(same_song("Never Gonna Give You Up - 2022 Remaster", "Rick Astley - Never Gonna Give You Up (Official Video)"));
+        assert!(!same_song("Never Gonna Give You Up", "Together Forever"));
+        assert!(other_version("Housewife", "Housewife (Live at Wembley)") && !other_version("Housewife (Live)", "Housewife (Live)"));
+        assert!(other_version("Song", "Song (sped up)") && !other_version("Song", "Song (Official Audio)"));
+    }
+
+    #[test]
+    fn spotify_pages_give_their_songs() {
+        let page = |entity: &str| format!(r#"<html><script id="__NEXT_DATA__" type="application/json">{{"props":{{"pageProps":{{"state":{{"data":{{"entity":{entity}}}}}}}}}}}</script></html>"#);
+        let track = spotify_songs(&page(r#"{"name":"Night Drive","duration":198000,"artists":[{"name":"Lumen Coast"},{"name":"Lex"}]}"#), "track").unwrap();
+        assert_eq!(track, Songs { name: "Night Drive".into(), list: vec![Song { title: "Night Drive".into(), artist: "Lumen Coast, Lex".into(), album: String::new(), seconds: 198. }], single: true });
+        let album = spotify_songs(&page(r#"{"name":"Coastlines","trackList":[{"title":"One","subtitle":"Lumen Coast,\u00a0Lex","duration":1000},{"title":"","subtitle":"x"}]}"#), "album").unwrap();
+        assert_eq!((album.name.as_str(), album.list.len(), album.list[0].artist.as_str(), album.list[0].album.as_str(), album.single), ("Coastlines", 1, "Lumen Coast, Lex", "Coastlines", false));
+        assert!(spotify_songs("<html>login</html>", "album").is_err());
+    }
+
+    #[test]
+    fn links_say_what_they_hold() {
+        let link = |s: &str| Link::parse(s).unwrap();
+        let none = new_cancel();
+        assert_eq!(spotify_target(&link("https://open.spotify.com/intl-fr/album/4aawyAB9vmqN3uQ7FjRGTy?si=x"), &none), Ok(("album".into(), "4aawyAB9vmqN3uQ7FjRGTy".into())));
+        assert_eq!(spotify_target(&link("https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M"), &none), Ok(("playlist".into(), "37i9dQZF1DXcBWIGoYBM5M".into())));
+        assert!(spotify_target(&link("https://open.spotify.com/episode/4aawyAB9vmqN3uQ7FjRGTy"), &none).is_err());
+        assert_eq!(named_in("https://www.deezer.com/fr/album/302127", "deezer.com", &["track", "album", "playlist"], deezer_id), Some(("album".into(), "302127".into())));
+        assert_eq!(named_in("<a href=\"https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=1\">", "open.spotify.com", &["track"], spotify_id), Some(("track".into(), "4cOdK2wGLETKBW3PvgPWqT".into())));
+        assert!(recognizes(&link("https://music.apple.com/us/album/x/1440857781?i=1440857784")) && recognizes(&link("https://deezer.page.link/abc")));
+        assert!(!recognizes(&link("https://music.youtube.com/watch?v=dQw4w9WgXcQ")));
+        assert_eq!(search_link("never gonna give you up").as_deref(), Some("https://music.youtube.com/search?q=never%20gonna%20give%20you%20up"));
+        assert_eq!(search_link(" "), None);
+    }
+
+    #[test]
+    #[ignore = "reads Spotify, Deezer and Apple, and downloads a song with yt-dlp"]
+    fn live_music_services() {
+        let dir = crate::test_dir("music-live"); // (first: it points the data folder away from the real profile)
+        let none = new_cancel();
+        for url in [
+            "https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy",
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "https://open.spotify.com/artist/0gxyHStUsqpMadRV0Di1Qt",
+            "https://www.deezer.com/album/302127",
+            "https://music.apple.com/us/album/random-access-memories/617154241",
+            "https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421&uo=4",
+        ] {
+            let s = songs_of(&Link::parse(url).unwrap(), &none);
+            println!("{url}: {:?}", s.as_ref().map(|s| (&s.name, s.list.len(), s.list.first())));
+            assert!(s.is_ok_and(|s| !s.list.is_empty()), "{url}");
+        }
+        let exe = heavy::ensure_tool(Tool::YtDlp, &mut |_| {}, &none).unwrap();
+        for song in [Song { title: "Don't Stop the Party (feat. TJR)".into(), artist: "Pitbull, TJR".into(), seconds: 206., ..Default::default() }, Song { title: "Housewife".into(), artist: "Tate McRae".into(), seconds: 209., ..Default::default() }] {
+            println!("{} -> {:?}", song.title, find(&song, &exe, &none));
+        }
+        let o = Options { folder: dir.clone(), mode: Mode::Audio, audio_format: "mp3".into(), ..Default::default() };
+        let mut st = State::default();
+        let got = download(&Link::parse("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT").unwrap(), &o, &mut st, &mut |_| {}, &none);
+        println!("track -> {got:?}");
+        assert!(got.as_ref().is_ok_and(|p| p.file_name().unwrap().to_string_lossy() == "Rick Astley - Never Gonna Give You Up.mp3"), "{got:?}");
+        let typed = download(&Link::parse(&search_link("daft punk get lucky").unwrap()).unwrap(), &o, &mut st, &mut |_| {}, &none);
+        println!("typed -> {typed:?}");
+        assert!(typed.is_ok());
+    }
+}

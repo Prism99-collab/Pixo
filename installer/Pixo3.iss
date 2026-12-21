@@ -1,8 +1,8 @@
-; Pixo 3 setup. Installs beside Pixo 2 (its own folder, its own entry in Windows' app list), never over it.
+; Pixo 3 uses a separate folder and offers to retire Pixo 2 on upgrade.
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Pixo3.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.0.1"
+  #define AppVersion "3.0.2"
 #endif
 
 #ifndef Arch
@@ -12,6 +12,10 @@
 #define AppName "Pixo 3"
 #define AppExe "Pixo.exe"
 #define AppPublisher "Prism"
+
+#if !FileExists("..\target\release\Pixo.exe")
+  #error "Build the Rust release before packaging Pixo."
+#endif
 
 [Setup]
 AppId={{7B0E2C54-3A91-4E7D-9B1F-5D2A6C8E4F30}
@@ -47,7 +51,7 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 
-; only the files being replaced are closed: a running Pixo 2 is left alone
+; Restart Manager closes the running Pixo 3 during an upgrade.
 CloseApplications=yes
 RestartApplications=no
 
@@ -78,3 +82,57 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--uninstall"; Flags: runhidden skipifdoesntexist; RunOnceId: "PixoCleanup"
+
+[Code]
+const
+  Pixo2Key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{CD4578A0-5D80-422D-9C75-1054B3DA5884}_is1';
+
+function OpenEvent(Access: Cardinal; Inherit: LongBool; Name: String): THandle; external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Handle: THandle): LongBool; external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): LongBool; external 'CloseHandle@kernel32.dll stdcall';
+
+{ Two notches would fight over the top of the screen and over Alt+Space, so Pixo 3 takes Pixo 2's place. Its
+  uninstaller runs silently, and a silent uninstall never deletes Pixo 2's data: Pixo 3 copies it on first launch. }
+procedure RetirePixo2();
+var
+  Root, I, ResultCode: Integer;
+  Uninstaller: String;
+  Quit: THandle;
+begin
+  if RegQueryStringValue(HKCU, Pixo2Key, 'UninstallString', Uninstaller) then Root := HKCU
+  else if RegQueryStringValue(HKLM, Pixo2Key, 'UninstallString', Uninstaller) then Root := HKLM
+  else exit;
+  Uninstaller := RemoveQuotes(Uninstaller);
+  if not FileExists(Uninstaller) then exit;
+  if SuppressibleMsgBox('Remove the previous Pixo 2 app to avoid two notches and conflicting shortcuts? Your profile will be kept.', mbConfirmation, MB_YESNO, IDNO) <> IDYES then exit;
+  Log('Pixo 2 found, retiring it: ' + Uninstaller);
+  { its keep-alive task would start it again halfway through }
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Change /TN "Pixo" /DISABLE', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { asked politely first: it saves everything and closes }
+  Quit := OpenEvent($0002 { EVENT_MODIFY_STATE }, False, 'Pixo.Quit');
+  if Quit <> 0 then
+  begin
+    SetEvent(Quit);
+    CloseHandle(Quit);
+    Sleep(2500);
+  end;
+  { (ShellExec: an install for all users asks Windows for permission) }
+  if not ShellExec('', Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log('Pixo 2 uninstaller did not start: ' + SysErrorMessage(ResultCode));
+    exit;
+  end;
+  { the uninstaller hands over to a copy of itself and returns at once: wait until Pixo 2 is really gone }
+  for I := 1 to 120 do
+  begin
+    if not RegKeyExists(Root, Pixo2Key) then break;
+    Sleep(500);
+  end;
+  Log('Pixo 2 retired');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  RetirePixo2();
+  Result := '';
+end;

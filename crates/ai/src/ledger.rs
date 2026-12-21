@@ -70,9 +70,15 @@ impl Summary {
         }
         let floor = if self.missing { "≥" } else { "" };
         if self.usd > 0.0 && self.usd < 0.01 {
-            return format!("{floor}<$0.01");
+            // A partial sum is a lower bound. The total could exceed a cent.
+            if self.missing {
+                let mills = (self.usd * 1000.).floor() as u32;
+                return if mills == 0 { ">$0".into() } else { format!("≥$0.{mills:03}") };
+            }
+            return "<$0.01".into();
         }
-        let cents = (self.usd * 100.0).round() as i64;
+        let value = self.usd * 100.0;
+        let cents = if self.missing { value.floor() } else { value.round() } as i64;
         let whole = (cents / 100).to_string();
         let mut grouped = String::new();
         for (i, c) in whole.chars().enumerate() {
@@ -601,6 +607,9 @@ mod tests {
         assert_eq!(s(1234.5, false, true), "$1,234.50");
         assert_eq!(s(1234567.891, false, true), "$1,234,567.89");
         assert_eq!(s(0.004, false, true), "<$0.01");
+        assert_eq!(s(0.0047, true, true), "≥$0.004");
+        assert_eq!(s(0.0001, true, true), ">$0");
+        assert_eq!(s(0.019, true, true), "≥$0.01");
         assert_eq!(s(0.4, true, true), "≥$0.40");
         assert_eq!(s(0.0, false, true), "$0.00");
     }

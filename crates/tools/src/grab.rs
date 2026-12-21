@@ -8,6 +8,7 @@
 //! (the job says so while it waits). `Grab` is the page's list without its screen: jobs, the "at once" limit,
 //! progress, pictures, and `downloads.json`.
 
+pub mod music;
 pub mod spotify;
 
 use crate::heavy::{self, Tool, ToolError};
@@ -384,6 +385,14 @@ pub fn url_from_text(text: &str) -> Option<String> {
     bare
 }
 
+/// "spotify:album:4aawyAB9vmqN3uQ7FjRGTy" as the web address it stands for.
+fn spotify_address(text: &str) -> Option<String> {
+    let mut parts = text.trim().strip_prefix("spotify:")?.split(':');
+    let (kind, id) = (parts.next()?, parts.next()?);
+    (matches!(kind, "track" | "album" | "playlist" | "artist") && id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric()) && parts.next().is_none())
+        .then(|| format!("https://open.spotify.com/{kind}/{id}"))
+}
+
 pub fn link_from_text(text: &str) -> Option<Link> {
     Link::parse(&url_from_text(text)?)
 }
@@ -421,7 +430,7 @@ pub fn suggested_mode(link: &Link) -> Mode {
         || matches!(ext.as_str(), ".jpg" | ".jpeg" | ".png" | ".webp" | ".gif" | ".mp4" | ".webm" | ".mov" | ".mp3" | ".m4a" | ".wav" | ".flac" | ".ogg")
     {
         Mode::File
-    } else if MUSIC_HOSTS.iter().any(|domain| on_domain(host, domain)) {
+    } else if MUSIC_HOSTS.iter().any(|domain| on_domain(host, domain)) || music::recognizes(link) {
         Mode::Audio
     } else if is_media_host(host) {
         Mode::Video
@@ -1547,12 +1556,13 @@ fn friendly(e: &str) -> String {
 /// time, with how it's going; setting `cancel` stops it within a moment and removes what was half-made.
 pub fn run(url: &str, o: &Options, report: &mut (dyn FnMut(&State) + Send), cancel: &Cancel) -> Result<PathBuf, GrabError> {
     let link = Link::parse(url).ok_or_else(|| fail("That isn't a link"))?;
-    if spotify::recognizes(&link) && !matches!(o.mode, Mode::Page | Mode::Images) {
-        return Err(fail("Paste a Spotify track in Downloads and choose an audio source"));
-    }
     fs::create_dir_all(&o.folder).map_err(|e| fail(format!("The folder can't be written ({e})")))?;
     let mut st = State::default();
     let st = &mut st;
+    // Spotify, Apple Music, Deezer and songs typed in words: found on YouTube Music, saved as tagged audio
+    if music::recognizes(&link) && !matches!(o.mode, Mode::Page | Mode::Images) {
+        return music::download(&link, o, st, report, cancel);
+    }
     match o.mode {
         Mode::File => return file(&link, &o.folder, None, st, report, cancel),
         Mode::Images => return images(&link, o, st, report, cancel),
@@ -1984,16 +1994,22 @@ impl Grab {
     /// Settings says (`dl_kind` and its choices), and starts it when a place is free. Instant. `None`: that isn't a
     /// link (nothing added).
     pub fn start(&self, text: &str, settings: &Settings) -> Option<u64> {
-        let url = url_from_text(text)?;
+        // a link; a Spotify address ("spotify:album:…"); else words, looked for as a song
+        let typed = url_from_text(text).is_none().then(|| text.trim().to_string());
+        let url = url_from_text(text).or_else(|| spotify_address(text)).or_else(|| music::search_link(text))?;
         let link = Link::parse(&url)?;
-        let mode = Mode::from_key(&settings.dl_kind);
+        let mut mode = Mode::from_key(&settings.dl_kind);
+        if music::recognizes(&link) && !matches!(mode, Mode::Page | Mode::Images) {
+            mode = Mode::Audio;
+        }
         let hint = if mode == Mode::Auto { suggested_mode(&link) } else { mode };
         let kind = Kind::from_key(hint.key());
         let mut q = lock(&self.0.queue);
         let id = q.next_id;
         q.next_id += 1;
         q.at_once = settings.dl_at_once.clamp(1, 4) as usize;
-        let job = Job { id, url, title: link.site().to_string(), kind, mode, at: pixo_core::time::now_unix(), duration: -1.0, height: -1, ..Default::default() };
+        let title = typed.filter(|_| link.host() == "music.youtube.com").unwrap_or_else(|| link.site().to_string());
+        let job = Job { id, url, title, kind, mode, at: pixo_core::time::now_unix(), duration: -1.0, height: -1, ..Default::default() };
         q.jobs.insert(0, Entry { job, options: Options::from_settings(settings, mode), cancel: None, thumb_asked: false });
         drop(q);
         pump(&self.0);
@@ -2902,6 +2918,19 @@ mod tests {
 
     // The ones below use the internet or start Edge: `cargo test -p pixo-tools --features m-grab -- --include-ignored`.
     // Nothing is fetched but two small public files; yt-dlp and ffmpeg are never downloaded.
+
+    #[test]
+    #[ignore = "downloads real music with yt-dlp"]
+    fn live_music_links() {
+        let dir = crate::test_dir("grab-music");
+        for (url, mode) in [("https://soundcloud.com/forss/flickermood", Mode::Auto), ("https://soundcloud.com/forss/flickermood", Mode::Audio)] {
+            let o = Options { folder: dir.clone(), mode, ..Default::default() };
+            let (r, seen) = collect(url, &o);
+            println!("{url} {mode:?}: {:?} ({} reports, last {:?})", r.as_ref().map_err(|e| &e.message), seen.len(), seen.last().map(|s| (&s.stage, &s.title)));
+        }
+        let found = spotify::matches_for("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT", &new_cancel());
+        println!("spotify matches: {:?}", found.as_ref().map(|v| v.iter().map(|s| format!("{} | {} | {}", s.title, s.by, s.url)).collect::<Vec<_>>()));
+    }
 
     #[test]
     #[ignore]
