@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.0.3] — 2026-12-21
+
+Saving your first song used to look like it was stuck at **0 B** while Pixo downloaded FFmpeg. You’ll now see the tool’s name, the bytes downloaded and a percentage when the file size is available.
+
+### Music and downloads
+
+- Pixo looks for a matching track before downloading FFmpeg. It checks the artist, title and duration to help avoid picking a live version or remix by mistake.
+- For a Spotify track, select **Versions** to compare recordings. If a download fails, use **Choose a matching recording** on that row. Any other link you’ve typed stays in the box.
+- Album downloads show how many songs were saved and how many were skipped. Cancelling while Pixo writes song details keeps the original audio file intact.
+
+Spotify links help Pixo find a recording on YouTube or YouTube Music. It may differ from the Spotify version. Only save audio you have permission to use.
+
+### Around the notch
+
+- Scroll up in a long note and it stays where you left it. Start typing and the cursor comes back into view.
+- Home and Music share playback details between frames. Pixo also keeps a smaller cache of album covers and ignores late artwork from the previous song.
+- You can clear your download history while it’s loading without old entries reappearing.
+
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/Pixo-Setup-3.0.3-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/Pixo-Setup-3.0.3-arm64.exe)**
+
+Run the installer over your current Pixo 3 installation. Your settings stay in place. The installers are unsigned. You can check your download against [SHA256SUMS.txt](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/SHA256SUMS.txt).
+
 ## [3.0.2] — 2026-12-21
 
 **Pixo 3.0.2 for Windows** brings back a choice of recordings in Downloads, makes AI usage easier to set up and fixes a search shortcut conflict.
