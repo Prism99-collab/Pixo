@@ -41,7 +41,7 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 
 fn main() {
     let started = std::time::Instant::now();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if args.first().is_some_and(|a|a.eq_ignore_ascii_case("--notify")) && !pixo_core::paths::is_test_copy(){
         std::process::exit(pixo_notify::script_notices::send(&args));
     }
@@ -75,6 +75,7 @@ fn main() {
     let auto = args.iter().any(|arg| arg == keepalive::AUTO_ARG);
     if auto && keepalive::user_turned_off() { return; }
     if !auto { keepalive::clear_user_exit(); }
+    pixo_core::log::install_panic_log();
     pixo_core::import::import_from_pixo2_once();
     let settings = Settings::load();
     pixo_core::loc::set_language(&settings.language);
@@ -84,6 +85,7 @@ fn main() {
             keepalive::sync(startup.0, startup.1);
             log!("Pixo started");
             n.run_loop();
+            log!("Pixo message loop ended normally");
         }
         Err(e) => log_err!("the notch could not start: {e}"),
     }

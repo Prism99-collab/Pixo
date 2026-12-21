@@ -6,6 +6,7 @@ mod commands;
 mod conversation;
 mod dispatch;
 mod dock;
+mod hands;
 mod history;
 mod keyboard;
 mod chart;
@@ -99,6 +100,10 @@ pub struct ChatPanel {
     jump_to_reply: bool,
     chat: Option<ChatSession>,
     recent: Vec<chat_store::Info>,
+    recent_rx: Option<std::sync::mpsc::Receiver<Vec<chat_store::Info>>>,
+    resume_requested: bool,
+    resume_rx: Option<std::sync::mpsc::Receiver<Option<ChatSession>>>,
+    layout: conversation::Layout,
     history_search: history::History,
     pending: Option<Pending>,
     link: agent::Link,
@@ -161,6 +166,7 @@ impl ChatPanel {
         }
         self.voice.stop();
         self.voice.dictated = false;
+        self.cancel_resume();
         self.prompt = draft;
         self.dock.sheet = Sheet::None;
         self.dock.restore_focus = true;
@@ -189,8 +195,7 @@ impl ChatPanel {
             (0..=1800).contains(&now.saturating_sub(c.updated)) && c.user_turns() > 0
         });
         if !recent {
-            self.chat = None;
-            self.rich.truncate(0);
+            self.replace_transcript(None);
             self.jump_to_reply = false;
         }
     }
@@ -207,22 +212,85 @@ impl ChatPanel {
     pub fn set_engine(&mut self, engine: Arc<pixo_search::engine::SearchEngine>) {
         self.engine = Some(engine);
     }
+    fn cancel_resume(&mut self) {
+        self.resume_requested = false;
+        self.resume_rx = None;
+    }
+
     pub fn resume(&mut self) {
-        if self.chat.is_none() && self.pending.is_none() && self.prompt.is_empty() {
-            self.chat = self.recent.first().and_then(|i| chat_store::load(&i.id));
-            self.jump_to_reply = self.chat.is_some();
+        self.resume_requested = true;
+        self.poll_recent(true);
+    }
+
+    fn request_recent(&mut self, enabled: bool) {
+        self.cancel_resume();
+        self.recent_rx = None;
+        if !enabled {
+            self.recent.clear();
+            return;
+        }
+        let Some(wake) = self.wake.clone() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("pixo-recent-chats".into()).spawn(move || {
+            if tx.send(chat_store::recent(32)).is_ok() { wake(); }
+        }).is_ok() {
+            self.recent_rx = Some(rx);
         }
     }
-    pub fn enter(&mut self, w: Wake) {
+
+    fn poll_recent(&mut self, enabled: bool) {
+        use std::sync::mpsc::TryRecvError::Empty;
+        if !enabled {
+            self.request_recent(false);
+            return;
+        }
+        if self.chat.is_some() || self.pending.is_some() || !self.prompt.is_empty() || self.attachment.active() {
+            self.cancel_resume();
+        }
+        if let Some(rx) = &self.recent_rx {
+            match rx.try_recv() {
+                Err(Empty) => return,
+                result => self.recent = result.unwrap_or_default(),
+            }
+            self.recent_rx = None;
+        }
+        if std::mem::take(&mut self.resume_requested) {
+            if let (Some(info), Some(wake)) = (self.recent.first(), self.wake.clone()) {
+                let key = info.id.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                if std::thread::Builder::new().name("pixo-resume-chat".into()).spawn(move || {
+                    if tx.send(chat_store::load(&key)).is_ok() { wake(); }
+                }).is_ok() {
+                    self.resume_rx = Some(rx);
+                }
+            }
+        }
+        if let Some(rx) = &self.resume_rx {
+            match rx.try_recv() {
+                Err(Empty) => return,
+                Ok(Some(chat)) => {
+                    self.replace_transcript(Some(chat));
+                    self.jump_to_reply = true;
+                }
+                _ => {}
+            }
+            self.resume_rx = None;
+        }
+    }
+
+    pub fn enter(&mut self, w: Wake, history: bool) {
         self.wake = Some(w);
         self.appeared = None;
         self.leave = false;
-        self.recent = chat_store::recent(32);
+        if !history || self.recent_rx.is_none() {
+            self.request_recent(history);
+        }
     }
     fn ask(&mut self, cx: &Cx) {
         self.ask_with_context(cx, None);
     }
     fn ask_with_context(&mut self, cx: &Cx, retry: Option<usize>) {
+        self.cancel_resume();
         if self.attachment.active() || self.pending.is_some() || self.prompt.trim().is_empty() {
             return;
         }
@@ -418,10 +486,12 @@ impl ChatPanel {
             provider,
             engine: self.engine.clone(),
             notifications: self.notifications.clone(),
+            web_link: self.web_link.clone(),
             user: prompt.clone(),
             seen: chat.messages.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n"),
             tx: self.connect_agent(),
             cancel: flag.clone(),
+            hands: Default::default(),
         });
         let proposal = (!acting && settings.ai_chat && settings.ai_tools && file.is_none()
             && retry.is_none() && follow.is_none() && proposals::eligible(&prompt))
@@ -535,6 +605,7 @@ impl ChatPanel {
         });
     }
     pub fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        self.poll_recent(cx.settings.ai_history);
         let th = cx.th;
         if self.dock.sheet != Sheet::History || !cx.settings.ai_history {
             self.history_search.reset();
@@ -609,7 +680,7 @@ impl ChatPanel {
                         self.prompt.clear();
                         *ui.edit_state(id("chat.prompt")) = Default::default();
                     }
-                    self.chat = Some(c);
+                    self.replace_transcript(Some(c));
                     if cx.settings.ai_speak == "always"
                         || cx.settings.ai_speak == "voice" && self.voice.spoken_turn
                     {

@@ -15,7 +15,7 @@ use pixo_core::{
     time::{iso_utc, now_unix, parse_iso, tick_ms},
     Wake,
 };
-use pixo_kit::{capsule, circle_button, field, segment, Cmd, Cx, Page, Theme, Tone};
+use pixo_kit::{circle_button, field, segment, Cmd, Cx, Page, Theme, Tone};
 use pixo_notify::notif_history::{Entry, History};
 use pixo_ui::{id, rect, vk, Rect, TextStyle, Ui};
 use std::{path::PathBuf, sync::Arc};
@@ -91,7 +91,9 @@ pub struct FlowPage {
     entries: Vec<Entry>,
     dm_revision: u64,
     /// The history as last read (`History::stamp`).
-    history_stamp: (usize, String),
+    history_stamp: Option<(u64, usize)>,
+    saved_threads: Vec<(usize, String)>,
+    body_id: String,
     waiting: Vec<Entry>,
     seen_ms: i64,
     filter: usize,
@@ -604,6 +606,8 @@ impl Page for FlowPage {
         self.thread_indices.clear();
         self.results.clear();
         self.results_dirty = true;
+        self.history_stamp = None;
+        self.saved_threads.clear();
         self.entries.clear();
         self.waiting.clear();
         self.flush()
@@ -615,8 +619,14 @@ impl Page for FlowPage {
         }
         self.next = ms + 5000;
         if self.visible {
-            self.refresh(s);
-            self.new_chats = self.unread()
+            // New messages are handled by revision in draw. Only expiry and
+            // snoozes can change on their own while the inbox is idle.
+            let cutoff = (now_unix() - 3 * 86400) * 1000;
+            if self.tab == 3 && self.filter != 0 ||
+                self.thread_indices.last().is_some_and(|&i| self.entries[i].at_ms < cutoff) {
+                self.refresh(s);
+                self.new_chats = self.unread();
+            }
         }
         if !s.work_paused {
             let foreground = log::foreground();
@@ -698,7 +708,7 @@ impl Page for FlowPage {
             if self
                 .history
                 .as_ref()
-                .is_some_and(|h| h.stamp() != self.history_stamp)
+                .is_some_and(|h| h.flow_changed(self.history_stamp).unwrap_or_else(|| { ui.wake_in(0.05); false }))
                 || self.notifications.as_ref().is_some_and(|n|n.dm_revision()!=self.dm_revision)
             {
                 self.refresh(cx.settings);
@@ -842,7 +852,22 @@ fn label(ui: &mut Ui, th: &Theme, r: Rect, s: &str) {
     ui.cv.text(&t(s), r, &th.title(14.).middle().trim());
 }
 fn button(ui: &mut Ui, th: &Theme, r: Rect, s: &str, tone: Tone) -> bool {
-    capsule(ui, th, id(&format!("flow.btn{s}")), r, &t(s), tone).clicked
+    let text = t(s);
+    let (resp, zoom) = pixo_kit::draw_capsule(ui, th, id(&format!("flow.btn{s}")), r, tone);
+    let mut style = th.text(11.5).color(pixo_kit::capsule_ink(th, tone));
+    if tone != Tone::Plain {
+        style = style.medium();
+    }
+    let width = ui.cv.measure(&text, &style, f32::INFINITY).w;
+    let area = r.inset_xy(4., 0.);
+    if width > area.w && width > 0. {
+        ui.tip(&resp, r, &text);
+        style = style.size((style.size * area.w / width).max(9.5));
+    }
+    ui.push_zoom(zoom, r.center());
+    ui.cv.text(&text, area, &style.center().middle().trim());
+    ui.pop();
+    resp.clicked
 }
 fn edit(ui: &mut Ui, cx: &mut Cx, r: Rect, hint: &str, value: &mut String) -> bool {
     let response = field(

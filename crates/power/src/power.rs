@@ -407,14 +407,25 @@ impl Drop for PowerService {
     fn drop(&mut self) {
         let reg = self.inner.mode_reg.swap(std::ptr::null_mut(), Ordering::SeqCst);
         if !reg.is_null() {
-            // (waits for a callback in flight, so the context is safe to free after it)
-            unsafe { PowerUnregisterFromEffectivePowerModeNotifications(reg) };
-            let ctx = self.inner.mode_ctx.swap(std::ptr::null_mut(), Ordering::SeqCst);
-            if !ctx.is_null() {
+            let hr = unsafe { PowerUnregisterFromEffectivePowerModeNotifications(reg) };
+            if let Some(ctx) = retired_context(&self.inner.mode_ctx, hr) {
+                // Successful unregistration drains callbacks before returning.
                 drop(unsafe { Box::from_raw(ctx) });
+            } else if hr < 0 {
+                pixo_core::log!("power: could not unregister mode callback (0x{hr:08X})");
             }
         }
     }
+}
+
+// On failure Windows can still call on_mode. Leave its boxed Weak alive
+// until process exit. It does not keep the service or its resources alive.
+fn retired_context<T>(slot: &AtomicPtr<T>, hr: i32) -> Option<*mut T> {
+    if hr < 0 {
+        return None;
+    }
+    let ptr = slot.swap(std::ptr::null_mut(), Ordering::SeqCst);
+    (!ptr.is_null()).then_some(ptr)
 }
 
 unsafe extern "system" fn on_mode(_mode: i32, context: *mut c_void) {
@@ -540,6 +551,17 @@ fn schedule(inner: &Arc<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_guard_callback_lives_until_successful_unregister() {
+        let mut value = 1;
+        let ptr = std::ptr::addr_of_mut!(value);
+        let slot = AtomicPtr::new(ptr);
+        assert_eq!(retired_context(&slot, -1), None);
+        assert_eq!(slot.load(Ordering::SeqCst), ptr);
+        assert_eq!(retired_context(&slot, 0), Some(ptr));
+        assert_eq!(retired_context(&slot, 0), None);
+    }
 
     fn discharging(rem: f64, rate: Option<f64>) -> BatteryReading {
         BatteryReading { present: true, charging: false, discharging: true, remaining_mwh: Some(rem), full_mwh: Some(60_000.0), rate_mw: rate, windows_left_secs: None }

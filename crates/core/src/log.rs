@@ -54,3 +54,22 @@ macro_rules! log {
 macro_rules! log_err {
     ($($a:tt)*) => { $crate::log::error(&format!($($a)*)) };
 }
+
+/// Avoid the normal logger lock: a panic can happen while it is held.
+/// Never include the panic payload, thread name, user paths or command line.
+pub fn install_panic_log() {
+    let file = crate::paths::data("error.log");
+    let main = std::thread::current().id();
+    std::panic::set_hook(Box::new(move |info| {
+        let role = if std::thread::current().id() == main { "main" } else { "worker" };
+        let (source, line) = info.location().map_or(("unknown", 0), |at| {
+            (at.file().rsplit(['/', '\\']).next().unwrap_or("unknown"), at.line())
+        });
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() >= MAX) {
+            return;
+        }
+        if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(&file) {
+            let _ = writeln!(out, "{} Rust panic on {role} at {source}:{line}", stamp());
+        }
+    }));
+}

@@ -762,7 +762,7 @@ impl MusicPage {
             if resp.hovered {
                 ui.cursor(Cursor::Hand);
             }
-            let k = press_scale(ui, id("music.now.chip"), resp.held, 0.93);
+            let k = press_scale(ui, id("music.now.chip"), resp.held || resp.pressed, 0.93);
             ui.push_zoom(k, b.center());
             fill_shape(ui, th, b, th.radius(10.0), th.sheet);
             stroke_shape(ui, th, b, th.radius(10.0), if resp.hovered { th.ink.fade(0.4) } else { th.line }, 1.0);
@@ -1170,8 +1170,8 @@ impl MusicPage {
         if resp.hovered {
             ui.cursor(Cursor::Hand);
         }
-        let k = press_scale(ui, bid, resp.held, 0.88);
-        let hover = ui.fade(mix(bid, 1), resp.hovered, 0.1);
+        let k = press_scale(ui, bid, resp.held || resp.pressed, 0.88);
+        let hover = ui.feedback(mix(bid, 1), &resp, 0.78);
         ui.push_alpha(if on { 1.0 - 0.12 * hover } else { 0.3 });
         ui.push_zoom(k, r.center());
         let (fill, ink) = if th.is_neon() { (th.tile_flat.mix(th.accent, 0.23), th.ink) } else { (th.ink, if th.ink.luma() > 0.5 { Color::BLACK } else { Color::WHITE }) };

@@ -45,7 +45,11 @@ pub fn plate(ui: &mut Ui, th: &Theme, r: Rect, _radius: f32) {
 /// The scale a pressable thing is drawn at: it gives under the pointer and springs back when let go.
 /// Use with `ui.push_zoom(k, r.center())` … `ui.pop()`.
 pub fn press_scale(ui: &mut Ui, id: Id, held: bool, pressed: f32) -> f32 {
-    let (response, ratio) = if held { (0.12, 1.0) } else { (0.24, 0.80) };
+    if ui.st.reduce_motion {
+        ui.spring_snap(mix(id, 0x9e55), 1.);
+        return 1.;
+    }
+    let (response, ratio) = if held { (0.105, 1.0) } else { (0.18, 0.94) };
     ui.spring_fine(mix(id, 0x9e55), if held { pressed } else { 1.0 }, response, ratio)
 }
 
@@ -60,7 +64,7 @@ pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, s
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let k = press_scale(ui, id, resp.held, 0.92);
+    let k = press_scale(ui, id, resp.held || resp.pressed, 0.92);
     let hover = ui.feedback(mix(id, 1), &resp, 0.6);
     ui.push_zoom(k, r.center());
     if hover > 0.01 {
@@ -182,14 +186,14 @@ pub fn capsule_shell(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> Re
     draw_capsule(ui, th, id, r, tone).0
 }
 
-// Advance the spring once. Both the plate and the label use the same transform.
-fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Response, f32) {
+/// Draw the surface once, returning the press scale to apply to custom labels.
+pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Response, f32) {
     let resp = ui.interact(id, r);
     if resp.clicked { ui.st.control_cue = Some("Press"); }
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let k = press_scale(ui, id, resp.held, 0.96);
+    let k = press_scale(ui, id, resp.held || resp.pressed, 0.96);
     let active = ui.feedback(mix(id, 1), &resp, 0.75);
     ui.push_zoom(k, r.center());
     match tone {
@@ -234,7 +238,12 @@ pub fn faded_surface(ui: &mut Ui, r: Rect, tint: Color, strength: f32, lit: bool
 
 /// Shared sliding selection for standard and custom tab rows.
 pub fn segment_track(ui: &mut Ui, th: &Theme, _r: Rect, lit: Rect) {
-    faded_surface(ui, lit, selected_tint(th), 0.30, true);
+    let tint = selected_tint(th);
+    let tile = lit.inset_xy(1.75, 1.5);
+    if tile.w <= 0. || tile.h <= 0. { return; }
+    tab_surface(ui, tile, tint, 1., 0.);
+    let w = (tile.w * 0.36).min(36.);
+    ui.cv.fill_rrect(rect(tile.cx() - w * 0.5, tile.bottom() - 1.4, w, 1.8), 0.9, tint.mix(Color::WHITE, 0.32));
 }
 
 /// Keep a stable accent per slot, including when a translated label changes.
@@ -256,14 +265,63 @@ pub fn tab_tint(th: &Theme, index: usize) -> Color {
     Color::from_hsv(h + offset, s.min(0.76), v.max(0.68))
 }
 
-/// Short, feathered hints leave the page visible between choices. A longer,
-/// brighter mark follows the active tab even in monochrome.
-pub fn tab_mark(ui: &mut Ui, r: Rect, tint: Color, active: bool, hover: f32) {
+/// Keep the labels and hit targets stationary. Crossfade the two surfaces
+/// while a single accent travels between them, even across uneven tabs.
+pub struct TabStrip {
+    key: Id,
+    track: Rect,
+    selected: usize,
+}
+
+impl TabStrip {
+    pub fn new(key: Id, track: Rect, selected: usize) -> Self {
+        Self { key, track, selected }
+    }
+
+    pub fn draw(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32) {
+        self.paint(ui, index, cell, tint, hover, false);
+    }
+
+    /// For tabs whose bottom edge already contains a live meter.
+    pub fn draw_above_meter(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32) {
+        self.paint(ui, index, cell, tint, hover, true);
+    }
+
+    fn paint(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32, above: bool) {
+        let on = index == self.selected;
+        let key = mix(self.key, 0x3800 + index as u64);
+        let level = ui.spring_fine(key, if on { 1. } else { 0. }, 0.16, 1.).clamp(0., 1.);
+        let tile = cell.inset_xy(1.75, 1.5);
+        if tile.w <= 0. || tile.h <= 0. { return; }
+        tab_surface(ui, tile, tint, level, hover);
+        if on {
+            let (x, w) = self.indicator(ui, tile);
+            let y = if above { tile.y - 0.4 } else { tile.bottom() - 1.4 };
+            ui.cv.fill_rrect(rect(x, y, w, 1.8), 0.9, tint.mix(Color::WHITE, 0.32));
+        }
+    }
+
+    fn indicator(&self, ui: &mut Ui, tile: Rect) -> (f32, f32) {
+        // Local coordinates keep page swipes from dragging the underline.
+        // A slightly slower trailing point gives a short, soft stretch.
+        let target = tile.cx() - self.track.x;
+        let limit = self.track.w.max(0.);
+        let lead = segment_position(ui, mix(self.key, 0x3810_0000), 0.19, target, limit);
+        let tail = segment_position(ui, mix(self.key, 0x3810_0001), 0.24, target, limit);
+        let width = ((tile.w * 0.36).min(36.) + (lead - tail).abs().min(9.)).min(limit);
+        let left = ((lead + tail - width) * 0.5).clamp(0., limit - width);
+        (self.track.x + left, width)
+    }
+}
+
+fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32) {
     let hot = hover.clamp(0., 1.);
-    let width = (r.w * 0.66).min(54.) * if active { 1. } else { 0.5 + hot * 0.25 };
-    let color = tint.a(if active { 0.94 } else { 0.42 + 0.28 * hot });
-    ui.cv.fill_rect(rect(r.cx() - width * 0.5, r.bottom() - 2.5, width, if active { 1.7 } else { 1. }),
-        Paint::horizontal(&[stop(0., tint.a(0.)), stop(0.38, color), stop(0.62, color), stop(1., tint.a(0.))]));
+    let radius = 5.0_f32.min(tile.h * 0.26);
+    let fill = 0.076 + hot * 0.09;
+    let line = 0.19 + hot * 0.18;
+    let edge = tint.mix(Color::WHITE, 0.32);
+    ui.cv.fill_rrect(tile, radius, tint.a(fill + (0.23 - fill) * level));
+    ui.cv.stroke_rrect(tile, radius, edge.a(line + (0.58 - line) * level), 1.);
 }
 
 #[test]
@@ -277,25 +335,17 @@ fn tab_accents_follow_theme_and_keep_mono_neutral() {
     assert!((0..6).all(|i| tab_tint(&mono, i).to_hsv().1 < 0.01));
 }
 
-fn segment_position(ui: &mut Ui, key: Id, neon: bool, target: f32, limit: f32) -> f32 {
+fn segment_position(ui: &mut Ui, key: Id, response: f32, target: f32, limit: f32) -> f32 {
     if ui.st.reduce_motion { ui.spring_snap(key, target); }
-    if neon {
-        ui.spring_with(key, target, 0.24, 0.93).clamp(0., limit.max(0.))
-    } else {
-        ui.spring_with(key, target, 0.23, 1.).clamp(0., limit.max(0.))
-    }
+    ui.spring_with(key, target, response, 1.).clamp(0., limit.max(0.))
 }
 
 /// A row of choices in one track; the highlight slides to the chosen one. Returns the newly picked index.
 pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], selected: usize) -> Option<usize> {
     let n = labels.len().max(1);
     let w = r.w / n as f32;
-    let target = selected.min(n - 1) as f32 * w;
-    let x = segment_position(ui, mix(id, 0xfff), th.is_neon(), target, r.w - w);
-    let lit = rect(r.x + x + 2.0, r.y + 2.0, w - 4.0, r.h - 4.0);
-    let selected_tint = tab_tint(th, selected);
-    faded_surface(ui, lit, selected_tint, 0.27, true);
-    tab_mark(ui, rect(lit.x, r.y, lit.w, r.h), selected_tint, true, 0.);
+    let selected = selected.min(n - 1);
+    let strip = TabStrip::new(id, r, selected);
     let mut picked = None;
     for (i, label) in labels.iter().enumerate() {
         let cell = rect(r.x + i as f32 * w, r.y, w, r.h);
@@ -306,13 +356,10 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
         let on = i == selected;
         let hover = ui.feedback(mix(id, 0x1000 + i as u64), &resp, if on { 0. } else { 0.68 });
         let tint = tab_tint(th, i);
-        if !on {
-            tab_mark(ui, cell, tint, false, hover);
-            faded_surface(ui, cell.inset(2.), tint, 0.055 + hover * 0.16, false);
-        }
+        strip.draw(ui, i, cell, tint, hover);
         let size = if w < 72.0 || r.h < 24.0 { 10.5 } else { 11.5 };
         let mut st = th.text(size).center().middle().trim();
-        st.color = if on { th.ink } else { th.ink.mix(tint, 0.27).fade(0.88 + hover * 0.12) };
+        st.color = if on { th.ink } else { th.ink.mix(tint, 0.18).fade(0.93 + hover * 0.07) };
         if on {
             st = st.semibold();
         }
@@ -320,6 +367,7 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
         if resp.clicked && !on {
             ui.st.control_cue = Some("Pick");
             picked = Some(i);
+            ui.animate();
         }
     }
     picked
@@ -485,16 +533,24 @@ fn segment_stays_in_track_and_reduced_motion_stops_it_immediately() {
     let surface = gfx.offscreen(240, 36, 1.).unwrap();
     let mut input = pixo_ui::Input::default();
     let mut st = pixo_ui::UiState::default();
-    for (frame, (target, limit)) in [(0., 160.), (160., 160.), (20., 20.), (160., 160.)].into_iter().enumerate() {
-        st.reduce_motion = frame == 3;
+    for frame in 0..40 {
+        st.reduce_motion = frame == 39;
         let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 / 60.);
-        let x = segment_position(&mut ui, 1, false, target, limit);
-        let neon_x = segment_position(&mut ui, 2, true, target, limit);
-        assert!((0.0..=limit).contains(&neon_x));
-        if frame == 3 { assert_eq!(neon_x, target); }
-        assert!((0.0..=limit).contains(&x));
-        if frame == 1 { assert!(x > 0. && x < target); }
-        if frame == 3 { assert_eq!(x, target); }
+        let track = rect(12., 0., 216., 24.);
+        let selected = match frame { 0 | 3 | 39 => 0, _ => 2 };
+        let strip = TabStrip::new(1, track, selected);
+        let tile = rect(track.x + selected as f32 * 72., 0., 72., 24.);
+        let (left, w) = strip.indicator(&mut ui, tile);
+        assert!(left >= track.x && left + w <= track.right());
+        let center = left + w * 0.5;
+        match frame {
+            0 | 38 | 39 => {
+                assert!((center - tile.cx()).abs() < 0.01);
+                assert!(!ui.st.animating);
+            }
+            1 => assert!(center > 48. && center < tile.cx() && w > 72. * 0.36),
+            _ => {}
+        }
         surface.end(&gfx, ui.end()).unwrap();
     }
 }

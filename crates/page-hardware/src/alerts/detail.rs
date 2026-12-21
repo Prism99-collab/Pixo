@@ -8,11 +8,11 @@ use pixo_ui::{pt, Paint, Stroke};
 pub(super) fn anonymized(e: &StrainEvent) -> StrainEvent {
     let mut event = e.clone();
     let target = strain::TARGETS.iter().find(|x| x.key == e.key);
-    event.name = target.map_or("Reading", |t| t.name).into();
+    if !windows(e) {
+        event.name = target.map_or("Reading", |t| t.name).into();
+    }
     event.unit = target.map_or("", |t| t.unit).into();
-    event.at = time::parse_iso(&e.at)
-        .map(time::iso_utc)
-        .unwrap_or_default();
+    event.at = time::parse_iso(&e.at).map(time::iso_utc).unwrap_or_default();
     event.foreground = None;
     event.cpu_name = "CPU".into();
     if !matches!(
@@ -28,14 +28,15 @@ pub(super) fn anonymized(e: &StrainEvent) -> StrainEvent {
         .chain(&mut event.top_gpu)
         .chain(&mut event.top_memory)
     {
-        let idx = names
-            .iter()
-            .position(|v| v == &app.name)
-            .unwrap_or_else(|| {
-                names.push(app.name.clone());
-                names.len() - 1
-            });
+        let idx = names.iter().position(|v| v == &app.name).unwrap_or_else(|| {
+            names.push(app.name.clone());
+            names.len() - 1
+        });
         app.name = format!("App {}", idx + 1);
+    }
+    // The Windows collector supplies predefined summaries without raw event text.
+    if windows(e) {
+        return event;
     }
     event.causes = strain::explain(
         &event.key,
@@ -51,7 +52,238 @@ pub(super) fn anonymized(e: &StrainEvent) -> StrainEvent {
     );
     event
 }
-pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, e: &StrainEvent) {
+pub(super) fn windows(e: &StrainEvent) -> bool {
+    e.key.starts_with("win:")
+}
+
+pub(super) fn summary(e: &StrainEvent) -> String {
+    if windows(e) {
+        t(&e.name)
+    } else {
+        format!(
+            "{}  {:.0}{} / {:.0}{}  ·  {}s",
+            t(&e.name),
+            e.value,
+            e.unit,
+            e.line,
+            e.unit,
+            e.seconds
+        )
+    }
+}
+
+fn clock(at: i64) -> String {
+    let d = time::local_from_unix(at);
+    format!("{:02}:{:02}:{:02}", d.hour, d.minute, d.second)
+}
+
+pub(super) fn stamp(e: &StrainEvent, full: bool) -> String {
+    let Some(at) = time::parse_iso(&e.at) else {
+        return "—".into();
+    };
+    let d = time::local_from_unix(at);
+    if full {
+        format!("{:04}-{:02}-{:02}  {}", d.year, d.month, d.day, clock(at))
+    } else {
+        format!("{:02}/{:02}  {}", d.day, d.month, clock(at))
+    }
+}
+
+const METRICS: [&str; 5] = ["cpu", "gpu", "ram", "gputemp", "cputemp"];
+const NAMES: [&str; 5] = ["CPU", "GPU", "RAM", "GPU °", "Zone °"];
+type Values = [Option<f64>; 5];
+
+pub(super) struct Incident {
+    event: StrainEvent,
+    end: Option<i64>,
+    // One slot per local display second. Missing times remain empty, including
+    // the event itself when Windows delivered it between two readings.
+    series: Vec<Values>,
+    baseline: Values,
+}
+
+impl Incident {
+    pub(super) fn new(event: StrainEvent) -> Self {
+        let end = time::parse_iso(&event.at);
+        let mut series = vec![[None; 5]; 61];
+        if let Some(end) = end {
+            for sample in event.before.iter().chain(std::iter::once(&event.now)) {
+                let Some(at) = time::parse_iso(&sample.at) else {
+                    continue;
+                };
+                let age = end - at;
+                if (0..=60).contains(&age) {
+                    series[60 - age as usize] = METRICS.map(|key| sample.pick(key).filter(|v| v.is_finite()));
+                }
+            }
+        }
+        // A legacy warning may have only its threshold reading, no timed sample.
+        if let Some(i) = METRICS.iter().position(|key| *key == event.key) {
+            if event.value.is_finite() && event.value > 0. {
+                series[60][i].get_or_insert(event.value);
+            }
+        }
+        let baseline = std::array::from_fn(|i| {
+            let readings = series[..60].iter().filter_map(|s| s[i]);
+            let n = readings.clone().count();
+            (n > 0).then(|| readings.sum::<f64>() / n as f64)
+        });
+        Self {
+            event,
+            end,
+            series,
+            baseline,
+        }
+    }
+
+    fn nearest(&self, second: usize) -> usize {
+        // Snap to the closest recorded second only within a normal sampling
+        // interval. Never project old observations into a long gap.
+        if second == 60 {
+            return second;
+        }
+        (second.saturating_sub(2)..=(second + 2).min(59))
+            .filter(|i| self.series[*i].iter().any(Option::is_some))
+            .min_by_key(|i| i.abs_diff(second))
+            .unwrap_or(second)
+    }
+
+    fn chart(&self, ui: &mut Ui, th: &Theme, r: Rect) -> f32 {
+        let palette = draw::pal(th);
+        let mut rows = vec![0, 1, 2];
+        for i in [3, 4] {
+            if self.series.iter().any(|v| v[i].is_some()) || self.event.key == METRICS[i] {
+                rows.push(i);
+            }
+        }
+        let height = rows.len() as f32 * 28.;
+        let plot = rect(r.x + 48., r.y + 19., r.w - 159., height);
+        let selected = if ui.contains_mouse(plot) {
+            ui.cursor(Cursor::SizeWE);
+            self.nearest(((ui.mouse().x - plot.x) / plot.w * 60.).round().clamp(0., 60.) as usize)
+        } else {
+            60
+        };
+        let x_at = |second: usize| plot.x + plot.w * second as f32 / 60.;
+        let label = if selected == 60 {
+            t(if self.event.key == "win:reboot" {
+                "Last sample"
+            } else {
+                "At event"
+            })
+        } else {
+            self.end
+                .map(|end| clock(end - (60 - selected) as i64))
+                .unwrap_or_else(|| "—".into())
+        };
+        let value_x = plot.right() + 5.;
+        let dim = th.text_dim(10.).middle().trim();
+        ui.cv
+            .text(&t("Previous minute"), rect(r.x, r.y, value_x - r.x, 17.), &dim);
+        ui.cv.text(&label, rect(value_x, r.y, 60., 17.), &dim.right());
+        ui.cv
+            .text(&t("Avg"), rect(value_x + 63., r.y, 43., 17.), &dim.right());
+        draw::well(ui, th, rect(plot.x - 3., plot.y, plot.w + 6., plot.h));
+        for tick in [0, 15, 30, 45, 60] {
+            let x = x_at(tick);
+            ui.cv.line(
+                pt(x, plot.y),
+                pt(x, plot.bottom()),
+                th.ink.a(0.09),
+                &Stroke::new(1.),
+            );
+        }
+        ui.cv.line(
+            pt(x_at(selected), plot.y),
+            pt(x_at(selected), plot.bottom()),
+            th.ink.a(0.46),
+            &Stroke::new(1.),
+        );
+        for (row, i) in rows.into_iter().enumerate() {
+            let y = plot.y + row as f32 * 28.;
+            let color = [
+                palette.trace,
+                palette.warm,
+                palette.good,
+                palette.warm,
+                palette.hot,
+            ][i];
+            let unit = if i < 3 { "%" } else { "°C" };
+            let format_value = |v: Option<f64>| v.map_or_else(|| "—".into(), |n| format!("{n:.0}{unit}"));
+            ui.cv.text(
+                NAMES[i],
+                rect(r.x, y, 44., 28.),
+                &th.text(11.).semibold().middle().trim(),
+            );
+            ui.cv.text(
+                &format_value(self.series[selected][i]),
+                rect(value_x, y, 60., 28.),
+                &th.number(13.).color(color).right().middle().trim(),
+            );
+            ui.cv.text(
+                &format_value(self.baseline[i]),
+                rect(value_x + 63., y, 43., 28.),
+                &th.text_dim(11.).middle().right().trim(),
+            );
+            if row != 0 {
+                ui.cv.line(
+                    pt(plot.x, y),
+                    pt(plot.right(), y),
+                    th.ink.a(0.12),
+                    &Stroke::new(1.),
+                );
+            }
+            let scale = if i < 3 { 100. } else { 120. };
+            let y_at = |value: f64| y + 24. - 20. * (value / scale).clamp(0., 1.) as f32;
+            if self.event.key == METRICS[i] && self.event.line > 0. {
+                let limit = y_at(self.event.line);
+                ui.cv.line(
+                    pt(plot.x, limit),
+                    pt(plot.right(), limit),
+                    palette.hot.a(0.65),
+                    &Stroke::new(1.),
+                );
+            }
+            let mut previous: Option<(usize, pixo_ui::Point)> = None;
+            for (second, values) in self.series.iter().enumerate() {
+                let Some(value) = values[i] else {
+                    if values.iter().any(Option::is_some) {
+                        previous = None;
+                    }
+                    continue;
+                };
+                let p = pt(x_at(second), y_at(value));
+                if let Some((prior, point)) = previous {
+                    if second - prior <= 6 {
+                        ui.cv.line(point, p, color, &Stroke::round(1.45));
+                    }
+                }
+                let radius = if selected == second { 2.6 } else { 1. };
+                ui.cv.fill_ellipse(p, radius, radius, color);
+                previous = Some((second, p));
+            }
+        }
+        for (i, label) in [(0, "−60s"), (30, "−30s"), (60, "0s")] {
+            ui.cv
+                .text(label, rect(x_at(i) - 17., plot.bottom(), 34., 17.), &dim.center());
+        }
+        let hint = if self.series[..60].iter().all(|v| v.iter().all(Option::is_none)) {
+            "No earlier readings in this minute. — unavailable"
+        } else if self.series[60].iter().all(Option::is_none) {
+            "No reading at this second. Hover to inspect earlier samples."
+        } else {
+            "Hover to inspect · Avg excludes the event · — unavailable"
+        };
+        let style = th.text_dim(10.).wrap();
+        let h = ui.cv.measure(&t(hint), &style, r.w).h.ceil().max(14.);
+        ui.cv
+            .text(&t(hint), rect(r.x, plot.bottom() + 18., r.w, h), &style);
+        plot.bottom() + 24. + h
+    }
+}
+
+pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, incident: &Incident) {
+    let e = &incident.event;
     let key = id("hw.log.detail");
     let clip = rect(r.x, r.y + 30., r.w, r.h - 30.);
     ui.scroll_begin(key, clip);
@@ -69,85 +301,47 @@ pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, e: &StrainEvent) {
         ui.cv.text(text, rect(x, *y, w, h), &style);
         *y += h + 4.;
     };
-    let stamp = time::parse_iso(&e.at)
-        .map(time::local_from_unix)
-        .map(|d| {
-            format!(
-                "{:04}-{:02}-{:02}  {:02}:{:02}:{:02}",
-                d.year, d.month, d.day, d.hour, d.minute, d.second
-            )
-        })
-        .unwrap_or_default();
-    line(
-        ui,
-        &mut y,
-        &format!(
-            "{}  {:.0}{}    ·    {}s    ·    Limit {:.0}{}",
-            t(&e.name),
-            e.value,
-            e.unit,
-            e.seconds,
-            e.line,
-            e.unit
-        ),
-        true,
+    let title = if e.key == "win:reboot" {
+        t("Last sample")
+    } else if windows(e) {
+        t(&e.name)
+    } else {
+        format!("{}  {:.0}{}  ·  {}s", t(&e.name), e.value, e.unit, e.seconds)
+    };
+    ui.cv.text(
+        &title,
+        rect(x, y, w - 122., 21.),
+        &th.text(12.).semibold().middle().trim(),
     );
-    line(ui, &mut y, &stamp, false);
+    ui.cv.text(
+        &stamp(e, true),
+        rect(x + w - 122., y, 122., 21.),
+        &th.text_dim(10.).middle().right().trim(),
+    );
+    y += 23.;
+    if incident.series.iter().all(|v| v.iter().all(Option::is_none)) {
+        line(
+            ui,
+            &mut y,
+            &t("No hardware readings were recorded in this minute."),
+            false,
+        );
+    } else {
+        y = incident.chart(ui, th, rect(x, y, w, 0.));
+    }
+    if !windows(e) {
+        line(
+            ui,
+            &mut y,
+            &format!("{}  {:.0}{}  ·  {}s", t("Limit"), e.line, e.unit, e.seconds),
+            true,
+        );
+    } else {
+        line(ui, &mut y, &t(&e.name), true);
+    }
     for c in &e.causes {
         line(ui, &mut y, c, false);
     }
-    if e.before.len() > 1 {
-        line(ui, &mut y, &t("Leading up to the warning"), true);
-        let ry = y;
-        let high = e
-            .before
-            .iter()
-            .filter_map(|s| s.pick(&e.key))
-            .fold(e.line.max(100.), f64::max);
-        let py = |v: f64| ry + 38. * (1. - (v / high).clamp(0., 1.) as f32);
-        ui.cv.line(
-            pt(x, py(e.line)),
-            pt(x + w, py(e.line)),
-            th.ink.a(0.32),
-            &Stroke::new(1.),
-        );
-        let mut prev = None;
-        for (i, sample) in e.before.iter().enumerate() {
-            let p = sample
-                .pick(&e.key)
-                .map(|v| pt(x + w * i as f32 / (e.before.len() - 1) as f32, py(v)));
-            if let Some((a, b)) = prev.zip(p) {
-                ui.cv.line(a, b, th.accent, &Stroke::round(1.8));
-            }
-            prev = p;
-        }
-        y += 44.;
-        let values = e.before.iter().filter_map(|s| s.pick(&e.key));
-        if let Some((f, l)) = values.clone().next().zip(values.last()) {
-            line(
-                ui,
-                &mut y,
-                &format!("{f:.0}{}  →  {l:.0}{}", e.unit, e.unit),
-                false,
-            );
-        }
-    }
-    line(ui, &mut y, &t("At the time"), true);
-    let now = &e.now;
-    let mut facts = vec![
-        format!("CPU {:.0}%", now.cpu),
-        format!("RAM {:.0}%", now.ram),
-    ];
-    for (label, value, unit) in [
-        ("GPU", now.gpu, "%"),
-        ("GPU", now.gpu_temp, "°C"),
-        ("System", now.zone_temp, "°C"),
-    ] {
-        if let Some(v) = value {
-            facts.push(format!("{label} {v:.0}{unit}"));
-        }
-    }
-    line(ui, &mut y, &facts.join("   ·   "), false);
     for (metric, list) in [
         ("CPU", &e.top_cpu),
         ("GPU", &e.top_gpu),
@@ -212,4 +406,65 @@ fn hardware_export_hides_names_and_cached_causes() {
     let text = strain::report(&[anonymized(&e)], "");
     assert!(!text.contains("private"));
     assert!(text.contains("App 1") && text.contains("60%"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(at: i64, cpu: f64) -> strain::StrainSample {
+        strain::StrainSample {
+            at: time::iso_utc(at),
+            cpu,
+            ram: 40.,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn incident_keeps_real_seconds_and_excludes_the_event_from_the_average() {
+        let at = 1_790_000_007;
+        let incident = Incident::new(StrainEvent {
+            at: time::iso_utc(at),
+            before: vec![
+                sample(at - 61, 99.),
+                sample(at - 60, 10.),
+                sample(at - 4, 20.),
+                sample(at - 4, 30.),
+                sample(at, 97.),
+                sample(at + 1, 80.),
+            ],
+            now: sample(at, 95.),
+            ..Default::default()
+        });
+        assert_eq!(incident.series[0][0], Some(10.));
+        assert_eq!(incident.series[60][0], Some(95.));
+        assert_eq!(incident.baseline[..3], [Some(20.), None, Some(40.)]);
+        assert_eq!(incident.nearest(55), 56);
+        assert_eq!(incident.nearest(23), 23);
+        assert_eq!(incident.series[23], [None; 5]);
+    }
+
+    #[test]
+    fn windows_event_between_samples_keeps_missing_data_and_safe_context() {
+        let at = 1_790_000_007;
+        let event = StrainEvent {
+            key: "win:defender".into(),
+            name: "Threat detected".into(),
+            at: time::iso_utc(at),
+            now: sample(at - 1, 14.),
+            causes: vec!["Windows Defender · 1116".into()],
+            foreground: Some("private.exe".into()),
+            ..Default::default()
+        };
+        let safe = anonymized(&event);
+        assert_eq!(summary(&safe), t("Threat detected"));
+        assert_eq!(safe.causes, event.causes);
+        assert!(safe.foreground.is_none());
+        let incident = Incident::new(safe);
+        assert_eq!(incident.nearest(60), 60);
+        assert_eq!(incident.series[60], [None; 5]);
+        assert_eq!(incident.series[59][0], Some(14.));
+        assert_eq!(incident.baseline[0], Some(14.));
+    }
 }

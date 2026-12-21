@@ -3,8 +3,8 @@
 //!
 //! Event driven: a `DeviceWatcher` reports devices and their "connected" flag, and each connected device's own link
 //! (`ConnectionStatusChanged`) is listened to as well, because Windows' device list can keep a Low Energy device
-//! "connected" long after it left. The only timer runs while something is connected: every 20 s (60 s when nobody
-//! looks) each link is asked directly, and every 2 minutes the batteries are read.
+//! "connected" long after it left. While something is connected, every 20 s (60 s when nobody
+//! looks) each link is asked directly, and every 2 minutes the batteries are read. A separate quiet check catches missed connections.
 //!
 //! Everything that talks to a device runs on a lane of its own ("pixo-bt"), so a device that takes its time never
 //! holds back brightness or the radios. The functions in [`link`] (connect, pair, scan) block for seconds: call them
@@ -59,6 +59,8 @@ pub struct BtDevice {
     pub address: u64,
     /// 0..=100 while connected and the device reports one.
     pub battery: Option<u8>,
+    /// True for a successful uncached Battery Service read.
+    pub direct_level: bool,
     /// Bluetooth doesn't say "charging", so it's read from the level: going up means it's on a charger (until it
     /// stops rising for 20 minutes, or drops).
     pub charging: bool,
@@ -75,8 +77,10 @@ impl BtDevice {
     pub fn kind(&self) -> DeviceKind {
         let (c, n) = (self.category.to_lowercase(), self.name.to_lowercase());
         let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-        if c.starts_with("input.gaming") || has(&["controller", "xbox", "dualsense"]) {
+        if c.starts_with("input.gaming") || has(&["controller", "xbox", "dualsense", "dualshock", "gamepad", "joy-con"]) {
             DeviceKind::Controller
+        } else if has(&["pods", "buds", "wf-", "tws", "earphones"]) {
+            DeviceKind::Earbuds
         } else if c.starts_with("audio.headphone") || c.starts_with("audio.headset") || has(&["pods", "buds", "head", "wh-", "wf-", "beats", "ear"]) {
             DeviceKind::Headset
         } else if c.starts_with("audio") || has(&["speaker", "soundbar", "jbl", "boom"]) {
@@ -138,16 +142,17 @@ pub fn merge_transports(devices: &[BtDevice]) -> Vec<BtDevice> {
             let lead = g.iter().min_by_key(|d| (!d.connected, d.low_energy)).copied().unwrap_or(g[0]);
             let mut d = lead.clone();
             d.connected = g.iter().any(|m| m.connected);
-            if d.battery.is_none() {
-                if let Some(m) = g.iter().find(|m| m.connected && m.battery.is_some()) {
-                    d.battery = m.battery;
-                    d.charging = m.charging;
-                }
-            }
+            // Keep classic for audio controls but prefer an uncached reading
+            // from the physical device over a cached Windows node.
+            let source = g.iter().filter(|m| m.connected && matches!(m.battery, Some(0..=100)))
+                .min_by_key(|m| (!m.direct_level, m.low_energy));
+            d.battery = source.and_then(|m| m.battery);
+            d.charging = source.is_some_and(|m| m.charging);
+            d.direct_level = source.is_some_and(|m| m.direct_level);
             d
         })
         .collect();
-    out.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.id.cmp(&b.id)));
     out
 }
 
@@ -190,6 +195,8 @@ struct State {
     watcher: Option<DeviceWatcher>,
     ticking: bool,
     batteries_at: Option<Instant>,
+    last_read: HashMap<String, Instant>,
+    reading: Option<String>,
 }
 
 // A disconnect is not a recharge. Share the latch between classic and LE.
@@ -229,6 +236,7 @@ impl BluetoothService {
     pub fn new(wake: Wake) -> BluetoothService {
         let inner = Arc::new(Inner { wake, s: Mutex::new(State::default()), stopping: AtomicBool::new(false), active: AtomicBool::new(false) });
         let weak = Arc::downgrade(&inner);
+        schedule_recovery(weak.clone());
         worker::slow(0, move || start(weak));
         BluetoothService { inner }
     }
@@ -268,6 +276,9 @@ impl BluetoothService {
                 d.charging = false;
                 changed = true;
             }
+            s.reading = None;
+            s.trend.clear();
+            s.last_read.clear();
             (changed, s.links.drain().map(|l| l.1).collect::<Vec<_>>())
         };
         if !links.is_empty() {
@@ -276,17 +287,6 @@ impl BluetoothService {
         if changed {
             (self.inner.wake)();
         }
-    }
-
-    /// Re-reads every connected device's battery on the worker (the control center opened: a controller's battery is
-    /// fresh whenever you look). Instant.
-    pub fn refresh_batteries(&self) {
-        let weak = Arc::downgrade(&self.inner);
-        worker::slow(0, move || {
-            if let Some(inner) = weak.upgrade() {
-                refresh_batteries(&inner);
-            }
-        });
     }
 
     /// While true (the notch is open) each connected link is checked every 20 s; otherwise every 60 s. Instant.
@@ -405,10 +405,11 @@ fn read_device(d: &DeviceInformation) -> Option<BtDevice> {
         name: d.Name().map(|n| n.to_string()).unwrap_or_default().trim().to_string(),
         connected: p.and_then(|m| prop_bool(m, IS_CONNECTED)).unwrap_or(false),
         category,
-        container: p.and_then(|m| prop(m, CONTAINER)).and_then(|v| v.GetGuid().ok()),
+        container: p.and_then(|m| prop(m, CONTAINER)).and_then(|v| v.GetGuid().ok()).filter(|id| *id != GUID::zeroed()),
         low_energy: id.to_lowercase().starts_with("bluetoothle"),
         address: address_of(&id),
         battery: None,
+        direct_level: false,
         charging: false,
         id,
     })
@@ -430,6 +431,8 @@ fn start(weak: Weak<Inner>) {
                 let (id, connected) = (dev.id.clone(), dev.connected);
                 let ready = {
                     let mut s = inner.lock();
+                    if s.reading.as_ref() == Some(&id) { s.reading = None; }
+                    s.last_read.remove(&id);
                     s.devices.insert(id.clone(), dev);
                     s.ready
                 };
@@ -464,6 +467,9 @@ fn start(weak: Weak<Inner>) {
                 let id = id.to_string();
                 let link = {
                     let mut s = inner.lock();
+                    if s.reading.as_ref() == Some(&id) { s.reading = None; }
+                    s.trend.remove(&id);
+                    s.last_read.remove(&id);
                     s.devices.remove(&id);
                     s.links.remove(&id)
                 };
@@ -526,7 +532,9 @@ fn connection_changed(inner: &Arc<Inner>, id: String, connected: bool) {
         let d = d.clone();
         let link = if connected { None } else { s.links.remove(&id) };
         if !connected {
+            if s.reading.as_ref() == Some(&id) { s.reading = None; }
             s.trend.remove(&id);
+            s.last_read.remove(&id);
         }
         (link, ready && !d.name.is_empty())
     };
@@ -645,6 +653,17 @@ fn keep_ticking(inner: &Arc<Inner>) {
     });
 }
 
+// No scan on Home entry. A missed connection can occur even with zero live
+// links, when keep_ticking is asleep. Only newly connected devices need a read.
+fn schedule_recovery(weak: Weak<Inner>) {
+    worker::slow(90_000, move || {
+        let Some(inner) = weak.upgrade() else { return };
+        if inner.stopping.load(Ordering::SeqCst) { return; }
+        resync(&weak);
+        schedule_recovery(weak);
+    });
+}
+
 fn resync(weak: &Weak<Inner>) {
     let Some(inner) = weak.upgrade() else { return };
     let found = match DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&paired_aqs(), &names(&[IS_CONNECTED, CATEGORY, CONTAINER]), DeviceInformationKind::AssociationEndpoint).and_then(|a| a.get()) {
@@ -659,12 +678,25 @@ fn resync(weak: &Weak<Inner>) {
         let mut gone: Vec<Link> = Vec::new();
         for d in &now {
             match s.devices.get_mut(&d.id) {
-                Some(had) if had.connected == d.connected => continue,
+                Some(had) if had.connected == d.connected => {
+                    // Windows can supply the container and display name after pairing.
+                    if had.container.is_none() && d.container.is_some() {
+                        had.container = d.container;
+                        changed = true;
+                    }
+                    if had.name.is_empty() && !d.name.is_empty() {
+                        had.name.clone_from(&d.name);
+                        changed = true;
+                    }
+                    continue;
+                }
                 Some(had) => {
                     had.connected = d.connected;
                     if !d.connected {
                         had.battery = None;
                         had.charging = false;
+                        s.trend.remove(&d.id);
+                        s.last_read.remove(&d.id);
                         gone.extend(s.links.remove(&d.id));
                     } else {
                         newly.push(d.id.clone());
@@ -683,6 +715,8 @@ fn resync(weak: &Weak<Inner>) {
         let stale: Vec<String> = s.devices.keys().filter(|k| !now.iter().any(|d| d.id == **k)).cloned().collect();
         for id in stale {
             s.devices.remove(&id);
+            s.trend.remove(&id);
+            s.last_read.remove(&id);
             gone.extend(s.links.remove(&id));
             changed = true;
         }
@@ -741,33 +775,55 @@ fn gatt_battery(le: &BluetoothLEDevice) -> Option<u8> {
 fn node_battery(container: &GUID, low_energy: bool) -> Option<u8> {
     let aqs = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
     let nodes = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&aqs, &names(&[BATTERY]), DeviceInformationKind::Device).ok()?.get().ok()?;
-    let mut levels: Vec<(String, i64)> = Vec::new();
+    let mut levels = Vec::new();
     for n in nodes {
-        if let Some(v) = n.Properties().ok().and_then(|m| prop_int(&m, BATTERY)) {
+        if let Some(v @ 0..=100) = n.Properties().ok().and_then(|m| prop_int(&m, BATTERY)) {
             levels.push((n.Id().map(|i| i.to_string().to_uppercase()).unwrap_or_default(), v));
         }
     }
+    select_level(&levels, low_energy)
+}
+
+fn select_level(levels: &[(String, i64)], low_energy: bool) -> Option<u8> {
     // several nodes of one device can carry a level, some of them left over: the node of the transport in use speaks
     // (Low Energy: the device node itself; classic: its hands-free service, which is what reports the battery)
     let want = if low_energy { "BTHLE\\DEV_" } else { "{0000111E-" };
-    let pick = levels.iter().find(|l| l.0.contains(want)).or(levels.first())?;
-    u8::try_from(pick.1).ok().filter(|l| *l <= 100)
+    let valid = || levels.iter().filter(|(_, level)| (0..=100).contains(level));
+    let preferred = valid().any(|(node, _)| node.contains(want));
+    let mut values = valid().filter(|(node, _)| !preferred || node.contains(want)).map(|(_, level)| *level as u8);
+    let first = values.next()?;
+    // Never guess between conflicting nodes of the same priority.
+    values.all(|v| v == first).then_some(first)
+}
+
+// A new connection may fall just before the scheduled sweep. Avoid a second
+// uncached read in that case. Disconnects invalidate the previous timestamp.
+fn battery_due(last: Option<&Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(*at) >= Duration::from_secs(30))
 }
 
 fn refresh_battery(inner: &Arc<Inner>, id: &str) {
     let (container, low_energy, le) = {
-        let s = inner.lock();
+        let mut s = inner.lock();
+        if !battery_due(s.last_read.get(id), Instant::now()) { return; }
         let Some(d) = s.devices.get(id).filter(|d| d.connected) else { return };
         let le = match s.links.get(id) {
             Some(Link::Le(le, _)) => Some(le.clone()),
             _ => None,
         };
-        (d.container, d.low_energy, le)
+        let source = (d.container, d.low_energy, le);
+        // The Bluetooth lane is serial, but watcher callbacks can invalidate
+        // this reading during a disconnect/reconnect on the same device id.
+        s.reading = Some(id.to_owned());
+        source
     };
-    let level = le.as_ref().and_then(gatt_battery).or_else(|| container.and_then(|c| node_battery(&c, low_energy)));
+    let direct = le.as_ref().and_then(gatt_battery);
+    let level = direct.or_else(|| container.and_then(|c| node_battery(&c, low_energy)));
     let (changed, low) = {
         let mut s = inner.lock();
         let now = Instant::now();
+        if s.reading.take().as_deref() != Some(id) { return; }
+        s.last_read.insert(id.to_owned(), now);
         // going up means it's on a charger (until it stops rising for 20 minutes, or drops)
         let charging = match level {
             Some(l) => {
@@ -782,11 +838,12 @@ fn refresh_battery(inner: &Arc<Inner>, id: &str) {
             None => false,
         };
         let Some(d) = s.devices.get_mut(id).filter(|d| d.connected) else { return };
-        if d.battery == level && d.charging == charging {
+        if d.battery == level && d.charging == charging && d.direct_level == direct.is_some() {
             return;
         }
         let level_changed = d.battery != level;
         d.battery = level;
+        d.direct_level = direct.is_some();
         d.charging = charging;
         let d = d.clone();
         if level_changed {
@@ -1187,10 +1244,35 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_sweep_does_not_repeat_a_recent_connection_read() {
+        let now = Instant::now();
+        assert!(battery_due(None, now));
+        assert!(!battery_due(Some(&now), now + Duration::from_secs(29)));
+        assert!(battery_due(Some(&now), now + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn battery_prefers_live_source_and_rejects_invalid_nodes() {
+        let classic = dev("classic", "Pods", true, 1, Some(95));
+        let mut le = dev("BluetoothLE", "Pods", true, 1, Some(42));
+        le.direct_level = true;
+        let merged = merge_transports(&[classic.clone(), le.clone()]);
+        assert_eq!(merged[0].battery, Some(42));
+        assert_eq!(merged[0].id, classic.id);
+        le.connected = false;
+        assert_eq!(merge_transports(&[classic, le])[0].battery, Some(95));
+        let nodes = [(r"BTHLE\DEV_old".into(), 255), ("HID".into(), 0)];
+        assert_eq!(select_level(&nodes, true), Some(0));
+        assert_eq!(select_level(&[("a".into(), 12), ("b".into(), 62)], true), None);
+    }
+
+    #[test]
     fn kinds() {
         let k = |name: &str, cat: &str| BtDevice { name: name.into(), category: cat.into(), ..Default::default() }.kind();
         assert_eq!(k("Xbox Wireless Controller", "Input.Gaming"), DeviceKind::Controller);
         assert_eq!(k("WH-1000XM5", ""), DeviceKind::Headset);
+        assert_eq!(k("AirPods Pro", "Audio.Headphones"), DeviceKind::Earbuds);
+        assert_eq!(k("DualShock 4", ""), DeviceKind::Controller);
         assert_eq!(k("Living room", "Audio.Speaker"), DeviceKind::Speaker);
         assert_eq!(k("iPhone", "Communication.Phone"), DeviceKind::Phone);
         assert_eq!(k("MX Master 3", "Input.Mouse"), DeviceKind::Mouse);

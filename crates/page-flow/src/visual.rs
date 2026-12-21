@@ -57,8 +57,9 @@ impl FlowPage {
             ui.spring_with(id("flow.marker"), self.tab as f32, 0.25, 0.94)
         };
         let tint = hue(th, self.tab);
-        let base = rect(x - 8., y + marker * 48., 90., 43.);
-        pixo_kit::faded_surface(ui, base, tint, 0.20, true);
+        let base = rect(x - 6., y + marker * 48., 86., 43.);
+        ui.cv.fill_rrect(base, 6., tint.a(0.18));
+        ui.cv.stroke_rrect(base, 6., tint.a(0.46), 1.);
         ui.cv
             .fill_rrect(rect(x - 6., base.cy() - 8., 2.5, 16.), 1.25, tint);
         ui.cv
@@ -75,7 +76,7 @@ impl FlowPage {
             let rr = rect(x - 6., y + i as f32 * 48., 86., 43.);
             let key = mix_id(i);
             let hit = ui.interact(key, rr);
-            let hot = ui.fade(pixo_ui::mix(key, 2), hit.hovered, 0.15);
+            let hot = ui.feedback(pixo_ui::mix(key, 2), &hit, 0.78);
             if hit.hovered {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
@@ -88,8 +89,9 @@ impl FlowPage {
             }
             let on = i == self.tab;
             let c = hue(th, i);
-            if !on && hot > 0.01 {
-                pixo_kit::faded_surface(ui, rr, c, hot * 0.13, false);
+            if !on {
+                ui.cv.fill_rrect(rr, 6., c.a(0.064 + hot * 0.09));
+                ui.cv.stroke_rrect(rr, 6., c.a(0.16 + hot * 0.12), 1.);
             }
             let icon = rect(rr.x + 2., rr.y + 4., 24., 35.);
             let size = 14. + if ui.st.reduce_motion { 0. } else { 1.6 * hot };

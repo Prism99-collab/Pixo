@@ -123,7 +123,7 @@ impl Form<'_, '_, '_> {
             if resp.hovered {
                 self.ui.cursor(Cursor::Hand);
             }
-            let hover = self.ui.fade(mix(control, 1), resp.hovered, 0.12);
+            let hover = self.ui.feedback(mix(control, 1), &resp, 0.78);
             fill_shape(self.ui, self.th, b, 10., &sample.body);
             fill_shape(
                 self.ui,
@@ -243,7 +243,7 @@ impl Form<'_, '_, '_> {
             2.,
             self.th.accent,
         );
-        let hover = self.ui.fade(mix(k, 111), res.hovered || res.held, 0.1);
+        let hover = self.ui.feedback(mix(k, 111), &res, 0.78);
         self.ui
             .cv
             .fill_circle(pt(x, b.cy()), 6. + hover, self.th.accent);

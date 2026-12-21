@@ -116,6 +116,8 @@ pub struct PhoneSnapshot {
     pub phone: Option<String>,
     /// Newest first.
     pub items: Vec<PhoneItem>,
+    pub queued: usize,
+    pub skipped: usize,
     /// A file is arriving or leaving right now.
     pub busy: bool,
 }
@@ -161,6 +163,10 @@ struct State {
     qr: Option<Qr>,
     phone: Option<String>,
     items: Vec<PhoneItem>,
+    queue: std::collections::VecDeque<PathBuf>,
+    preparing: bool,
+    epoch: u64,
+    skipped: usize,
     /// The dated-now copies of shared photos and videos: id → (file, the day it was made for).
     fresh: HashMap<String, (PathBuf, (i32, u32, u32))>,
     events: Vec<PhoneEvent>,
@@ -204,6 +210,10 @@ impl PhoneLink {
             qr: None,
             phone: None,
             items: Vec::new(),
+            queue: Default::default(),
+            preparing: false,
+            epoch: 0,
+            skipped: 0,
             fresh: HashMap::new(),
             events: Vec::new(),
             last_activity: Instant::now(),
@@ -286,8 +296,10 @@ impl PhoneLink {
             address: st.address.clone(),
             qr: st.qr.clone(),
             phone: st.phone.clone(),
-            busy: st.busy(),
+            busy: st.busy() || !st.queue.is_empty(),
             items: st.items.clone(),
+            queued: st.queue.len(),
+            skipped: st.skipped,
         }
     }
 
@@ -303,26 +315,20 @@ impl PhoneLink {
         self.inner.refresh_address();
     }
 
-    /// Shares a file with the phone's page. Near-instant (one look at the file; a photo's or video's dated-now copy
-    /// is made on a short-lived thread). `None`: not a file.
+    /// Queue metadata work off the window thread. Media is prepared on demand
+    /// by send_file using the current session's cancellation token.
+    pub fn queue_files(&self, files: Vec<PathBuf>) -> bool {
+        let mut st = lock(&self.inner.state);
+        if st.run.is_none() { return false; }
+        if st.queue.is_empty() { st.skipped = 0; }
+        st.queue.extend(files);
+        drop(st);
+        self.inner.pump()
+    }
+
     pub fn share_file(&self, path: &Path) -> Option<PhoneItem> {
-        let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
-        let item = PhoneItem {
-            id: new_id()?,
-            name: path.file_name()?.to_string_lossy().into_owned(),
-            path: Some(path.to_path_buf()),
-            size: meta.len(),
-            done: true,
-            at: pixo_core::time::now_unix(),
-            ..Default::default()
-        };
+        let item = file_item(path)?;
         self.inner.add_item(item.clone());
-        if is_video(path) || is_photo(path) {
-            let (inner, id) = (self.inner.clone(), item.id.clone());
-            let _ = std::thread::Builder::new().name("pixo-phone-fresh".into()).spawn(move || {
-                let _ = inner.fresh(&id, &AtomicBool::new(false)); // (ready before the phone asks)
-            });
-        }
         Some(item)
     }
 
@@ -340,12 +346,14 @@ impl PhoneLink {
         st.items.retain(|i| i.id != id);
         st.forget(id);
         drop(st);
+        self.inner.pump();
         (self.inner.wake)();
     }
 
     /// Takes every row away (nothing is shared any more). Instant.
     pub fn clear_items(&self) {
         let mut st = lock(&self.inner.state);
+        st.cancel_queue();
         st.items.clear();
         st.forget_all();
         drop(st);
@@ -405,18 +413,81 @@ impl State {
     }
 }
 
+fn file_item(path: &Path) -> Option<PhoneItem> {
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some(PhoneItem {
+        id: new_id()?, name: path.file_name()?.to_string_lossy().into_owned(),
+        path: Some(path.to_owned()), size: meta.len(), done: true,
+        at: pixo_core::time::now_unix(), ..Default::default()
+    })
+}
+
+impl State {
+    fn cancel_queue(&mut self) {
+        self.queue.clear();
+        self.skipped = 0;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    fn recyclable(&self) -> Option<usize> {
+        self.items.iter().rposition(|i| !i.sending &&
+            (i.delivered || (i.incoming && (i.done || i.failed))))
+    }
+
+    fn room(&self) -> bool {
+        self.items.len() < MAX_ITEMS || self.recyclable().is_some()
+    }
+
+    fn insert_item(&mut self, item: PhoneItem) {
+        self.items.insert(0, item);
+        while self.items.len() > MAX_ITEMS {
+            let Some(at) = self.recyclable().filter(|&at| at != 0) else { break };
+            let id = self.items.remove(at).id;
+            self.forget(&id);
+        }
+    }
+}
+
 impl Inner {
     fn add_item(&self, item: PhoneItem) {
-        let mut st = lock(&self.state);
-        st.items.insert(0, item);
-        while st.items.len() > MAX_ITEMS {
-            // the oldest row that isn't moving goes
-            let Some(at) = st.items.iter().rposition(|i| !i.sending && (!i.incoming || i.done || i.failed)) else { break };
-            let id = st.items.remove(at).id;
-            st.forget(&id);
-        }
-        drop(st);
+        lock(&self.state).insert_item(item);
         (self.wake)();
+    }
+
+    fn pump(self: &Arc<Self>) -> bool {
+        let mut st = lock(&self.state);
+        if st.preparing || st.queue.is_empty() || !st.room() { return true; }
+        st.preparing = true;
+        let inner = self.clone();
+        if std::thread::Builder::new().name("pixo-phone-queue".into()).spawn(move || {
+            let mut batch = 0;
+            loop {
+                let (path, epoch) = {
+                    let mut st = lock(&inner.state);
+                    if st.queue.is_empty() || !st.room() || st.run.is_none() {
+                        st.preparing = false;
+                        drop(st);
+                        (inner.wake)();
+                        return;
+                    }
+                    (st.queue[0].clone(), st.epoch)
+                };
+                let item = file_item(&path);
+                let mut st = lock(&inner.state);
+                if epoch != st.epoch || !st.room() { continue; }
+                st.queue.pop_front();
+                if let Some(item) = item { st.insert_item(item); } else { st.skipped += 1; }
+                drop(st);
+                batch += 1;
+                if batch % 16 == 0 { (inner.wake)(); }
+            }
+        }).is_err() {
+            st.preparing = false;
+            st.skipped += st.queue.len();
+            st.queue.clear();
+            return false;
+        }
+        true
     }
 
     fn touch(&self) {
@@ -444,6 +515,7 @@ impl Inner {
         let Some(run) = st.run.take() else { return };
         (st.ip, st.address, st.qr, st.phone) = (None, None, None, None);
         st.forget_all();
+        st.cancel_queue();
         st.event(PhoneEvent::Stopped { idle });
         let (accept, conns) = (st.accept.take(), std::mem::take(&mut st.conns));
         drop(st);
@@ -1221,7 +1293,7 @@ fn serve(inner: &Arc<Inner>, mut stream: TcpStream, peer: IpAddr, run: &Run) {
     }
 }
 
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let mut free = 0u64;
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut free), None, None) }.ok().map(|()| free)
 }
@@ -1335,6 +1407,7 @@ fn send_file(inner: &Arc<Inner>, stream: &mut TcpStream, id: &str, run: &Run) {
             }
         }
         drop(st);
+        if delivered { inner.pump(); }
         (inner.wake)();
     };
     progress(0, true, false);
@@ -1657,6 +1730,42 @@ mod tests {
         assert_eq!(made.len(), photo.len());
         assert_eq!((&made[2..21], &made[21..], fs::read(&src).unwrap() == photo), (&b"2026:12:20 08:09:10"[..], &photo[21..], true));
         assert_eq!(exif_stamp(&pixo_core::time::LocalTime { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, ..Default::default() }), *b"2026:01:02 03:04:05");
+    }
+
+    #[test]
+    fn queued_drop_preserves_pending_shares_and_cancels_on_stop() {
+        let dir = crate::test_dir("phone-queue");
+        let file = dir.join("sample.jpg");
+        fs::write(&file, b"sample").unwrap();
+        let link = PhoneLink::new(pixo_core::no_wake(), None);
+        // Local state only. No listener, no transfer and no real phone.
+        lock(&link.inner.state).run = Some(Arc::new(Run {
+            stop: AtomicBool::new(false), port: 0, token: String::new(),
+        }));
+        let wait = || {
+            let until = Instant::now() + Duration::from_secs(5);
+            while lock(&link.inner.state).preparing {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert!(link.queue_files(vec![dir.join("missing")]));
+        assert!(link.queue_files(vec![file.clone(); 250]));
+        wait();
+        let before = link.snapshot();
+        assert_eq!((before.items.len(), before.queued), (200, 50));
+        let oldest = before.items.last().unwrap().id.clone();
+        link.remove_item(&before.items[0].id);
+        wait();
+        assert_eq!(link.snapshot().queued, 49);
+        assert_eq!(link.snapshot().items.last().unwrap().id, oldest);
+        lock(&link.inner.state).items[2].delivered = true;
+        assert!(link.inner.pump());
+        wait();
+        assert_eq!(link.snapshot().queued, 48);
+        link.stop();
+        assert_eq!(link.snapshot().queued, 0);
+        assert!(file.exists());
     }
 
     #[test]

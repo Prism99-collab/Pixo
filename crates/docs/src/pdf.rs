@@ -1443,7 +1443,7 @@ fn glyph_char(name: &str) -> Option<char> {
     if let Some(c) = in_row(ASCII_GLYPHS, 0x20).or_else(|| in_row(LATIN_GLYPHS, 0xA1)).or_else(|| OTHER_GLYPHS.iter().find(|(n, _)| *n == name).map(|&(_, c)| c)) {
         return Some(c);
     }
-    let hex = name.strip_prefix("uni").filter(|h| h.len() >= 4).map(|h| &h[..4]).or_else(|| name.strip_prefix('u').filter(|h| (4..=6).contains(&h.len())))?;
+    let hex = name.strip_prefix("uni").and_then(|h| h.get(..4)).or_else(|| name.strip_prefix('u').filter(|h| (4..=6).contains(&h.len())))?;
     u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
 }
 
@@ -1595,6 +1595,14 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_guard_non_ascii_glyph_names() {
+        // PDF names pass through from_utf8_lossy and can contain a replacement
+        // character spanning the fourth byte of a "uni" code.
+        assert_eq!(glyph_char("uni123\u{fffd}"), None);
+        assert_eq!(glyph_char("uni20AC0301"), Some('\u{20ac}'));
+    }
 
     fn lex_all(s: &[u8]) -> Vec<Obj> {
         let budget = std::cell::Cell::new(1000);

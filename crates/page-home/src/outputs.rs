@@ -3,7 +3,7 @@
 
 use pixo_core::loc::t;
 use pixo_kit::theme::{NEON_CYAN, NEON_YELLOW};
-use pixo_kit::{accent_fill, capsule_shell, row_button, slider, sys, Cx, SliderLook, Tone};
+use pixo_kit::{accent_fill, row_button, slider, sys, Cx, SliderLook};
 use pixo_ui::{id, mix, rect, rgb, stop, Color, Cursor, Paint, Rect, Stroke, TextStyle, Ui};
 
 use crate::{words, HomePage};
@@ -66,20 +66,25 @@ impl HomePage {
         // ── the tabs
         let tabs = [("\u{E7F5}", "Output"), ("\u{E720}", "Input"), ("\u{E9E9}", "Apps")];
         let mut x = area.x + 6.0;
+        let strip = rect(x, area.y + 2., area.w - 12., 24.);
+        let wheel = pixo_kit::wheel_selection(ui, id("home.out.tabs"), strip, tabs.len(), self.dev_tab as usize);
+        let tabs_motion = pixo_kit::TabStrip::new(id("home.out.tabs"), strip, self.dev_tab as usize);
         for (i, (glyph, name)) in tabs.iter().enumerate() {
             let label = t(name);
             let st = th.text(11.5).middle();
             let w = (ui.cv.measure(&label, &st, f32::INFINITY).w + 24.0 + 18.0).ceil();
             let r = rect(x, area.y + 2.0, w, 24.0);
             let on = self.dev_tab == i as u8;
-            let resp = capsule_shell(ui, th, mix(id("home.out.tab"), i as u64), r, if on { Tone::Selected } else { Tone::Plain });
+            let resp = ui.interact(mix(id("home.out.tab"), i as u64), r);
+            if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
             let tint = pixo_kit::tab_tint(th, i);
-            pixo_kit::tab_mark(ui, r, tint, on, if resp.hovered { 1. } else { 0. });
+            tabs_motion.draw(ui, i, r, tint, if resp.hovered { 1. } else { 0. });
             let ink = if on { th.ink } else { th.ink.mix(tint, 0.3) };
             ui.cv.text(glyph, rect(r.x + 12.0, r.y, 12.0, 24.0), &TextStyle::icon(12.0, ink));
             ui.cv.text(&label, rect(r.x + 30.0, r.y, w - 36.0, 24.0), &if on { st.semibold().color(ink) } else { st.color(ink) });
-            if resp.clicked && !on {
+            if (resp.clicked || wheel == Some(i)) && !on {
                 self.dev_tab = i as u8;
+                ui.animate();
                 self.mix_order.clear();
                 ui.st.scroll(id("home.out.scroll")).jump(0.0);
                 pixo_sound::play("Tap");

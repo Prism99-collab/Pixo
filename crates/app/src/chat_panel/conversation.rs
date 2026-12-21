@@ -2,7 +2,65 @@ use super::*;
 use pixo_kit::{circle_button, fill_shape, stroke_shape};
 use pixo_ui::{EditStyle, TextStyle};
 
+#[derive(Default)]
+pub(super) struct Layout {
+    session: u64,
+    width: f32,
+    font: String,
+    total: f32,
+    indexed: usize,
+    replies: usize,
+    last_reply: Option<usize>,
+    rows: Vec<Measured>,
+}
+
+#[derive(Default)]
+struct Measured {
+    message: usize,
+    reply: usize,
+    top: f32,
+    height: f32,
+    meta: Option<String>,
+    sources: Vec<(String, String)>,
+}
+
+impl Layout {
+    // Message numbers and renderer slots differ because hidden tool messages
+    // and user prompts do not occupy Markdown slots.
+    fn index(&mut self, messages: &[serde_json::Value]) {
+        for (message, m) in messages.iter().enumerate().skip(self.indexed) {
+            if assistant::visible_text(m).is_none() {
+                continue;
+            }
+            self.rows.push(Measured { message, reply: self.replies, ..Default::default() });
+            if m["role"] == "assistant" {
+                self.last_reply = Some(self.rows.len() - 1);
+                self.replies += 1;
+            }
+        }
+        self.indexed = messages.len();
+    }
+
+    fn first_visible(&self, scroll: f32) -> usize {
+        self.rows.partition_point(|row| row.top + row.height + 6. < scroll)
+    }
+}
+
 impl ChatPanel {
+    // Replacements can have the same ID, timestamp and length after a retry.
+    // Preserve the measured prefix only for a genuine append.
+    pub(super) fn replace_transcript(&mut self, chat: Option<ChatSession>) {
+        let append = self.chat.as_ref().zip(chat.as_ref()).is_some_and(|(old, new)| {
+            old.id == new.id && new.messages.starts_with(&old.messages)
+        });
+        if !append {
+            self.layout = Layout::default();
+            self.rich.truncate(0);
+            self.trail_open.clear();
+        }
+        self.chat = chat;
+    }
+
     pub(super) fn last_answer(&self) -> Option<&str> {
         self.chat
             .as_ref()?
@@ -20,8 +78,7 @@ impl ChatPanel {
         self.dock.sheet = Sheet::None;
         self.attachment = Default::default();
         self.selection = Default::default();
-        self.chat = None;
-        self.rich.truncate(0);
+        self.replace_transcript(None);
         self.error.clear();
         self.appeared = None;
         self.prompt.clear();
@@ -29,11 +86,7 @@ impl ChatPanel {
         ui.set_focus(id("chat.prompt"));
         cx.cmds
             .extend([Cmd::WantKeyboard(true), Cmd::HoldOpen(true)]);
-        self.recent = if cx.settings.ai_history {
-            chat_store::recent(32)
-        } else {
-            Vec::new()
-        };
+        self.request_recent(cx.settings.ai_history);
     }
     pub(super) fn history(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
@@ -139,6 +192,9 @@ impl ChatPanel {
             {
                 if let Some(chat) = chat_store::load(&c.id) {
                     self.attachment = Default::default();
+                    self.layout = Layout::default();
+                    self.rich.truncate(0);
+                    self.trail_open.clear();
                     self.chat = Some(chat);
                 } else {
                     self.error = t("Could not read this chat");
@@ -220,7 +276,7 @@ impl ChatPanel {
             self.recent.retain(|c| c.id != key);
             self.history_search.reset();
             if self.chat.as_ref().is_some_and(|c| c.id == key) {
-                self.chat = None;
+                self.replace_transcript(None);
             }
             self.dock.armed = None;
             ui.animate();
@@ -331,18 +387,28 @@ impl ChatPanel {
         // Read after consuming this frame's wheel, before the new content height.
         // A reply arriving during a scroll must not pull the reader to the end.
         let follow = ui.st.scroll(key).at_bottom();
-        let mut y = r.y + 6.;
-        let mut last = 0.;
-        let mut reply_index = 0;
+        let scroll = ui.st.scroll(key).y;
         let rich = &mut self.rich;
         let mut picked = None;
         let pending = self.pending.is_some();
         let speaking = self.voice.speaking();
-        let latest = self.chat.as_ref().and_then(|chat| {
-            chat.messages
-                .iter()
-                .rposition(|m| m["role"] == "assistant" && assistant::visible_text(m).is_some())
-        });
+        let session = self.chat.as_ref().map_or(0, |c| id(&c.id));
+        let messages = self.chat.as_ref().map_or(&[][..], |chat| chat.messages.as_slice());
+        let layout = &mut self.layout;
+        if layout.session != session || layout.width != r.w || layout.font != cx.settings.notch_font
+            || layout.indexed > messages.len()
+        {
+            if layout.session != session {
+                rich.truncate(0);
+            } else if layout.font != cx.settings.notch_font {
+                rich.reset_measurements();
+            }
+            *layout = Layout { session, width: r.w, font: cx.settings.notch_font.clone(), ..Default::default() };
+        }
+        let first = layout.first_visible(scroll);
+        let measured_count = layout.rows.len();
+        layout.index(messages);
+        let latest = layout.last_reply.map(|i| layout.rows[i].message);
         let face = &mut self.face;
         if cx.settings.notch_face {
             let completed = self.jump_to_reply && self.prompt.is_empty() && latest.is_some();
@@ -370,9 +436,10 @@ impl ChatPanel {
                     .text("\u{E945}", dot, &TextStyle::icon(13., th.accent));
             }
         };
-        let session = self.chat.as_ref().map_or(0, |c| id(&c.id));
         let opened = &mut self.trail_open;
-        let mut row = |ui: &mut Ui, user: bool, text: &str, number: Option<usize>, meta: Option<String>, sources: &[(String, String)]| {
+        let mut draw_row = |ui: &mut Ui, y: f32, user: bool, text: &str, number: Option<usize>, measured: &Measured| {
+            let meta = measured.meta.as_deref();
+            let sources = &measured.sources;
             // The offset changes only the paint transform. Never animate measured
             // heights or the scroll range while a response is streaming.
             let turn = number.unwrap_or(usize::MAX - usize::from(user));
@@ -397,7 +464,6 @@ impl ChatPanel {
                 }
                 b
             } else {
-                last = y - r.y;
                 let header = rect(r.x + 2., y, r.w - 16., 24.);
                 if ui.visible(header) {
                     avatar(ui, rect(header.x, y + 1., 22., 22.), number);
@@ -449,8 +515,7 @@ impl ChatPanel {
                             opened.remove(&trail_key);
                         }
                     }
-                    let index = reply_index;
-                    reply_index += 1;
+                    let index = measured.reply;
                     rich.draw(ui, th, index, body, area).unwrap_or_else(|| plain(ui, body, area))
                 } else {
                     let (steps, words) = trail::live(text);
@@ -485,39 +550,53 @@ impl ChatPanel {
             }
             ui.pop();
             ui.pop();
-            y = b.bottom() + if user { 9. } else { 14. };
+            b.h
         };
-        if let Some(chat) = &self.chat {
-            for (number, m) in chat.messages.iter().enumerate() {
-                let Some(role @ ("assistant" | "user")) = m["role"].as_str() else {
-                    continue;
-                };
-                if let Some(text) = assistant::visible_text(m) {
-                    let sources: Vec<(String, String)> = serde_json::from_value(m["sources"].clone()).unwrap_or_default();
-                    row(ui, role == "user", text, Some(number), assistant::meta(m), &sources);
+        // Binary search the previous frame's offsets, then visit only the
+        // viewport. On a resize or append also measure the new tail once.
+        let mut top = layout.rows.get(first).filter(|_| first < measured_count)
+            .map_or(layout.total.max(6.), |row| row.top);
+        let mut index = first;
+        while index < layout.rows.len() {
+            let row = &mut layout.rows[index];
+            if index < measured_count && top > scroll + r.h + 6. && top == row.top {
+                // The suffix did not shift. Jump straight to the new rows.
+                index = measured_count;
+                top = layout.total;
+                continue;
+            }
+            let fresh = index >= measured_count;
+            index += 1;
+            let m = &messages[row.message];
+            let user = m["role"] == "user";
+            row.top = top;
+            if fresh || top <= scroll + r.h + 6. {
+                let text = assistant::visible_text(m).unwrap_or_default();
+                if fresh || row.message >= 2048 {
+                    row.meta = assistant::meta(m);
+                    row.sources = serde_json::from_value(m["sources"].clone()).unwrap_or_default();
+                }
+                row.height = draw_row(ui, r.y + top, user, text, Some(row.message), row);
+                if row.message >= 2048 {
+                    row.meta = None;
+                    row.sources = Vec::new();
                 }
             }
+            top += row.height + if user { 9. } else { 14. };
         }
-        let pending = self.pending.is_some();
-        if pending {
-            if let Some(submitted) = self.pending.as_ref().and_then(|p| p.submitted.as_deref()) {
-                row(ui, true, submitted, None, None, &[]);
+        layout.total = top;
+        let mut total = top;
+        let mut last = layout.last_reply.map_or(0., |i| layout.rows[i].top);
+        if let Some(job) = &self.pending {
+            let scratch = Measured::default();
+            if let Some(submitted) = job.submitted.as_deref() {
+                total += draw_row(ui, r.y + total, true, submitted, None, &scratch) + 9.;
             }
-            row(
-                ui,
-                false,
-                if self.partial.is_empty() {
-                    "…"
-                } else {
-                    &self.partial
-                },
-                None,
-                None,
-                &[],
-            );
+            last = total;
+            let text = if self.partial.is_empty() { "…" } else { &self.partial };
+            total += draw_row(ui, r.y + total, false, text, None, &scratch) + 14.;
         }
-        rich.truncate(reply_index);
-        let total = y - r.y;
+        rich.truncate(layout.replies);
         ui.scroll_end(key, r, total, &th.dim.into());
         if let Some((index, action)) = picked {
             self.message_action(ui, cx, index, action);
@@ -540,5 +619,54 @@ impl ChatPanel {
             ui.st.scroll(key).go(total);
             ui.animate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcript_index_skips_hidden_turns_and_keeps_original_action_numbers() {
+        let messages = [
+            json!({"role":"system","content":"rules"}),
+            json!({"role":"user","content":"hello"}),
+            json!({"role":"assistant","auto":true,"content":"internal"}),
+            json!({"role":"assistant","content":"first"}),
+            json!({"role":"user","content":"next"}),
+            json!({"role":"assistant","content":"second"}),
+        ];
+        let mut layout = Layout::default();
+        layout.index(&messages[..4]);
+        assert_eq!(layout.last_reply, Some(1));
+        layout.index(&messages);
+        layout.index(&messages);
+        assert_eq!(layout.rows.iter().map(|r| (r.message, r.reply)).collect::<Vec<_>>(),
+            [(1, 0), (3, 0), (4, 1), (5, 1)]);
+        assert_eq!(layout.last_reply, Some(3));
+        for (i, row) in layout.rows.iter_mut().enumerate() {
+            row.top = 6. + i as f32 * 50.;
+            row.height = 36.;
+        }
+        assert_eq!(layout.first_visible(0.), 0);
+        assert_eq!(layout.first_visible(98.), 1);
+        assert_eq!(layout.first_visible(99.), 2);
+        assert_eq!(layout.first_visible(200.), 4);
+    }
+
+    #[test]
+    fn transcript_retry_invalidates_even_in_the_same_second() {
+        let mut panel = ChatPanel::default();
+        let mut chat = ChatSession::new();
+        chat.messages.push(json!({"role":"user","content":"hi"}));
+        panel.replace_transcript(Some(chat.clone()));
+        panel.layout.index(&chat.messages);
+        chat.messages.push(json!({"role":"assistant","content":"hello"}));
+        panel.replace_transcript(Some(chat.clone()));
+        assert_eq!(panel.layout.rows.len(), 1);
+        panel.layout.index(&chat.messages);
+        chat.messages[1]["content"] = json!("different answer");
+        panel.replace_transcript(Some(chat));
+        assert!(panel.layout.rows.is_empty());
     }
 }

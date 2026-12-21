@@ -58,13 +58,28 @@ pub fn split(devices: &[DeviceBattery], fit: usize) -> (Vec<DeviceBattery>, Vec<
     (ordered, rest)
 }
 
+fn capacity(room: f32) -> usize {
+    ((room + 4.) / (SIZE + 4.)) as usize
+}
+
 /// Draws the rings from `at` (left edge, vertical middle) in at most `room` pixels. Returns the width used.
 pub fn device_rings(ui: &mut Ui, th: &Theme, at: Point, room: f32, devices: &[DeviceBattery]) -> f32 {
     if devices.is_empty() {
         return 0.0;
     }
-    let fit = ((room / 22.0) as usize).clamp(1, 4);
-    let (shown, rest) = split(devices, fit);
+    let fit = capacity(room);
+    if fit == 0 { return 0.; }
+    // Avoid copying every device name every animation frame. Rank readings
+    // only when the row actually overflows.
+    let ranked;
+    let (shown, rest) = if devices.len() <= fit {
+        (devices, &devices[..0])
+    } else if fit == 1 {
+        (&devices[..0], devices)
+    } else {
+        ranked = split(devices, fit);
+        (ranked.0.as_slice(), ranked.1.as_slice())
+    };
     let mut x = at.x;
     for (i, d) in shown.iter().enumerate() {
         let live = live(d);
@@ -103,8 +118,11 @@ pub fn device_rings(ui: &mut Ui, th: &Theme, at: Point, room: f32, devices: &[De
             let text = format!("{}%", d.level.unwrap_or(0));
             let st = th.number(11.0).color(th.c(sys::RED)).middle();
             let tw = ui.cv.measure(&text, &st, f32::INFINITY).w.ceil();
-            ui.cv.text(&text, rect(x + SIZE + 3.0, at.y - 9.0, tw + 1.0, 18.0), &st);
-            w += 3.0 + tw;
+            let remaining = shown.len() - i - 1 + usize::from(!rest.is_empty());
+            if x + SIZE + 3. + tw + remaining as f32 * (SIZE + 4.) <= at.x + room {
+                ui.cv.text(&text, rect(x + SIZE + 3.0, at.y - 9.0, tw + 1.0, 18.0), &st);
+                w += 3.0 + tw;
+            }
         }
         let hit = rect(x - 2.0, at.y - 11.0, w + 4.0, 22.0);
         let resp = ui.interact(mix(id("home.ring"), i as u64), hit);
@@ -114,14 +132,14 @@ pub fn device_rings(ui: &mut Ui, th: &Theme, at: Point, room: f32, devices: &[De
     if !rest.is_empty() {
         let text = format!("+{}", rest.len());
         let st = th.text(10.0).semibold().color(th.ink.fade(0.85)).center().middle();
-        let w = (ui.cv.measure(&text, &st, f32::INFINITY).w + 9.0).ceil().max(SIZE);
+        let w = (ui.cv.measure(&text, &st, f32::INFINITY).w + 9.0).ceil().max(SIZE).min(at.x + room - x);
         let b = rect(x, at.y - SIZE / 2.0, w, SIZE);
         let rad = if th.is_neon() { 0.0 } else { SIZE / 2.0 };
         ui.cv.fill_rrect(b, rad, th.ink.a(0.12));
         ui.cv.stroke_rrect(b, rad, th.ink.a(0.15), 1.0);
-        ui.cv.text(&text, b, &st);
+        ui.cv.text(&text, b, &st.trim());
         let resp = ui.interact(id("home.ring.more"), b);
-        let lines: Vec<String> = rest.iter().map(|d| format!("{} · {}", d.name, d.level.map(|l| format!("{l}%")).unwrap_or_else(|| "--".into()))).collect();
+        let lines: Vec<String> = rest.iter().map(hint).collect();
         ui.tip(&resp, b, &lines.join("\n"));
         x += w + 4.0;
     }
@@ -158,6 +176,14 @@ mod tests {
 
     fn dev(name: &str, level: Option<u8>, state: BatteryState, charging: bool) -> DeviceBattery {
         DeviceBattery { kind: DeviceKind::Mouse, name: name.into(), level, charging, state, at: None }
+    }
+
+    #[test]
+    fn capacity_tracks_available_header_space() {
+        assert_eq!(capacity(16.), 0);
+        assert_eq!(capacity(17.), 1);
+        assert_eq!(capacity(100.), 4);
+        assert_eq!(capacity(101.), 5);
     }
 
     #[test]

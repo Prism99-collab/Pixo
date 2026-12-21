@@ -223,6 +223,13 @@ pub fn safe_relative(name: &str) -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
+/// The file's "where it came from" stream (Windows' Mark of the Web).
+fn zone_of(path: &Path) -> std::path::PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(":Zone.Identifier");
+    s.into()
+}
+
 /// Unpacks every entry of `zip` into the folder `dest` (made if missing). Every name is checked before anything is
 /// written: one entry pointing outside refuses the whole zip. Returns how many files were written.
 pub fn extract_all(zip: &Path, dest: &Path, stop: &dyn Fn() -> bool) -> Result<u64, ZipError> {
@@ -235,6 +242,13 @@ pub fn extract_all(zip: &Path, dest: &Path, stop: &dyn Fn() -> bool) -> Result<u
             return Err(ZipError::Locked);
         }
     }
+    // a few MB that unpack to more than the disk holds (entries can share their data) is refused up front
+    let total = entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
+    if crate::phone_link::free_space(dest.ancestors().find(|d| d.exists()).unwrap_or(dest)).is_some_and(|free| total > free) {
+        return Err(ZipError::Io("not enough free space to unpack it".into()));
+    }
+    // a zip that came from the internet hands its mark on to what's inside (as Explorer does)
+    let mark = fs::read(zone_of(zip)).ok();
     fs::create_dir_all(dest).map_err(io)?;
     let mut files = 0;
     for (e, target) in entries.iter().zip(&targets) {
@@ -250,6 +264,9 @@ pub fn extract_all(zip: &Path, dest: &Path, stop: &dyn Fn() -> bool) -> Result<u
         }
         let mut out = File::create_new(target).map_err(io)?;
         reader.extract(e, &mut out, stop)?;
+        if let Some(mark) = &mark {
+            let _ = fs::write(zone_of(target), mark);
+        }
         files += 1;
     }
     Ok(files)

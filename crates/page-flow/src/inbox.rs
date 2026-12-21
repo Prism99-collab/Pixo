@@ -4,6 +4,31 @@ use pixo_notify::{
     text::{initials, sense},
 };
 use std::collections::HashSet;
+// Let longer translated replies borrow spare space from the shorter ones.
+fn reply_widths(width: f32, needed: [f32; 3]) -> [f32; 3] {
+    let equal = (width - 8.) / 3.;
+    let spare = needed.map(|w| (equal - w.max(equal * 0.65)).max(0.));
+    let need = needed.map(|w| (w - equal).max(0.));
+    let available = spare.iter().sum::<f32>();
+    let total = need.iter().sum::<f32>();
+    if available == 0. || total == 0. {
+        return [equal; 3];
+    }
+    let shift = available.min(total);
+    std::array::from_fn(|i| equal + shift * (need[i] / total - spare[i] / available))
+}
+
+#[test]
+fn longer_replies_borrow_room_without_overlapping() {
+    for width in [268., 323., 395.] {
+        let sizes = reply_widths(width, [25., 190., 80.]);
+        assert!(sizes.iter().sum::<f32>() + 8. <= width + 0.001);
+        assert!(sizes[1] > width / 3.);
+        assert!(sizes[0] > 48.);
+    }
+    assert_eq!(reply_widths(323., [23., 68., 60.]), [105.; 3]);
+}
+
 fn key(e: &Entry) -> String {
     if pixo_notify::discord::is_row(&e.id){return e.id.clone();}
     let source = sense(&e.app, &e.title, &e.body, &e.title, &e.body, None);
@@ -77,8 +102,24 @@ impl FlowPage {
         if let Some(h) = &self.history {
             let current=self.detail.as_deref().filter(|id|pixo_notify::discord::is_row(id))
                 .and_then(|id|self.entries.iter().find(|e|e.id==id)).cloned();
-            self.history_stamp = h.stamp();
-            self.entries = h.recent();
+            self.entries.truncate(self.history_stamp.map_or(0, |(_, n)| n));
+            let (reset, added) = h.flow_delta(&mut self.history_stamp);
+            let now = now_unix();
+            if reset {
+                self.entries = added;
+                self.saved_threads = threads(&self.entries, s, now).into_iter()
+                    .map(|i| (i, key(&self.entries[i]))).collect();
+            } else if !added.is_empty() {
+                let n = added.len();
+                let mut heads: Vec<_> = threads(&added, s, now).into_iter()
+                    .map(|i| (i, key(&added[i]))).collect();
+                let replaced: HashSet<_> = heads.iter().map(|(_, k)| k.clone()).collect();
+                heads.extend(self.saved_threads.drain(..)
+                    .filter(|(_, k)| !replaced.contains(k)).map(|(i, k)| (i + n, k)));
+                self.saved_threads = heads;
+                self.entries.splice(..0, added);
+            }
+            let saved = self.entries.len();
             if let Some(n)=&self.notifications {
                 let (revision,mut live)=n.unread_dms();
                 self.dm_revision=revision;
@@ -100,8 +141,22 @@ impl FlowPage {
                         e.at_ms >= row.at_ms - 30_000 && from_person(e)));
                 self.entries.extend(live);
             }
-            self.waiting = h.waiting();
-            self.thread_indices = threads(&self.entries, s, now_unix());
+            if self.tab == 3 && self.filter != 0 {
+                self.waiting = h.waiting();
+            }
+            // Reuse the cached conversation keys. Only live rows need fresh parsing.
+            let cutoff = (now - 3 * 86400) * 1000;
+            self.saved_threads.retain(|(i, _)| self.entries[*i].at_ms >= cutoff);
+            self.thread_indices.clear();
+            self.thread_indices.extend(self.saved_threads.iter().filter_map(|(i, k)| {
+                let cleared = s.chats_cleared.get(k).and_then(|v| parse_at(v));
+                (!cleared.is_some_and(|v| v >= self.entries[*i].at_ms)).then_some(*i)
+            }));
+            if saved < self.entries.len() {
+                let live = threads(&self.entries[saved..], s, now);
+                self.thread_indices.extend(live.into_iter().map(|i| saved + i));
+                self.thread_indices.sort_by_key(|&i| std::cmp::Reverse(self.entries[i].at_ms));
+            }
 
             // Rebind the detail by identity, never by its previous list position.
             // A removed/expired conversation must not expose its draft to a
@@ -230,14 +285,18 @@ impl FlowPage {
                     .collect();
                 items.sort_by_key(|e| std::cmp::Reverse(e.at_ms));
                 let body = items.into_iter().take(6).map(|e| e.body.as_str()).rev().collect::<Vec<_>>().join("\n");
-                body_view(ui, th, at(0., 47., 323., 67.), &body, &entry.id);
+                body_view(&mut self.body_id, ui, th, at(0., 47., 323., 67.), &body, &entry.id);
                 let prompts = if entry.body.contains('?') {
                     ["Yes", "Let me check", "Not yet"]
                 } else {
                     ["Thanks!", "Got it", "Sounds good"]
                 };
-                for (i, s) in prompts.iter().enumerate() {
-                    if button(ui, th, at(i as f32 * 109., 122., 105., 24.), s, Tone::Plain) {
+                let widths = reply_widths(r.w, prompts.map(|s| pixo_kit::capsule_width(ui, th, &t(s))));
+                let mut x = 0.;
+                for (s, width) in prompts.into_iter().zip(widths) {
+                    let area = at(x, 122., width, 24.);
+                    x += width + 4.;
+                    if button(ui, th, area, s, Tone::Plain) {
                         self.focus_reply = true;
                         self.reply = t(s)
                     }
@@ -343,7 +402,7 @@ impl FlowPage {
                     }
                 }
             } else {
-                body_view(ui, th, at(0., 48., 323., 96.), &entry.body, &entry.id);
+                body_view(&mut self.body_id, ui, th, at(0., 48., 323., 96.), &entry.body, &entry.id);
                 if let Some(h) = &self.history {
                     if button(ui, th, at(0., 155., 72., 26.), "Done", Tone::Accent) {
                         h.done(&entry.id);
@@ -428,6 +487,9 @@ impl FlowPage {
             self.filter,
         ) {
             self.filter = n;
+            if n != 0 {
+                if let Some(h) = &self.history { self.waiting = h.waiting(); }
+            }
             self.results_dirty = true;
             self.offset = 0
         }
@@ -573,10 +635,14 @@ impl FlowPage {
         }
     }
 }
-fn body_view(ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str) {
+fn body_view(previous: &mut String, ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str) {
     let style = th.text(12.).wrap();
     let height = ui.cv.measure(s, &style, r.w - 10.).h.ceil();
-    let sc = id(&format!("flow.body{key}"));
+    let sc = id("flow.body");
+    if previous != key {
+        key.clone_into(previous);
+        ui.st.scroll(sc).jump(0.);
+    }
     ui.scroll_begin(sc, r);
     ui.cv.text(s, rect(r.x, r.y, r.w - 10., height), &style);
     ui.scroll_end(sc, r, height, &th.accent.into());
@@ -584,6 +650,33 @@ fn body_view(ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appended_messages_preserve_the_reply_target() {
+        let dir = std::env::temp_dir().join(format!("pixo-flow-delta-{}", std::process::id()));
+        let h = Arc::new(History::in_folder(&dir));
+        let mut page = FlowPage::default().with_history(h.clone());
+        let settings = Settings::default();
+        let now = now_unix() * 1000;
+        assert!(h.add(now - 3000, "Discord", "Sam", "hello"));
+        page.refresh(&settings);
+        let original = page.entries[0].id.clone();
+        assert!(page.open_reply(&original));
+        page.reply = "Sam only".into();
+        assert!(h.add(now - 1000, "Discord", "Alex", "hi"));
+        page.refresh(&settings);
+        assert_eq!(page.thread_indices, threads(&page.entries, &settings, now_unix()));
+        assert_eq!(page.detail.as_deref(), Some(original.as_str()));
+        assert_eq!(page.reply, "Sam only");
+        assert!(h.add(now, "Discord", "Sam", "hello again"));
+        page.refresh(&settings);
+        assert_eq!(page.thread_indices, threads(&page.entries, &settings, now_unix()));
+        assert_eq!(page.reply, "Sam only");
+        h.clear();
+        page.refresh(&settings);
+        assert!(page.detail.is_none() && page.reply.is_empty());
+        assert!(h.flush(3000));
+    }
+
     #[test]
     fn same_channel_different_servers() {
         let mut e = Entry {

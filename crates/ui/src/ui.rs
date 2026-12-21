@@ -321,6 +321,12 @@ impl UiState {
         self.hot
     }
 
+    /// Use after drawing the controls. Unlike hot(), this includes a press
+    /// that arrived before the pointer had a chance to hover for a frame.
+    pub fn pointer_claimed(&self) -> bool {
+        self.hot_next != 0 || self.active != 0
+    }
+
     /// Nothing is pressed, hovered or focused any more (the window closed or lost the pointer).
     pub fn release_all(&mut self) {
         self.active = 0;
@@ -381,13 +387,19 @@ pub struct Ui<'a, 'g> {
     disabled: bool,
 }
 
+// Preserve elapsed time through short frame drops. Bound the catch-up
+// after a stall, and never apply time spent idle to a new interaction.
+fn frame_delta(animating: bool, elapsed: f32) -> f32 {
+    if animating { elapsed.clamp(1. / 400., 1. / 15.) } else { 1. / 120. }
+}
+
 impl<'a, 'g> Ui<'a, 'g> {
     /// Starts a frame. `time` is seconds since the app started.
     pub fn begin(cv: Canvas<'g>, input: &'a mut Input, st: &'a mut UiState, time: f64) -> Ui<'a, 'g> {
         input.direct_frame(st.hot_next, time);
         let since = (time - st.time) as f32;
         // after a rest the gap is long: motion starts from a normal frame, not a jump
-        st.dt = if st.animating { since.clamp(1.0 / 400.0, 1.0 / 30.0) } else { 1.0 / 120.0 };
+        st.dt = frame_delta(st.animating, since);
         st.time = time;
         st.frame += 1;
         st.control_cue = None;
@@ -789,25 +801,28 @@ impl<'a, 'g> Ui<'a, 'g> {
     /// A transient highlight with no retained state for untouched controls.
     /// A quick click can contain both edges in one frame.
     pub fn feedback(&mut self, id: Id, r: &Response, hover: f32) -> f32 {
-        let (level, seconds) = if r.held || r.pressed {
-            (1., 0.065)
+        let (level, response) = if r.held || r.pressed {
+            (1., 0.060)
         } else if r.hovered {
             (hover, 0.115)
         } else {
-            (0., 0.165)
+            (0., 0.155)
         };
+        let key = mix(id, 0xfeed_bac0);
         if self.st.reduce_motion {
-            self.st.tweens.remove(&id);
+            self.st.springs.remove(&key);
             return level;
         }
-        if level == 0. && !self.st.tweens.contains_key(&id) {
+        if level == 0. && !self.st.springs.contains_key(&key) {
             return 0.;
         }
-        let value = self.tween_from(id, 0., level, seconds, 0., Ease::OutCubic);
+        // Preserve velocity on reversal. A press must still register when
+        // pointer-down and pointer-up arrived in the same frame.
+        let value = self.spring_raw(key, level, true, Some(0.), |s| s.configure(response, 1.));
         if level == 0. && value == 0. {
-            self.st.tweens.remove(&id);
+            self.st.springs.remove(&key);
         }
-        value
+        value.clamp(0., 1.)
     }
 
     /// Restarts a tween from `from` (replaying an entrance).
@@ -896,6 +911,13 @@ impl<'a, 'g> Ui<'a, 'g> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dropped_frame_keeps_elapsed_time_but_idle_does_not_jump() {
+        assert_eq!(super::frame_delta(true, 0.05), 0.05);
+        assert_eq!(super::frame_delta(true, 2.), 1. / 15.);
+        assert_eq!(super::frame_delta(false, 2.), 1. / 120.);
+    }
+
     use super::*;
 
     #[test]
@@ -919,7 +941,8 @@ mod tests {
             let highlight = ui.feedback(1, &r, 0.6);
             if frame == 1 { assert!(highlight > 0. && highlight < 0.6); }
             if frame == 2 { assert!(highlight > 0.6); }
-            if frame == 0 || frame == 19 { assert!(ui.st.tweens.is_empty()); }
+            if frame == 0 || frame == 19 { assert!(ui.st.springs.is_empty()); }
+            if frame == 19 { assert!(!ui.st.animating); }
             surface.end(&gfx, ui.end()).unwrap();
         }
     }

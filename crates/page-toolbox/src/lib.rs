@@ -98,6 +98,7 @@ pub struct ToolboxPage {
     image: Option<pixo_ui::Image>,
     choice: Option<Act>,
     recent: Vec<Recent>,
+    recent_check: Option<Receiver<Vec<String>>>,
     initialized: bool,
     rx: Option<Receiver<Reply>>,
     cancel: Cancel,
@@ -119,6 +120,7 @@ impl ToolboxPage {
             image: None,
             choice: None,
             recent: vec![],
+            recent_check: None,
             initialized: false,
             rx: None,
             cancel: new_cancel(),
@@ -255,6 +257,30 @@ impl ToolboxPage {
             wake();
         });
     }
+    // Mapped drives can take seconds to respond. Show the saved list immediately,
+    // and only remove paths positively identified as missing, never access errors.
+    fn check_recent(&mut self) {
+        let paths: Vec<_> = self.recent.iter()
+            .filter(|item| !item.path.starts_with(r"\\"))
+            .map(|item| item.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let wake = self.wake.clone();
+        if std::thread::Builder::new().name("toolbox-recent".into()).spawn(move || {
+            let missing = paths.into_iter()
+                .filter(|path| matches!(Path::new(path).try_exists(), Ok(false)))
+                .collect();
+            if tx.send(missing).is_ok() {
+                wake();
+            }
+        }).is_ok() {
+            self.recent_check = Some(rx);
+        }
+    }
+
     fn save_recent(&self, s: &mut Settings) {
         let lines = tb::recent_to_settings(&self.recent, s.toolbox_keep);
         if !self.sample && lines != s.toolbox_recent {
@@ -263,6 +289,19 @@ impl ToolboxPage {
         }
     }
     fn receive(&mut self, s: &mut Settings) {
+        if let Some(check) = &self.recent_check {
+            match check.try_recv() {
+                Ok(missing) => {
+                    self.recent_check = None;
+                    if !missing.is_empty() {
+                        self.recent.retain(|item| !missing.contains(&item.path));
+                        self.save_recent(s);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.recent_check = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         while let Some(rx) = self.rx.as_ref() {
             let msg = match rx.try_recv() {
                 Ok(Reply::Progress(p)) => {
@@ -308,6 +347,8 @@ impl ToolboxPage {
                         }
                     }
                     if let Some(first) = done.files.first() {
+                        // A conversion may have recreated a path checked on first open.
+                        self.recent_check = None;
                         tb::recent_add(&mut self.recent, &done);
                         self.save_recent(s);
                         match if stopped { "" } else { s.toolbox_then.as_str() } {
@@ -350,8 +391,7 @@ impl Page for ToolboxPage {
         if !self.initialized {
             self.recent = tb::recent_from_settings(cx.settings);
             self.initialized = true;
-            self.recent
-                .retain(|item| item.path.starts_with(r"\\") || Path::new(&item.path).exists());
+            self.check_recent();
             self.save_recent(cx.settings);
             if let Ok(dev) = std::env::var("DYNAMICNOTCH_TOOLBOX") {
                 if !dev.is_empty() && self.rx.is_none() {
@@ -430,6 +470,24 @@ impl Page for ToolboxPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_recent_check_only_prunes_missing_results() {
+        let mut p = ToolboxPage::sample_empty();
+        let mut settings = Settings::default();
+        let (tx, rx) = mpsc::channel();
+        p.recent_check = Some(rx);
+        p.recent = ["keep", "missing", r"\\share\image"].map(|path| Recent {
+            path: path.into(), note: String::new()
+        }).to_vec();
+        p.receive(&mut settings);
+        assert_eq!(p.recent.len(), 3);
+        tx.send(vec!["missing".into()]).unwrap();
+        p.receive(&mut settings);
+        assert!(p.recent_check.is_none());
+        assert_eq!(p.recent[0].path, "keep");
+        assert_eq!(p.recent[1].path, r"\\share\image");
+        assert_eq!(p.recent.len(), 2);
+    }
     #[test]
     fn preview_exposes_the_text_jobs_without_disk_or_network() {
         let p = ToolboxPage::sample();

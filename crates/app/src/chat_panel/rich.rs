@@ -10,12 +10,20 @@ pub(super) struct Replies(Vec<Entry>);
 #[derive(Default)]
 struct Entry {
     source: String,
+    heights: std::collections::HashMap<(usize, usize), f32>,
+    width: f32,
     blocks: Vec<Block>,
     /// The chart read from each ```chart block (by block index), once.
     charts: Vec<Option<super::chart::Chart>>,
     sort: Option<(usize, usize, bool)>,
 }
 impl Replies {
+    pub(super) fn reset_measurements(&mut self) {
+        for reply in &mut self.0 {
+            reply.heights.clear();
+        }
+    }
+
     pub(super) fn truncate(&mut self, n: usize) {
         self.0.truncate(n);
     }
@@ -53,10 +61,16 @@ impl Replies {
                 .collect();
             *entry = Entry {
                 source: text.into(),
+                heights: Default::default(),
+                width: r.w,
                 blocks,
                 charts,
                 sort: None,
             };
+        }
+        if entry.width != r.w {
+            entry.heights.clear();
+            entry.width = r.w;
         }
         if entry.blocks.is_empty() {
             return None;
@@ -88,10 +102,10 @@ impl Replies {
                         th.text(11.5)
                     }
                     .wrap();
-                    let h = row
-                        .iter()
-                        .map(|s| ui.cv.measure(s, &font, width - 14.).h.ceil() + 9.)
-                        .fold(24., f32::max);
+                    let h = *entry.heights.entry((i, j)).or_insert_with(|| {
+                        row.iter().map(|s| ui.cv.measure(s, &font, width - 14.).h.ceil() + 9.)
+                            .fold(24., f32::max)
+                    });
                     for (k, cell) in row.iter().enumerate() {
                         let area =
                             rect(r.x + if wide { 0. } else { k as f32 * width }, y, width, h);
@@ -125,6 +139,7 @@ impl Replies {
                     let desc = entry.sort == Some((i, col, false));
                     entry.sort = Some((i, col, desc));
                     sort_rows(&mut b.rows, col, desc);
+                    entry.heights.retain(|&(block, _), _| block != i);
                     ui.animate();
                 }
                 y += 8.;
@@ -146,7 +161,7 @@ impl Replies {
             if code {
                 font.font = pixo_ui::Font::MONO;
             }
-            let text_h = ui.cv.measure(&b.text, &font, r.w - 2. * pad).h.ceil() + 2.;
+            let text_h = *entry.heights.entry((i, 0)).or_insert_with(|| ui.cv.measure(&b.text, &font, r.w - 2. * pad).h.ceil() + 2.);
             let header = if code { 27. } else { 0. };
             let area = rect(r.x, y, r.w, text_h + header + pad);
             if ui.visible(area) {

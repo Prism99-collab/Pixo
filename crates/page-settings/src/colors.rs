@@ -9,7 +9,7 @@ use pixo_core::loc::{t, t_key};
 use pixo_core::settings::Settings;
 use pixo_core::Wake;
 use pixo_kit::theme::NEON_YELLOW;
-use pixo_kit::{capsule_width, slider, Cx, Page, SliderLook, Theme};
+use pixo_kit::{capsule_width, Cx, Page, Theme};
 use pixo_ui::{id, mix, pt, rect, rgb, stop, white, Color, Cursor, Ease, Paint, Rect, Stroke, TextStyle, Ui};
 
 use crate::changed;
@@ -191,7 +191,7 @@ impl ColorsPage {
     fn select(&mut self, cx: &Cx, p: usize) {
         self.paint = p;
         let (h, s, v) = self.color_of(cx, p).to_hsv();
-        if s > 0.01 {
+        if s > 0.0 {
             self.h = h; // a grey keeps the last hue (its own is meaningless)
         }
         self.s = s;
@@ -250,7 +250,7 @@ impl ColorsPage {
 fn action(ui: &mut Ui, key: u64, r: Rect, ink: Color, selected: bool) -> pixo_ui::Response {
     let resp = ui.interact(key, r);
     if resp.hovered { ui.cursor(Cursor::Hand); }
-    let hover = ui.fade(mix(key, 81), resp.hovered, 0.14);
+    let hover = ui.feedback(mix(key, 81), &resp, 0.78);
     if selected || hover > 0. {
         ui.cv.fill_oval(r, Paint::glow(ink.a(0.15 * hover + if selected { 0.12 } else { 0. })));
     }
@@ -301,35 +301,54 @@ impl Page for ColorsPage {
         let glide = std::mem::take(&mut self.glide);
         let body = if neon { r.margin(16.0, 4.0, 14.0, 4.0) } else { r.margin(16.0, 4.0, 16.0, 4.0) };
         let maxv = max_value(self.paint);
-        let auto = slot(cx.settings, self.paint).is_none();
-        let current = self.color_of(cx, self.paint);
+        let scroll = slot(cx.settings, self.paint).is_some();
         let mark = if neon { NEON_YELLOW } else { th.ink };
 
         // ── the mixer: wheel + brightness
         let top = body.y + ((body.h - 188.0) / 2.0).round();
         let wheel_r = rect(body.x, top, 152.0, 152.0);
-        let ev = self.wheel.show(ui, id("colors.wheel"), wheel_r, &mut self.h, &mut self.s, current, glide, !auto);
+        let wheel_id = id("colors.wheel");
+        let ev = self.wheel.interact(ui, wheel_id, wheel_r, &mut self.h, &mut self.s, scroll);
         if ev.picked {
-            // a click or a drag on a dark colour brings it to light (else nothing would show); a scroll keeps it
-            if self.v < maxv * 0.2 && !ev.scrolled {
-                self.v = maxv;
-            }
+            // Only pure black has no visible hue. Preserve all other dark shades.
+            self.v = if self.v == 0.0 && !ev.scrolled { maxv } else { self.v.min(maxv) };
             self.paint_live(ui, cx);
         }
         if ev.committed {
             self.commit(cx);
         }
-        let full = Color::from_hsv(self.h, self.s, maxv);
-        let mut level = (self.v / maxv).min(1.0);
-        let fill = Paint::horizontal(&[stop(0.0, Color::BLACK), stop(1.0, full)]);
-        let sl = slider(ui, th, id("colors.bright"), rect(body.x + 4.0, top + 162.0, 144.0, 26.0), &mut level, &fill, SliderLook::Pill, false);
-        if sl.changed {
-            self.v = (level * maxv).max(0.04);
+
+        // Use the whole track for the gradient so its colour at the thumb
+        // matches the chosen value. A progress fill rescales the gradient.
+        let bar = rect(body.x + 4.0, top + 162.0, 144.0, 26.0);
+        let sl = ui.drag_interact(id("colors.bright"), bar);
+        if sl.hovered || sl.held { ui.cursor(Cursor::Hand); }
+        let step = ui.wheel_over(bar);
+        if sl.held || sl.clicked || step != 0.0 {
+            let level = if sl.held || sl.clicked {
+                (ui.mouse().x - bar.x) / bar.w
+            } else {
+                self.v / maxv + step * 0.04
+            };
+            self.v = level.clamp(0., 1.) * maxv;
             self.paint_live(ui, cx);
         }
-        if sl.committed {
+        if sl.released || step != 0.0 {
             self.commit(cx);
         }
+
+        let auto = slot(cx.settings, self.paint).is_none();
+        let current = self.color_of(cx, self.paint);
+        self.wheel.draw(ui, wheel_id, wheel_r, self.h, self.s, current, glide);
+        let full = Color::from_hsv(self.h, self.s, maxv);
+        let fill = Paint::horizontal(&[stop(0.0, Color::BLACK), stop(1.0, full)]);
+        let track = rect(bar.x, bar.cy() - 3., bar.w, 6.);
+        ui.cv.fill_rrect(track, 3., fill);
+        ui.cv.stroke_rrect(track, 3., white(0.22), 1.);
+        let thumb = pt(bar.x + bar.w * (self.v / maxv).min(1.), bar.cy());
+        let size = if sl.held { 7.5 } else { 6. };
+        ui.cv.fill_circle(thumb, size, current.a(1.));
+        ui.cv.stroke_circle(thumb, size, Color::WHITE, &Stroke::new(1.75));
 
         let right = rect(body.x + 168.0, body.y + ((body.h - 203.0) / 2.0).round(), body.w - 168.0, 203.0);
 

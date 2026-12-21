@@ -9,6 +9,7 @@ use pixo_kit::Cmd;
 use std::sync::{Arc, Mutex};
 
 pub struct Health {
+    incidents: Option<pixo_hw::incidents::Recorder>,
     seq: u64,
     sensors: u64,
     watch: StrainWatch,
@@ -18,6 +19,7 @@ pub struct Health {
 impl Health {
     pub fn new(log: Arc<Mutex<StrainLog>>) -> Self {
         Self {
+            incidents: None,
             seq: 0,
             sensors: 0,
             watch: StrainWatch::new(),
@@ -46,6 +48,13 @@ impl Health {
             svc.hw.track_apps(false);
             self.lines = lines;
         }
+        let listen = s.windows_incidents && !pixo_core::paths::is_test_copy()
+            && !s.hidden_pages.contains(&(pixo_kit::pages::HARDWARE as i32));
+        if listen && self.incidents.is_none() {
+            self.incidents = pixo_hw::incidents::Recorder::start(self.log.clone());
+        } else if !listen {
+            self.incidents = None;
+        }
         // Keep lightweight chart history while the Hardware page is enabled.
         let need = !s.hidden_pages.contains(&(pixo_kit::pages::HARDWARE as i32))
             || lines != Lines::default() || s.closed_parts.iter().any(|p| p == "cpu");
@@ -58,12 +67,18 @@ impl Health {
         });
     }
     pub fn update(&mut self, svc: &Services) -> Option<Cmd> {
-        if self.lines == Lines::default() {
+        if self.lines == Lines::default() && self.incidents.is_none() {
             return None;
         }
         let s = svc.hw.snapshot_after(self.seq)?;
         self.seq = s.seq;
-        if self.sensors == s.sensors_seq || s.level == Level::Off {
+        if s.level == Level::Off { return None; }
+        if let Some(recorder) = &self.incidents {
+            if let Some(reading) = Reading::from(&s) {
+                recorder.push(reading.sample(s.sampled_at));
+            }
+        }
+        if self.lines == Lines::default() || self.sensors == s.sensors_seq {
             return None;
         }
         self.sensors = s.sensors_seq;
@@ -72,7 +87,7 @@ impl Health {
             svc.hw.track_apps(false);
             return None;
         };
-        let warning = self.watch.feed(&reading, &self.lines, tick_ms());
+        let warning = self.watch.feed_at(&reading, &self.lines, tick_ms(), s.sampled_at);
         svc.hw.track_apps(self.watch.any_over());
         let w = warning?;
         let power = svc.power.snapshot();
@@ -83,8 +98,8 @@ impl Health {
             power_mode: format!("{:?}", power.mode),
         };
         let event = strain::event(&w, &self.watch, &s.apps, ctx);
-        let log = self.log.clone();
-        std::thread::spawn(move || log.lock().unwrap_or_else(|e| e.into_inner()).add(event));
+        // Preserve event order relative to Clear. StrainLog queues disk writes itself.
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).add(event);
         Some(Cmd::Notice {
             glyph: "\u{E7BA}".into(),
             title: format!("{}  {:.0}{}", w.name, w.value, w.unit),

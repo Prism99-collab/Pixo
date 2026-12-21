@@ -42,6 +42,9 @@ impl HardwarePage {
             self.snap.gpu_load(),
             (self.snap.memory.total > 0).then(|| self.snap.memory.percent()),
         ];
+        let sort_bar = rect(r.x, r.y, 332., 27.);
+        let wheel = pixo_kit::wheel_selection(ui, id("hw.sort.tabs"), sort_bar, 3, st.sort);
+        let tabs_motion = pixo_kit::TabStrip::new(id("hw.sort.tabs"), sort_bar, st.sort);
         for (by, label) in ["CPU", "GPU", "RAM"].iter().enumerate() {
             let rr = rect(r.x + by as f32 * 112., r.y, 108., 27.);
             let b = ui.interact(mix(id("hw.sort"), by as u64), rr);
@@ -49,9 +52,8 @@ impl HardwarePage {
             if b.hovered {
                 ui.cursor(Cursor::Hand);
             }
-            if b.hovered || st.sort == by {
-                pixo_kit::faded_surface(ui, rr, color, if st.sort == by { 0.23 } else { 0.12 }, st.sort == by);
-            }
+            let hover = ui.feedback(mix(id("hw.sort.hover"), by as u64), &b, 0.78);
+            tabs_motion.draw_above_meter(ui, by, rr, color, hover);
             ui.cv.text(
                 label,
                 rect(rr.x + 6., rr.y, 34., 25.),
@@ -73,8 +75,9 @@ impl HardwarePage {
                 None,
             );
             ui.tip(&b, rr, &format!("{} · {}", t("Sort by"), label));
-            if b.clicked {
+            if b.clicked || wheel == Some(by) {
                 st.sort = by;
+                ui.animate();
                 st.offset = 0;
                 st.armed = None;
                 st.reorder();

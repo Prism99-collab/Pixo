@@ -69,7 +69,8 @@ function connect() {
         .catch(() => post({ t: 'page', id: m.id, err: 'not readable' }));
       return;
     }
-    if (m.t !== 'cmd' || typeof m.tab !== 'number') return;
+    // only a tab this extension reported as playing: whoever is on the other end can't walk through every tab
+    if (m.t !== 'cmd' || typeof m.tab !== 'number' || !tabs.has(m.tab)) return;
     if (m.cmd === 'focus') {
       api.tabs.update(m.tab, { active: true }).then(t => t && api.windows.update(t.windowId, { focused: true })).catch(() => { });
       return;

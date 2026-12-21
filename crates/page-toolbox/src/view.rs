@@ -134,7 +134,7 @@ impl ToolboxPage {
                 );
                 let key = mix(id("tb.family"), i as u64);
                 let resp = ui.interact(key, tile);
-                let hot = ui.fade(mix(key, 9), resp.hovered, 0.14);
+                let hot = ui.feedback(mix(key, 9), &resp, 0.78);
                 if resp.hovered {
                     ui.cursor(pixo_ui::Cursor::Hand);
                 }
@@ -370,8 +370,8 @@ impl ToolboxPage {
             if resp.hovered {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
-            let hot = ui.fade(mix(key, 31), resp.hovered || resp.held, 0.12);
-            let zoom = pixo_kit::press_scale(ui, key, resp.held, 0.96);
+            let hot = ui.feedback(mix(key, 31), &resp, 0.78);
+            let zoom = pixo_kit::press_scale(ui, key, resp.held || resp.pressed, 0.96);
             let accent = match act.key {
                 "jpg" | "png" | "webp" | "ico" | "tiff" | "gif" | "pages" => tint(th, Kind::Image),
                 "mp3" | "wav" | "flac" | "even" => tint(th, Kind::Audio),

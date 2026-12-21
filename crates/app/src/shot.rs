@@ -1,6 +1,7 @@
 //! A picture of the notch drawn off screen, to check its looks without showing it on the user's screen.
 
 use pixo_core::settings::Settings;
+use pixo_kit::pages;
 use pixo_ui::{pt, rect, rgb, Gfx, Input, Ui, UiState};
 
 use crate::shape::{self, Mode};
@@ -8,6 +9,52 @@ use crate::view::{Live, Song, View};
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let out = args.first().ok_or("usage: --shot out.png [theme] [page] [closed|media|…]")?;
+    let mut view = sample_view(args)?;
+    let g = Gfx::new(false).map_err(|e| e.to_string())?;
+    let (win, scale) = (pixo_ui::size(660., shape::WINDOW.h), 1.0);
+    let off = g.offscreen((win.w * scale) as u32, (win.h * scale) as u32, scale).map_err(|e| e.to_string())?;
+    view.measure_parts(&g);
+    let (mut input, mut st) = (Input::default(), UiState::default());
+    input.mouse = pt(-100.0, -100.0);
+    if args.get(3).is_some_and(|a| a == "hover") { input.mouse_in = true; input.mouse = pt(199., 88.); }
+    // a few frames far apart: every spring and fade has landed by the last one
+    // A click in a sample page uses only the demo player/radio. Step the
+    // transition at display cadence after the notch has finished opening.
+    let click = match (args.get(2).and_then(|p| p.parse::<usize>().ok()), args.get(3).map(String::as_str)) {
+        (Some(pages::MUSIC), Some("record")) => Some(pt(174., 82.)),
+        (Some(pages::HOME), Some("flight")) => Some(pt(273., 133.)),
+        _ => None,
+    };
+    let frames = if click.is_some() {
+        args.get(7).and_then(|v| v.parse::<u32>().ok()).unwrap_or(32).min(120) + 9
+    } else { 6 };
+    for frame in 0..frames {
+        if let Some(point) = click.filter(|_| frame >= 6) {
+            input.focused = true;
+            input.mouse_in = true;
+            input.mouse = if frame > 9 { pt(-100., -100.) } else { point };
+            input.down[0] = frame == 7;
+            input.pressed[0] = frame == 7;
+            input.released[0] = frame == 8;
+        }
+        let mut cv = off.begin(&g);
+        cv.fill_rect(rect(0.0, 0.0, win.w, win.h), rgb(0x4A5568));
+        st.animating = true;
+        let time = if frame < 6 { frame as f64 * 0.5 } else { 2.5 + (frame - 5) as f64 / 60. };
+        let mut ui = Ui::begin(cv, &mut input, &mut st, time);
+        view.draw(&mut ui, win);
+        let cv = ui.end();
+        off.end(&g, cv).map_err(|e| e.to_string())?;
+        if frame < 6 { st.settle(); }
+        input.end_frame();
+        let t = shape::Target { w: view.shape.w.target, h: view.shape.h.target, r: view.shape.r.target };
+        view.shape.snap(t);
+    }
+    eprintln!("animating {} wake {:?}", st.animating, st.wake_at.map(|w| w - st.time));
+    off.save_png(&g, std::path::Path::new(out)).map_err(|e| e.to_string())
+}
+
+fn sample_view(args: &[String]) -> Result<View, String> {
     let mut settings = Settings::default();
     if let Some(t) = args.get(1) {
         settings.neon = t == "neon";
@@ -33,7 +80,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = View::new(settings);
     view.set_page(pixo_kit::pages::SEARCH, Box::new(if fixture {crate::search_page::SearchPage::new(pixo_core::no_wake())}else{crate::search_page::SearchPage::default()}));
     view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
-    use pixo_kit::pages;
     let mut hardware = pixo_page_hardware::HardwarePage::sample(pixo_page_hardware::Sample::Busy);
     use pixo_page_hardware::View as HardwareView;
     hardware.set_view(match args.get(3).map(String::as_str) {
@@ -90,46 +136,41 @@ pub fn run(args: &[String]) -> Result<(), String> {
         view.snap_page(p);
         view.apply_settings();
     }
-    let g = Gfx::new(false).map_err(|e| e.to_string())?;
-    let (win, scale) = (pixo_ui::size(660., shape::WINDOW.h), 1.0);
-    let off = g.offscreen((win.w * scale) as u32, (win.h * scale) as u32, scale).map_err(|e| e.to_string())?;
-    view.measure_parts(&g);
-    let (mut input, mut st) = (Input::default(), UiState::default());
-    input.mouse = pt(-100.0, -100.0);
-    if args.get(3).is_some_and(|a| a == "hover") { input.mouse_in = true; input.mouse = pt(199., 88.); }
-    // a few frames far apart: every spring and fade has landed by the last one
-    // A click in a sample page uses only the demo player/radio. Step the
-    // transition at display cadence after the notch has finished opening.
-    let click = match (args.get(2).and_then(|p| p.parse::<usize>().ok()), args.get(3).map(String::as_str)) {
-        (Some(pages::MUSIC), Some("record")) => Some(pt(174., 82.)),
-        (Some(pages::HOME), Some("flight")) => Some(pt(273., 133.)),
-        _ => None,
-    };
-    let frames = if click.is_some() {
-        args.get(7).and_then(|v| v.parse::<u32>().ok()).unwrap_or(32).min(120) + 9
-    } else { 6 };
-    for frame in 0..frames {
-        if let Some(point) = click.filter(|_| frame >= 6) {
-            input.focused = true;
-            input.mouse_in = true;
-            input.mouse = if frame > 9 { pt(-100., -100.) } else { point };
-            input.down[0] = frame == 7;
-            input.pressed[0] = frame == 7;
-            input.released[0] = frame == 8;
+    Ok(view)
+}
+
+/// Run with an isolated PIXO_DATA directory. Timings include software drawing
+/// and command submission, not display latency or live sensor/service costs.
+#[test]
+#[ignore = "local offscreen frame timings"]
+fn sample_page_frames() {
+    assert!(pixo_core::paths::is_test_copy());
+    pixo_ui::win::init_com();
+    let g = Gfx::new(true).unwrap();
+    let win = pixo_ui::size(660., shape::WINDOW.h);
+    let off = g.offscreen(win.w as u32, win.h as u32, 1.).unwrap();
+    for (page, name) in pages::NAMES.iter().enumerate() {
+        let mut view = sample_view(&[String::new(), "neon".into(), page.to_string()]).unwrap();
+        view.measure_parts(&g);
+        let (mut input, mut state) = (Input::default(), UiState::default());
+        input.mouse = pt(-100., -100.);
+        let mut times = [0; 10];
+        for (i, duration) in times.iter_mut().enumerate() {
+            let start = std::time::Instant::now();
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64 / 60.);
+            view.draw(&mut ui, win);
+            off.end(&g, ui.end()).unwrap();
+            *duration = start.elapsed().as_micros();
+            input.end_frame();
+            if i == 0 {
+                state.settle();
+                view.shape.snap(shape::Target {
+                    w: view.shape.w.target, h: view.shape.h.target, r: view.shape.r.target,
+                });
+            }
         }
-        let mut cv = off.begin(&g);
-        cv.fill_rect(rect(0.0, 0.0, win.w, win.h), rgb(0x4A5568));
-        st.animating = true;
-        let time = if frame < 6 { frame as f64 * 0.5 } else { 2.5 + (frame - 5) as f64 / 60. };
-        let mut ui = Ui::begin(cv, &mut input, &mut st, time);
-        view.draw(&mut ui, win);
-        let cv = ui.end();
-        off.end(&g, cv).map_err(|e| e.to_string())?;
-        if frame < 6 { st.settle(); }
-        input.end_frame();
-        let t = shape::Target { w: view.shape.w.target, h: view.shape.h.target, r: view.shape.r.target };
-        view.shape.snap(t);
+        times[1..].sort_unstable();
+        let name = if page == pages::HOME { "Home" } else { name };
+        eprintln!("{name}: first {} us, warm median {} us", times[0], times[5]);
     }
-    eprintln!("animating {} wake {:?}", st.animating, st.wake_at.map(|w| w - st.time));
-    off.save_png(&g, std::path::Path::new(out)).map_err(|e| e.to_string())
 }

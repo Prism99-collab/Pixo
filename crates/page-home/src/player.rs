@@ -58,7 +58,7 @@ fn path_button(ui: &mut Ui, th: &Theme, bid: Id, r: Rect, d: &str, icon_w: f32, 
     ui.push_disabled(!enabled);
     ui.push_alpha(if enabled { 1.0 } else { 0.38 });
     let resp = circle_button(ui, th, bid, r, "", 0.0);
-    let k = press_scale(ui, bid, resp.held, 0.86);
+    let k = press_scale(ui, bid, resp.held || resp.pressed, 0.86);
     let into = Rect::centered(r.center(), icon_w * k, icon_w * k);
     let paint = Paint::Solid(color);
     if lines {
@@ -84,7 +84,7 @@ fn chip(ui: &mut Ui, th: &Theme, cid: Id, r: Rect, glyph: &str, text: Option<&st
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let hot = ui.fade(mix(cid, 1), resp.hovered || resp.held, 0.1);
+    let hot = ui.feedback(mix(cid, 1), &resp, 0.78);
     let acc = th.accent;
     let ink = if strong { acc.mix(Color::WHITE, 0.35) } else { th.ink.fade(0.88) };
     pixo_kit::faded_surface(ui, r, th.pills.unwrap_or(acc), if strong { 0.22 + 0.16 * hot } else { 0.05 + 0.1 * hot }, strong);
@@ -228,7 +228,7 @@ impl HomePage {
         let m = self.s.media.clone();
         let has = m.has_session();
         let (title, artist) = words::now_playing(&m);
-        let live = m.playing && cx.current && self.shown && !self.feed.eco;
+        let live = m.playing && cx.current && self.shown && !self.feed.eco && !ui.st.reduce_motion;
 
         // the cover, as a record
         let art = rect(row.x, row.y, 64.0, 64.0);
@@ -264,8 +264,8 @@ impl HomePage {
             if resp.hovered {
                 ui.cursor(Cursor::Hand);
             }
-            let k = press_scale(ui, id("home.play"), resp.held, 0.9);
-            let hover = ui.fade(id("home.play.h"), resp.hovered, 0.1);
+            let k = press_scale(ui, id("home.play"), resp.held || resp.pressed, 0.9);
+            let hover = ui.feedback(id("home.play.h"), &resp, 0.78);
             let d = if neon { 38.0 } else { 34.0 };
             let disc = Rect::centered(r_play.center(), d * k, d * k);
             let (fill, icon) = if neon {
@@ -365,7 +365,7 @@ impl HomePage {
             let fill = if colourful { Paint::Solid(self.song_color(th)) } else { accent_fill(th) };
             let mut v = shown.clamp(0.0, 1.0);
             ui.push_disabled(!m.can_seek); // a player that can't seek: the bar only shows
-            let s = slider(ui, th, id("home.progress"), bar, &mut v, &fill, SliderLook::Wave, live && !ui.st.reduce_motion);
+            let s = slider(ui, th, id("home.progress"), bar, &mut v, &fill, SliderLook::Wave, live);
             ui.pop();
             if s.dragging || s.changed {
                 self.seek = Some(v);
@@ -379,7 +379,7 @@ impl HomePage {
             } else if !s.dragging {
                 self.seek = None;
             }
-            if m.playing && (!live || ui.st.reduce_motion) {
+            if m.playing && !live {
                 ui.wake_in(1.0); // the numbers still tick while the wave rests
             }
         }
@@ -393,7 +393,7 @@ impl HomePage {
         let m = &self.s.media;
         let color = if has && m.art.is_some() { self.song_color(th) } else if neon { NEON_CYAN } else { th.dim.a(1.0) };
         // spin up when the music starts, slow to a stop at pause
-        let speed = ui.spring_fine(id("home.disc.speed"), if has && playing && self.shown { 1.0 } else { 0.0 }, 0.7, 1.0);
+        let speed = ui.spring_fine(id("home.disc.speed"), if has && playing && self.shown && !ui.st.reduce_motion { 1.0 } else { 0.0 }, 0.7, 1.0);
         if speed > 0.003 {
             self.disc_angle = (self.disc_angle + ui.st.dt * speed * 360.0 / 14.0) % 360.0;
             self.hud_angle = (self.hud_angle - ui.st.dt * speed * 360.0 / 30.0) % 360.0;
@@ -508,7 +508,7 @@ impl HomePage {
         if resp.hovered {
             ui.cursor(Cursor::Hand);
         }
-        let k = press_scale(ui, id("home.call.mute"), resp.held, 0.88);
+        let k = press_scale(ui, id("home.call.mute"), resp.held || resp.pressed, 0.88);
         let disc = Rect::centered(mute.center(), 42.0 * k, 42.0 * k);
         if call.muted {
             pixo_kit::fill_shape(ui, th, disc, 21.0, th.c(sys::RED));
@@ -657,7 +657,7 @@ impl HomePage {
                     ui.cursor(Cursor::Hand);
                 }
                 ui.tip(&cover, art, &t("Open it in Shazam"));
-                if cover.clicked {
+                if cover.clicked && m.url.starts_with("https://") {
                     crate::shell::launch(&m.url);
                     cx.cmds.push(Cmd::Close);
                 }
@@ -712,7 +712,8 @@ impl HomePage {
             pixo_sound::play("Tap");
             let q = pixo_core::http::url_encode(&format!("{} {}", m.title, m.artist));
             match what {
-                0 => crate::shell::launch(&m.url),
+                0 if m.url.starts_with("https://") => crate::shell::launch(&m.url),
+                0 => {}
                 1 => crate::shell::launch(&format!("https://www.youtube.com/results?search_query={q}")),
                 2 => cx.cmds.push(Cmd::PlaySpotify { title: m.title.clone(), artist: m.artist.clone() }),
                 3 => {
@@ -746,6 +747,27 @@ impl HomePage {
 mod wheel_tests {
     use super::*;
     use crate::{CallCard, HomeFeed, Sample};
+
+    #[test]
+    fn reduced_motion_stops_record_redraws_during_playback() {
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let off = gfx.offscreen(96, 96, 1.).unwrap();
+        let mut state = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        let mut page = HomePage::sample(Sample::Playing);
+        page.shown = true;
+        let th = Theme::for_key("original", 9);
+        for frame in 1..=3 {
+            let before = (page.disc_angle, page.hud_angle);
+            state.reduce_motion = frame > 1;
+            let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+            page.draw_record(&mut ui, &th, rect(16., 16., 64., 64.), true, true, frame == 1);
+            assert_eq!(ui.st.animating, frame == 1);
+            if frame > 1 { assert_eq!(before, (page.disc_angle, page.hud_angle)); }
+            off.end(&gfx, ui.end()).unwrap();
+        }
+    }
 
     #[test]
     fn wheel_adjusts_app_volume_before_flipping_cards() {

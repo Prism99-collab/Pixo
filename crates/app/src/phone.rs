@@ -272,10 +272,8 @@ impl PhonePage {
         for drop in self.pending.drain(..) {
             match drop {
                 Payload::Files(files) => {
-                    for f in files {
-                        if link.share_file(&f).is_none() {
-                            self.feedback = Some("Could not share file");
-                        }
+                    if !link.queue_files(files) {
+                        self.feedback = Some("Could not share files");
                     }
                 }
                 Payload::Text(text) => {
@@ -447,6 +445,12 @@ impl Page for PhonePage {
                     "Offline"
                 })
             });
+        let status = match (self.snapshot.queued, self.snapshot.skipped) {
+            (0, 0) => status,
+            (n, 0) => format!("{n} queued"),
+            (0, n) => format!("{n} skipped"),
+            (n, m) => format!("{n} queued · {m} skipped"),
+        };
         ui.cv.text(
             &status,
             rect(x, y + 154., 150., 20.),

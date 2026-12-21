@@ -1,7 +1,7 @@
 mod detail;
 mod report;
 use super::*;
-use pixo_kit::{capsule, segment, switch_row, Tone};
+use pixo_kit::{capsule, tab_segment, switch_row, Tone};
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -14,7 +14,7 @@ pub(super) struct State {
     pub open: Option<usize>,
     pub clear_armed: f64,
     offset: usize,
-    detail: Option<StrainEvent>,
+    detail: Option<detail::Incident>,
     report: Option<report::Report>,
 }
 impl Default for State {
@@ -39,7 +39,7 @@ impl HardwarePage {
     pub(super) fn alerts_view(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let log = self.alerts.tab == Tab::Log;
-        if let Some(i) = segment(
+        if let Some(i) = tab_segment(
             ui,
             th,
             id("hw.alerts.tabs"),
@@ -71,6 +71,9 @@ impl HardwarePage {
             s.strain_warnings = !s.strain_warnings;
             dirty = true;
         }
+        let limits = id("hw.alerts.limits");
+        let viewport = rect(r.x, r.y + 30., r.w, r.h - 30.);
+        ui.scroll_begin(limits, viewport);
         let values = [
             (&mut s.strain_cpu, &mut s.strain_cpu_line),
             (&mut s.strain_gpu, &mut s.strain_gpu_line),
@@ -81,13 +84,13 @@ impl HardwarePage {
         for (i, ((on, line), target)) in
             values.into_iter().zip(pixo_hw::strain::TARGETS).enumerate()
         {
-            let y = r.y + 32. + 34. * i as f32;
+            let y = viewport.y + 27. * i as f32;
             let key = mix(id("hw.limit"), i as u64);
             if switch_row(
                 ui,
                 th,
                 key,
-                rect(r.x, y, 193., 29.),
+                rect(r.x, y, 193., 26.),
                 &t(target.name),
                 "",
                 *on,
@@ -97,7 +100,7 @@ impl HardwarePage {
             }
             ui.cv.text(
                 &format!("{:.0}{}", *line, target.unit),
-                rect(r.x + 239., y, 54., 29.),
+                rect(r.x + 239., y, 49., 26.),
                 &th.text(11.).middle(),
             );
             for (j, (label, delta)) in [("−", -1.), ("+", 1.)].into_iter().enumerate() {
@@ -105,7 +108,7 @@ impl HardwarePage {
                     ui,
                     th,
                     mix(key, 20 + j as u64),
-                    rect(r.x + 201. + j as f32 * 99., y + 2., 32., 25.),
+                    rect(r.x + 201. + j as f32 * 99., y + 1., 32., 24.),
                     label,
                     Tone::Plain,
                 )
@@ -116,6 +119,19 @@ impl HardwarePage {
                 }
             }
         }
+        let status = match &self.log {
+            LogSource::Real(l) => lock(l).windows_status(),
+            LogSource::Sample(_) => "Preview",
+        };
+        if switch_row(
+            ui, th, id("hw.alerts.windows"),
+            rect(r.x, viewport.y + 136., viewport.w, 37.),
+            &t("Windows events"), &t(status), s.windows_incidents,
+        ) {
+            s.windows_incidents = !s.windows_incidents;
+            dirty = true;
+        }
+        ui.scroll_end(limits, viewport, 173., &pixo_ui::Paint::from(th.dim));
         if dirty {
             changed(cx);
         }
@@ -125,7 +141,7 @@ impl HardwarePage {
             self.alerts.detail = match &self.log {
                 LogSource::Real(l) => lock(l).events().get(idx).cloned(),
                 LogSource::Sample(e) => e.get(idx).cloned(),
-            };
+            }.map(detail::Incident::new);
             ui.st.scroll(id("hw.log.detail")).jump(0.);
         }
         if let Some(e) = &self.alerts.detail {
@@ -152,7 +168,7 @@ impl HardwarePage {
                 report::Navigation::Stay => {}
                 report::Navigation::Back => self.alerts.report = None,
                 report::Navigation::Inspect(event) => {
-                    self.alerts.detail = Some(*event);
+                    self.alerts.detail = Some(detail::Incident::new(*event));
                     ui.st.scroll(id("hw.log.detail")).jump(0.);
                 }
             }
@@ -234,22 +250,24 @@ impl HardwarePage {
         for (i, e) in events.iter().enumerate().skip(start).take(6) {
             let row = rect(r.x, r.y + 30. + (i - start) as f32 * 29., r.w, 28.);
 
-            if pixo_kit::row_button(ui, th, mix(id("hw.log.entry"), i as u64), row).clicked {
-                self.alerts.detail = Some(e.clone());
+            let hit = pixo_kit::row_button(ui, th, mix(id("hw.log.entry"), i as u64), row);
+            if hit.hovered {
+                let when = fmt::when(&e.at, pixo_core::time::now_unix());
+                ui.tip(&hit, row, &format!("{}  ·  {}", when, detail::summary(e)));
+            }
+            if hit.clicked {
+                self.alerts.detail = Some(detail::Incident::new(e.clone()));
                 ui.st.scroll(id("hw.log.detail")).jump(0.);
                 ui.animate();
             }
-            let label = format!(
-                "{}   {}  {:.0}{}   /   {:.0}{}   ·   {}s",
-                fmt::when(&e.at, pixo_core::time::now_unix()),
-                t(&e.name),
-                e.value,
-                e.unit,
-                e.line,
-                e.unit,
-                e.seconds
-            );
-            ui.cv.text(&label, row, &th.text(11.).middle().trim());
+            let color = if e.key == "win:defender" { draw::pal(th).hot }
+                else if detail::windows(e) { draw::pal(th).trace } else { draw::pal(th).warm };
+            ui.cv.fill_ellipse(pixo_ui::pt(row.x + 6., row.cy()), 2.5, 2.5, color);
+            let stamp = detail::stamp(e, false);
+            ui.cv.text(&stamp, rect(row.x + 14., row.y, 96., row.h), &th.text_dim(10.).middle().trim());
+            ui.cv.text(&detail::summary(e), rect(row.x + 116., row.y, row.w - 136., row.h),
+                &th.text(11.).semibold().middle().trim());
+            ui.cv.text("›", rect(row.right() - 17., row.y, 14., row.h), &th.text_dim(16.).middle().center());
         }
     }
 }

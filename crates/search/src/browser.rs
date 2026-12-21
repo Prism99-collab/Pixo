@@ -50,6 +50,17 @@ impl Copy {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join("Pixo3");
         std::fs::create_dir_all(&dir)?;
+        // copies an earlier Pixo left behind (killed, crashed, power cut) don't stay: they're the whole history
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| {
+            let mine = format!("history-{}-", std::process::id());
+            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                if name.starts_with("history-") && !name.starts_with(&mine) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        });
         let copy = Copy(dir.join(format!("history-{}-{}.db", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))));
         // the browser holds the file open; it shares reading, so a plain copy works
         std::fs::copy(history, &copy.0)?;

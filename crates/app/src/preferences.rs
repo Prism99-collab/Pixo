@@ -182,11 +182,13 @@ impl Window {
         }
         self.refresh();
     }
-    pub fn replace_surface(&mut self, g: &Gfx) -> windows::core::Result<()> {
+    pub fn replacement(&self, g: &Gfx) -> windows::core::Result<Surface> {
         let (w, h, scale) = self.size;
-        self.surface = self.surface.replacement(g, self.hwnd, w, h, scale)?;
+        self.surface.replacement(g, self.hwnd, w, h, scale)
+    }
+    pub fn install_surface(&mut self, surface: Surface) {
+        self.surface = surface;
         self.refresh();
-        Ok(())
     }
     pub fn refresh(&mut self) {
         self.dirty = true;
@@ -194,6 +196,10 @@ impl Window {
             let _ = PostMessageW(Some(self.hwnd), WM_TIMER, WPARAM(1), LPARAM(0));
         }
     }
+    pub fn animating(&self) -> bool {
+        self.state.animating
+    }
+
     pub fn pump(
         &mut self,
         g: &Gfx,
@@ -227,12 +233,13 @@ impl Window {
             }
             self.dirty = true;
         }
-        if !self.dirty {
+        if !self.dirty && !self.animating() {
             return Ok(Some(false));
         }
         self.dirty = false;
         let (w, h) = win::client_pixels(self.hwnd);
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || unsafe { IsIconic(self.hwnd).as_bool() } {
+            self.state.animating = false;
             return Ok(Some(false));
         }
         let scale = win::dpi_scale(self.hwnd);
@@ -264,7 +271,8 @@ impl Window {
             win::set_cursor(self.state.cursor);
         }
         let delay = if self.state.animating {
-            Some(16)
+            // The shared compositor loop drives all visible animations.
+            None
         } else {
             self.state
                 .wake_at

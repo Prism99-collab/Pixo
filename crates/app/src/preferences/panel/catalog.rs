@@ -770,6 +770,15 @@ impl Form<'_, '_, '_> {
         if self.visible(12, "Show notifications") {
             self.toggle("Show notifications", "", &mut s.notification_alerts);
         }
+        if self.visible(12, "Windows notifications Discord WhatsApp Chrome Brave Edge messages") {
+            let blocked = pixo_notify::permissions::blocked_senders();
+            let help = blocked.as_deref().unwrap_or("Check app alerts in Windows and site permissions in your browser.");
+            if self.action("Windows notifications", help, "Open settings") {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("ms-settings:notifications")
+                    .spawn();
+            }
+        }
         if self.visible(12, "Keep notifications (days)") {
             let mut days = s.notif_keep_days.to_string();
             if self.choice("Keep notifications (days)", &mut days, &["7", "14", "30", "90"]) {

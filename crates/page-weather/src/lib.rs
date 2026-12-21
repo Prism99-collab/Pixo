@@ -4,6 +4,7 @@ mod data;
 mod forecast;
 mod salat;
 pub use salat::SalatPage;
+pub use data::report;
 use data::{Forecast, Place, State};
 use pixo_core::{loc::t, store, time, Wake};
 use pixo_kit::{capsule, field, row_button, Cmd, Cx, Page, Tone};

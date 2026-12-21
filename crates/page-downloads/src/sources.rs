@@ -1,0 +1,196 @@
+use super::*;
+use grab::spotify::{self, Source};
+use pixo_tools::{new_cancel, Cancel};
+
+#[derive(Default)]
+pub(super) struct Hint {
+    spotify: bool,
+    auto: Mode,
+}
+impl Hint {
+    pub fn parse(text: &str) -> Self {
+        let link = grab::link_from_text(text);
+        let spotify =
+            text.trim().starts_with("spotify:") || link.as_ref().is_some_and(spotify::recognizes);
+        Self {
+            spotify,
+            auto: link.as_ref().map(grab::suggested_mode).unwrap_or_default(),
+        }
+    }
+    pub fn needs_picker(&self, selected: Mode) -> bool {
+        self.spotify && !matches!(selected, Mode::Images | Mode::Page)
+    }
+    pub fn mode(&self, selected: Mode) -> Mode {
+        if self.needs_picker(selected) {
+            Mode::Audio
+        } else if selected == Mode::Auto {
+            self.auto
+        } else {
+            selected
+        }
+    }
+    pub fn label(&self, selected: Mode) -> &'static str {
+        match self.mode(selected) {
+            Mode::Audio if self.spotify => "Find audio",
+            Mode::Audio => "Save audio",
+            Mode::Video => "Save video",
+            Mode::File => "Save file",
+            _ => "Download",
+        }
+    }
+}
+
+type Results = Result<Vec<Source>, &'static str>;
+pub(super) struct Picker {
+    cancel: Cancel,
+    rx: Receiver<Results>,
+    results: Option<Results>,
+}
+impl Drop for Picker {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl Picker {
+    pub fn start(text: &str, wake: Wake) -> Self {
+        let cancel = new_cancel();
+        let flag = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let url = spotify::track_url(text);
+        let results = match url {
+            None => Some(Err("Paste a single Spotify track link.")),
+            Some(url) => {
+                let _ = std::thread::Builder::new()
+                    .name("spotify-matches".into())
+                    .spawn(move || {
+                        let result = spotify::matches_for(&url, &flag);
+                        if tx.send(result).is_ok() {
+                            wake();
+                        }
+                    });
+                None
+            }
+        };
+        Self {
+            cancel,
+            rx,
+            results,
+        }
+    }
+}
+impl DownloadsPage {
+    pub(super) fn sources(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let Some(picker) = self.sources.as_mut() else {
+            return;
+        };
+        let th = cx.th;
+        let back = rect(r.right() - 62., r.y, 62., 26.);
+        if capsule(ui, th, id("dl.back.sources"), back, &t("Back"), Tone::Plain).clicked
+            || ui.take_key(vk::ESCAPE, false, false)
+        {
+            self.sources = None;
+            return;
+        }
+        ui.cv.text(
+            &t("YouTube matches"),
+            rect(r.x + 4., r.y, r.w - 72., 26.),
+            &th.text(14.).middle().trim(),
+        );
+        if picker.results.is_none() {
+            picker.results = match picker.rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("Search stopped. Try again.")),
+            };
+        }
+        let sources = match &picker.results {
+            Some(Ok(rows)) => rows,
+            pending => {
+                let status = match pending {
+                    Some(Err(message)) => *message,
+                    _ => "Looking up the Spotify track and searching YouTube…",
+                };
+                ui.cv.text(
+                    &t(status),
+                    r.margin(0., 30., 0., 0.),
+                    &th.text_dim(11.).center().middle().trim(),
+                );
+                return;
+            }
+        };
+        ui.cv.text(
+            &t("Choose a version you have permission to save."),
+            rect(r.x + 4., r.y + 26., r.w - 8., 19.),
+            &th.text_dim(10.5).middle().trim(),
+        );
+        let height = ((r.h - 47.) / 3.).min(52.);
+        let mut chosen = None;
+        for (i, source) in sources.iter().enumerate() {
+            let row = rect(r.x, r.y + 47. + height * i as f32, r.w, height);
+            let area = row.inset_xy(5., 0.);
+            let w = area.w - 76.;
+            ui.cv.text(
+                &source.title,
+                rect(area.x, area.y, w, height * 0.52),
+                &th.text(12.).middle().trim(),
+            );
+            ui.cv.text(
+                &source.by,
+                rect(area.x, area.y + height * 0.52, w, height * 0.45),
+                &th.text_dim(10.5).middle().trim(),
+            );
+            let b = rect(area.right() - 70., row.y + (height - 26.) / 2., 70., 26.);
+            let hit = capsule(
+                ui,
+                th,
+                id(&source.url),
+                b,
+                &format!("↓ {}", cx.settings.dl_audio.to_uppercase()),
+                Tone::Plain,
+            );
+            ui.tip(&hit, b, &source.title);
+            if hit.clicked {
+                chosen = Some(source.url.clone());
+            }
+        }
+        if let Some(url) = chosen {
+            let mut settings = cx.settings.clone();
+            settings.dl_kind = Mode::Audio.key().into();
+            settings.dl_playlist = false;
+            if self
+                .grab
+                .as_ref()
+                .and_then(|g| g.start(&url, &settings))
+                .is_some()
+            {
+                self.sources = None;
+                self.offer = None;
+                self.draft.clear();
+                self.hint = Hint::default();
+                ui.st.scroll(id("dl.history")).jump(0.);
+                pixo_sound::play("Tap");
+            } else {
+                cx.cmds.push(Cmd::Notice {
+                    glyph: "\u{E7BA}".into(),
+                    title: t("Could not queue audio"),
+                    sub: String::new(),
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn source_modes() {
+    let h = Hint::parse("Listen https://soundcloud.com/example/song");
+    assert_eq!(h.mode(Mode::Auto), Mode::Audio);
+    assert_eq!(h.mode(Mode::Video), Mode::Video);
+    let h = Hint::parse("spotify:track:4cOdK2wGLETKBW3PvgPWqT");
+    assert_eq!(h.label(Mode::Auto), "Find audio");
+    assert_eq!(h.mode(Mode::Page), Mode::Page);
+    assert_eq!(
+        Hint::parse("https://example.org/photo.png").mode(Mode::Auto),
+        Mode::File
+    );
+}

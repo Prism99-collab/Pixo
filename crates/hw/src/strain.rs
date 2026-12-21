@@ -34,6 +34,11 @@ impl Reading {
         })
     }
 
+    pub fn sample(&self, at: i64) -> StrainSample {
+        StrainSample { at: time::iso_utc(at), cpu: self.cpu, gpu: self.gpu,
+            ram: self.ram, gpu_temp: self.gpu_temp, zone_temp: self.zone_temp }
+    }
+
     fn pick(&self, target: usize) -> Option<f64> {
         [Some(self.cpu), self.gpu, Some(self.ram), self.gpu_temp, self.zone_temp][target]
     }
@@ -93,6 +98,7 @@ pub struct StrainWatch {
     fed_at: Option<i64>,
     history: VecDeque<StrainSample>,
     history_at: Option<i64>,
+    latest: Option<StrainSample>,
 }
 
 impl StrainWatch {
@@ -102,6 +108,10 @@ impl StrainWatch {
 
     /// One reading. `now_ms`: any steady clock (`pixo_core::time::tick_ms()`). At most one warning per call.
     pub fn feed(&mut self, r: &Reading, lines: &Lines, now_ms: u64) -> Option<Warning> {
+        self.feed_at(r, lines, now_ms, time::now_unix())
+    }
+
+    pub fn feed_at(&mut self, r: &Reading, lines: &Lines, now_ms: u64, at: i64) -> Option<Warning> {
         let now = now_ms as i64;
         let gap = self.fed_at.map(|t| now - t);
         if gap.is_some_and(|g| g > PAUSE_MS) {
@@ -110,11 +120,12 @@ impl StrainWatch {
         self.fed_at = Some(now);
         // a reading stands for the time since the one before (5 s at the watch's usual pace)
         let step = gap.unwrap_or(5000).clamp(0, 5000);
+        self.latest = Some(r.sample(at));
         // the last minute, one reading every 5 s, for the log
         if self.history_at.is_none_or(|t| now - t >= 4500) {
             self.history_at = Some(now);
-            self.history.push_back(StrainSample { at: time::iso_utc(time::now_unix()), cpu: r.cpu, gpu: r.gpu, ram: r.ram, gpu_temp: r.gpu_temp, zone_temp: r.zone_temp });
-            while self.history.len() > 12 {
+            self.history.push_back(r.sample(at));
+            while self.history.len() > 14 {
                 self.history.pop_front();
             }
         }
@@ -324,9 +335,11 @@ pub fn explain(key: &str, value: f64, line: f64, now: &StrainSample, before: &[S
 /// A warning with its whole story, ready for `StrainLog::add`. `apps`: `Snapshot::apps` (read while the line was
 /// crossed, thanks to `Monitor::track_apps`).
 pub fn event(w: &Warning, watch: &StrainWatch, apps: &[App], ctx: Context) -> StrainEvent {
-    let before = watch.history();
-    let at = time::iso_utc(time::now_unix());
-    let now = before.last().cloned().unwrap_or_else(|| StrainSample { at: at.clone(), ..Default::default() });
+    let now = watch.latest.clone().unwrap_or_default();
+    let at = now.at.clone();
+    let end = time::parse_iso(&at).unwrap_or_default();
+    let before: Vec<_> = watch.history.iter().filter(|s| time::parse_iso(&s.at)
+        .is_some_and(|t| (end - 60..end).contains(&t))).cloned().collect();
     let (top_cpu, top_gpu, top_memory) = top_apps(apps);
     let chip = crate::hwinfo::chip();
     StrainEvent {
@@ -357,9 +370,19 @@ pub fn event(w: &Warning, watch: &StrainWatch, apps: &[App], ctx: Context) -> St
 const KEEP: usize = 60;
 
 /// The strain log: the last 60 warnings, newest first.
+type PendingLog = std::sync::Arc<std::sync::Mutex<(bool, Option<(Vec<StrainEvent>, i64)>)>>;
+
 pub struct StrainLog {
+    pending: PendingLog,
+    writer: Option<std::thread::JoinHandle<()>>,
     dir: PathBuf,
     events: Vec<StrainEvent>,
+    status: &'static str,
+    cleared: i64,
+}
+
+impl Drop for StrainLog {
+    fn drop(&mut self) { self.flush(); }
 }
 
 impl StrainLog {
@@ -378,7 +401,33 @@ impl StrainLog {
             }),
             Err(_) => Vec::new(),
         };
-        StrainLog { dir: dir.to_path_buf(), events }
+        let cleared = std::fs::read_to_string(dir.join("incident-clear")).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        StrainLog { pending: Default::default(), writer: None, dir: dir.to_path_buf(), events, status: "Checking Windows logs", cleared }
+    }
+
+    pub fn windows_status(&self) -> &'static str {
+        self.status
+    }
+
+    pub(crate) fn status(&mut self, status: &'static str) {
+        self.status = status;
+    }
+
+    pub(crate) fn import(&mut self, records: Vec<StrainEvent>) {
+        let mut changed = false;
+        for event in records {
+            if time::parse_iso(&event.at).unwrap_or(0) <= self.cleared ||
+                self.events.iter().any(|e| e.key.starts_with("win:") && e.causes.first() == event.causes.first()) {
+                continue;
+            }
+            let index = self.events.partition_point(|e| e.at >= event.at);
+            if index < KEEP {
+                self.events.insert(index, event);
+                self.events.truncate(KEEP);
+                changed = true;
+            }
+        }
+        if changed { self.save(); }
     }
 
     pub fn events(&self) -> &[StrainEvent] {
@@ -393,15 +442,39 @@ impl StrainLog {
         self.dir.join("strain-log.txt")
     }
 
-    fn save(&self) {
-        // written beside the old one, then swapped in: a crash mid-save never loses the log
-        let (file, tmp) = (self.dir.join("strain-log.json"), self.dir.join("strain-log.json.tmp"));
-        let done = serde_json::to_string_pretty(&self.events).map_err(|e| e.to_string()).and_then(|json| {
-            std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&tmp, json)).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| e.to_string())
+    // One worker, one replaceable pending snapshot. Taking the last snapshot
+    // and retiring the worker must be atomic relative to a new request.
+    fn save(&mut self) {
+        let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        slot.1 = Some((self.events.clone(), self.cleared));
+        if slot.0 { return; }
+        slot.0 = true;
+        let pending = self.pending.clone();
+        let dir = self.dir.clone();
+        let result = std::thread::Builder::new().name("pixo-alert-save".into()).spawn(move || {
+            let mut next = pending.lock().unwrap_or_else(|e| e.into_inner()).1.take();
+            while let Some((events, cleared)) = next {
+                let save = || -> std::io::Result<()> {
+                    std::fs::create_dir_all(&dir)?;
+                    if cleared > 0 { std::fs::write(dir.join("incident-clear"), cleared.to_string())?; }
+                    let tmp = dir.join("strain-log.json.tmp");
+                    std::fs::write(&tmp, serde_json::to_vec_pretty(&events)?)?;
+                    std::fs::rename(tmp, dir.join("strain-log.json"))
+                };
+                if let Err(e) = save() { pixo_core::log!("strain log: {e}"); }
+                let mut state = pending.lock().unwrap_or_else(|e| e.into_inner());
+                next = state.1.take();
+                if next.is_none() { state.0 = false; return; }
+            }
         });
-        if let Err(e) = done {
-            pixo_core::log!("strain log: {e}");
+        match result {
+            Ok(handle) => self.writer = Some(handle),
+            Err(e) => { slot.0 = false; pixo_core::log!("strain log worker: {e}"); }
         }
+    }
+
+    fn flush(&mut self) {
+        if let Some(handle) = self.writer.take() { let _ = handle.join(); }
     }
 
     pub fn add(&mut self, e: StrainEvent) {
@@ -419,6 +492,7 @@ impl StrainLog {
     }
 
     pub fn clear(&mut self) {
+        self.cleared = time::now_unix();
         self.events.clear();
         self.save();
     }
@@ -470,6 +544,16 @@ pub fn report(events: &[StrainEvent], written: &str) -> String {
     for e in events {
         let when = time::parse_iso(&e.at).map(|u| stamp(u, true)).unwrap_or_else(|| e.at.clone());
         line(String::new());
+        if e.key.starts_with("win:") {
+            line(format!("{when}   {}", e.name));
+            for c in &e.causes { line(format!("  • {c}")); }
+            for sample in e.before.iter().chain(std::iter::once(&e.now)).filter(|s| !s.at.is_empty()) {
+                let gpu = sample.gpu.map_or_else(|| "—".into(), |v| format!("{v:.0}%"));
+                line(format!("  {}   CPU {:.0}% · RAM {:.0}% · GPU {gpu}", sample.at, sample.cpu, sample.ram));
+            }
+            if e.now.at.is_empty() { line("  No sample at this second".into()); }
+            continue;
+        }
         line(format!("{when}   {} {:.0}{} for {} s (line {:.0}{})", e.name, e.value.round(), e.unit, e.seconds, e.line.round(), e.unit));
         line("─".repeat(64));
         for c in &e.causes {
@@ -682,6 +766,7 @@ mod tests {
 
         log.add(an_event());
         assert_eq!((log.events().len(), log.unseen(), log.events()[0].key.as_str()), (2, 1, "cpu")); // newest first
+        log.flush();
         let text = std::fs::read_to_string(dir.join("strain-log.json")).unwrap();
         for field in ["\"At\"", "\"TopCpu\"", "\"MemoryMb\"", "\"PluggedIn\"", "\"CpuTemp\": null", "\"PowerMode\"", "\"MemoryGb\"", "\"Seen\": false", "\n  {"] {
             assert!(text.contains(field), "{field} missing in {text}");
@@ -693,8 +778,10 @@ mod tests {
         }
         assert_eq!(log.events().len(), 60);
         log.mark_seen();
+        log.flush();
         assert_eq!(StrainLog::open_in(&dir).unseen(), 0);
         log.clear();
+        log.flush();
         assert!(StrainLog::open_in(&dir).events().is_empty());
 
         // a damaged file starts a new log instead of failing

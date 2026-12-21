@@ -48,7 +48,7 @@ impl Form<'_, '_, '_> {
                 s.salat_clock = name.into();
                 self.changed = true;
             }
-            let hover = self.ui.fade(mix(key, 1), resp.hovered, 0.15);
+            let hover = self.ui.feedback(mix(key, 1), &resp, 0.78);
             let active = i == selected;
             let center = pt(b.cx(), b.y + 73.);
             let accent = if self.th.label == self.th.ink {

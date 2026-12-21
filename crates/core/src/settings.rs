@@ -268,6 +268,7 @@ pub struct Settings {
     /// The Weather page's wind: "auto" (km/h, or mph with °F), "kmh", "mph", "ms" or "kn".
     pub wind_unit: String,
     /// Strain warnings ("Overload risk" in Neon) and what they watch.
+    pub windows_incidents: bool,
     pub strain_warnings: bool,
     pub strain_cpu: bool,
     pub strain_gpu: bool,
@@ -514,14 +515,14 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             minimal_when_idle: true,
-            eco_on_battery: true,
+            eco_on_battery: false,
             notch_open_seconds: 0.35,
             notch_close_seconds: 0.25,
             page_order: Vec::new(),
             last_page: 0,
             pinned_pages: None,
             show_all_page_icons: false,
-            page_slide: false,
+            page_slide: true,
             notch_size: "standard".into(),
             body_opacity: 100,
             closed_style: String::new(),
@@ -639,6 +640,7 @@ impl Default for Settings {
             hardware_pins: Vec::new(),
             hardware_apps_top: false,
             wind_unit: "auto".into(),
+            windows_incidents: true,
             strain_warnings: true,
             strain_cpu: true,
             strain_gpu: true,
@@ -994,7 +996,7 @@ mod tests {
     #[test]
     fn reads_a_pixo2_file() {
         let s = parse(PIXO2.as_bytes()).expect("parses");
-        assert!(!s.minimal_when_idle && s.eco_on_battery);
+        assert!(!s.minimal_when_idle && !s.eco_on_battery && s.page_slide);
         assert_eq!((s.page_order.as_slice(), s.pinned_pages.as_deref(), s.notch_size.as_str()), (&[3, 1, 2][..], Some(&[][..]), "large"));
         assert_eq!((s.edge_gap, s.line_length, s.pos_x, s.alert_seconds), (9.5, 120.0, -0.25, 4.5));
         assert_eq!(s.closed_parts, ["clock", "battery"]);
@@ -1036,6 +1038,8 @@ mod tests {
     fn has_every_setting_under_its_name() {
         let out = serde_json::to_value(Settings::default()).unwrap();
         let mut ours: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
+        // Pixo 3's own settings, which Pixo 2 never had
+        ours.retain(|k| !["WindowsIncidents"].contains(k));
         ours.sort();
         let mut theirs: Vec<&str> = CSHARP_NAMES.split(' ').collect();
         assert_eq!(theirs.len(), 241);
@@ -1095,9 +1099,21 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_pixo2s() {
+    fn animation_defaults_preserve_saved_choices() {
+        let fresh = parse(b"{}").unwrap();
+        assert!(fresh.page_slide && !fresh.eco_on_battery && fresh.animated_visualizer);
+        assert_eq!(fresh.island_style, "classic");
+
+        let saved = parse(br#"{"PageSlide":false,"EcoOnBattery":true,"IslandStyle":"mercury","AnimatedVisualizer":false}"#).unwrap();
+        assert!(!saved.page_slide && saved.eco_on_battery && !saved.animated_visualizer);
+        assert_eq!(saved.island_style, "mercury");
+        assert_eq!(parse(&serde_json::to_vec(&saved).unwrap()), Some(saved));
+    }
+
+    #[test]
+    fn default_preferences() {
         let s = Settings::default();
-        assert!(s.minimal_when_idle && s.eco_on_battery && !s.page_slide && !s.show_all_page_icons && s.line_progress && s.check_updates);
+        assert!(s.minimal_when_idle && !s.show_all_page_icons && s.line_progress && s.check_updates);
         assert_eq!((s.pinned_pages.clone(), s.notch_size.as_str(), s.body_opacity, s.closed_style.as_str()), (None, "standard", 100, ""));
         assert_eq!((s.notch_width, s.edge_gap, s.line_length, s.line_thickness, s.pos_x), (0.0, 7.0, 118.0, 6.0, 0.0));
         assert_eq!((s.music_view.as_str(), s.music_size.as_str(), s.music_bg_blur, s.music_bg_clear, s.music_seek_step), ("lyrics", "m", 65, 58, 5));
@@ -1168,7 +1184,7 @@ mod tests {
         assert!(s.save_now());
         assert_eq!(Settings::load().language, "ar");
         let text = fs::read_to_string(crate::paths::data(FILE)).unwrap();
-        assert!(text.starts_with("{\n  \"MinimalWhenIdle\": true,\n  \"EcoOnBattery\": true,\n  \"PageOrder\": [],\n  \"PinnedPages\": null,"), "indented, in C#'s order");
+        assert!(text.starts_with("{\n  \"MinimalWhenIdle\": true,\n  \"EcoOnBattery\": false,\n  \"PageOrder\": [],\n  \"PinnedPages\": null,"), "indented, in C#'s order");
 
         // an older copy never lands after a newer one
         let old = s.snapshot().unwrap();

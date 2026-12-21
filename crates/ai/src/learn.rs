@@ -115,6 +115,8 @@ fn brief(tool: &str, args: &str) -> String {
     }
     let get = |k: &str| field(&n, k);
     match tool {
+        // (what was typed is never kept: it could be a message or a password)
+        "use_app" if get("action") == "type" => format!("use_app {}: type {}", get("app"), get("target")).trim().to_string(),
         "use_app" => format!("use_app {}: {} {}", get("app"), get("action"), format!("{} {}", get("target"), get("text")).trim()).trim().to_string(),
         "play_music" => format!("play_music {}: {}", get("where"), get("query")).trim().to_string(),
         "do_on_pc" => format!("do_on_pc: {}", get("command")),
@@ -180,7 +182,9 @@ fn note_habits(s: &mut Store, tool: &str, args: &str) {
     }
     if tool == "use_app" {
         add("apps used", field(&n, "app"));
-        if field(&n, "action") == "type" && len(&field(&n, "text")) <= 24 {
+        // only what looks like a name: never digits or symbols (a code or a password typed for the user)
+        let text = field(&n, "text");
+        if field(&n, "action") == "type" && len(&text) <= 24 && text.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '\'' | '-' | '.')) {
             add("names typed in apps", field(&n, "text"));
         }
     }
@@ -263,7 +267,7 @@ mod tests {
         record("call sam on discord now", &[step("use_app", r#"{"app":"Discord","action":"type","text":"sam"}"#, true), step("use_app", r#"{"app":"discord","action":"click","target":"Call"}"#, false)], 3.0);
         let got = like("call sam on discord");
         assert_eq!(got.len(), 1, "the same kind of request updates its recipe");
-        assert_eq!((got[0].uses, got[0].steps.as_str(), got[0].seconds), (3, "use_app Discord: type sam → (failed) use_app discord: click Call", 3.0));
+        assert_eq!((got[0].uses, got[0].steps.as_str(), got[0].seconds), (3, "use_app Discord: type → (failed) use_app discord: click Call", 3.0));
         assert_eq!(habits(), ["apps used: discord", "music app: spotify (3×), youtube", "names typed in apps: sam"], "only steps that worked count");
         record("hi", &[step("open", "{}", true)], 1.0);
         record("open my notes", &[], 1.0);
@@ -284,5 +288,7 @@ mod tests {
         clear();
         reset();
         assert_eq!((count(), habits().len()), (0, 0));
+        record("log in to the bank", &[step("use_app", r#"{"app":"bank","action":"type","text":"Hunter2!"}"#, true)], 1.0);
+        assert!(!habits().iter().any(|h| h.contains("Hunter2")), "a password-like text is never kept");
     }
 }

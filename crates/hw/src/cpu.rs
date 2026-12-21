@@ -57,6 +57,7 @@ pub(crate) struct CpuReading {
     pub zone: Option<ThermalZone>,
 }
 
+#[derive(Default)]
 pub(crate) struct Cpu {
     query: Option<Query>,
     total: Option<Counter>,

@@ -543,6 +543,15 @@ impl Open {
 
     /// The bytes of one format (at most `max`).
     fn bytes(&self, format: u32, max: usize) -> Option<Vec<u8>> {
+        self.with_bytes(format, max, |data| Some(data.to_vec()))
+    }
+
+    // The borrowed clipboard view cannot escape the lock, even on a decode error.
+    fn with_bytes<T>(&self, format: u32, max: usize, read: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+        struct Unlock(HGLOBAL);
+        impl Drop for Unlock {
+            fn drop(&mut self) { unsafe { let _ = GlobalUnlock(self.0); } }
+        }
         unsafe {
             let handle = HGLOBAL(GetClipboardData(format).ok()?.0);
             let size = GlobalSize(handle);
@@ -550,9 +559,8 @@ impl Open {
             if p.is_null() {
                 return None;
             }
-            let bytes = std::slice::from_raw_parts(p, size.min(max)).to_vec();
-            let _ = GlobalUnlock(handle);
-            Some(bytes)
+            let _guard = Unlock(handle);
+            read(std::slice::from_raw_parts(p, size.min(max)))
         }
     }
 
@@ -611,6 +619,19 @@ pub fn read_text() -> Option<String> {
     open.has(CF_UNICODETEXT).then(|| open.bytes(CF_UNICODETEXT, 64 * 1024 * 1024)).flatten().map(|b| text_from(&b))
 }
 
+/// The clipboard's text for something that reads it on the user's behalf (the AI): `None` when there's none, when
+/// a password manager marked it private, or when it's a lone key or token.
+pub fn shareable_text() -> Option<String> {
+    let open = Open::new(None)?;
+    let include = format(w!("CanIncludeInClipboardHistory"));
+    let can_include = open.has(include).then(|| open.bytes(include, 4).filter(|b| b.len() >= 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    if marked_private(open.has(format(w!("ExcludeClipboardContentFromMonitorProcessing"))), open.has(format(w!("Clipboard Viewer Ignore"))), can_include) {
+        return None;
+    }
+    let text = text_from(&open.bytes(CF_UNICODETEXT, 1024 * 1024)?);
+    (!looks_like_secret(&text)).then_some(text)
+}
+
 /// Inspect formats only. Text paste keeps precedence in a mixed clipboard.
 pub fn has_pasted_image() -> bool {
     Open::new(None).is_some_and(|open| !open.has(CF_UNICODETEXT) && open.has(CF_DIB))
@@ -620,9 +641,7 @@ pub fn has_pasted_image() -> bool {
 pub fn pasted_image() -> Option<crate::shelf_transfer::Picture> {
     let open = Open::new(None)?;
     if open.has(CF_UNICODETEXT) || !open.has(CF_DIB) { return None; }
-    let bytes = open.bytes(CF_DIB, 128 * 1024 * 1024)?;
-    drop(open);
-    let (width, height, bgra) = dib_to_bgra(&bytes)?;
+    let (width, height, bgra) = open.with_bytes(CF_DIB, 128 * 1024 * 1024, dib_to_bgra)?;
     Some(crate::shelf_transfer::Picture {width, height, bgra})
 }
 
@@ -640,13 +659,14 @@ pub fn chat_picture(p: &crate::shelf_transfer::Picture) -> Option<Vec<u8>> {
 }
 
 enum Read {
+    ImageNotice,
     Text(String),
     Image(u32, u32, Vec<u8>),
     Files(usize),
 }
 
 /// What was just copied; `None` for nothing readable, something marked private, or a lone key or token.
-fn read_clipboard(owner: HWND) -> Option<Read> {
+fn read_clipboard(owner: HWND, history: bool) -> Option<Read> {
     let open = Open::new(Some(owner))?;
     // password managers mark secrets so clipboard tools leave them alone (checked with the clipboard held open:
     // what's judged is what's read)
@@ -660,7 +680,8 @@ fn read_clipboard(owner: HWND) -> Option<Read> {
         let text = text_from(&open.bytes(CF_UNICODETEXT, 40_000)?);
         (!looks_like_secret(&text)).then_some(Read::Text(text))
     } else if open.has(CF_DIB) {
-        let (w, h, px) = dib_to_bgra(&open.bytes(CF_DIB, 512 * 1024 * 1024)?)?;
+        if !history { return Some(Read::ImageNotice); }
+        let (w, h, px) = open.with_bytes(CF_DIB, 512 * 1024 * 1024, dib_to_bgra)?;
         Some(Read::Image(w, h, px))
     } else if open.has(CF_HDROP) {
         // (how many, never which)
@@ -940,7 +961,7 @@ impl Inner {
             }
             s.options
         };
-        let read = read_clipboard(hwnd);
+        let read = read_clipboard(hwnd, options.history_on);
         // copies in quick succession: only the newest one counts (its own message is on the way)
         let Some(read) = read.filter(|_| unsafe { GetClipboardSequenceNumber() } == seq) else { return };
         let now = time::now_unix();
@@ -949,7 +970,7 @@ impl Inner {
                 let start: String = text.chars().take(400).collect();
                 (CopiedKind::Text, start.split(['\r', '\n', '\t']).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ").chars().take(80).collect())
             }
-            Read::Image(..) => (CopiedKind::Image, String::new()),
+            Read::ImageNotice | Read::Image(..) => (CopiedKind::Image, String::new()),
             Read::Files(n) => (CopiedKind::Files(*n), String::new()),
         };
         if options.history_on {
@@ -958,7 +979,7 @@ impl Inner {
                     lock(&self.state).store.add_text(&text, now);
                 }
                 Read::Image(w, h, px) => self.add_image(w, h, &px, now),
-                Read::Files(_) => {}
+                Read::ImageNotice | Read::Files(_) => {}
             }
         }
         {

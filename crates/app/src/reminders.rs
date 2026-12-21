@@ -10,6 +10,26 @@ pub fn store() -> &'static Arc<Reminders> {
     STORE.get_or_init(|| Reminders::load(crate::notch::waker(), time::now_unix()))
 }
 
+/// Avoid disk retries on the first timer tick. Scheduling and snoozing still
+/// use the same OnceLock, even if they race this background read.
+pub fn poll_due(now: i64) -> Option<Fired> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOADING: AtomicBool = AtomicBool::new(false);
+    if let Some(store) = STORE.get() {
+        return store.next_due(now);
+    }
+    if !LOADING.swap(true, Ordering::AcqRel) {
+        let result = std::thread::Builder::new().name("Reminder load".into()).spawn(|| {
+            store();
+            LOADING.store(false, Ordering::Release);
+        });
+        if result.is_err() {
+            LOADING.store(false, Ordering::Release);
+        }
+    }
+    None
+}
+
 #[test]
 #[ignore = "requires a fresh isolated PIXO_DATA directory"]
 fn search_to_persisted_due_and_snooze() {

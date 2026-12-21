@@ -31,7 +31,7 @@ fn button(ui: &mut Ui, th: &Theme, b: Rect, glyph: &str, label: &str, selected: 
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let hot = ui.fade(k, resp.hovered, 0.13);
+    let hot = ui.feedback(k, &resp, 0.78);
     if selected || hot > 0. {
         fill_shape(
             ui,

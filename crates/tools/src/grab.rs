@@ -8,6 +8,8 @@
 //! (the job says so while it waits). `Grab` is the page's list without its screen: jobs, the "at once" limit,
 //! progress, pictures, and `downloads.json`.
 
+pub mod spotify;
+
 use crate::heavy::{self, Tool, ToolError};
 use crate::{is_cancelled, lock, new_cancel, Cancel};
 use pixo_core::http::{self, Request, Response};
@@ -344,31 +346,88 @@ impl Link {
     }
 }
 
-/// What the user typed or pasted, as a link: its first word, `https://` put in front when it has no scheme.
-/// `None`: that isn't a link. Instant.
-pub fn link_from_text(text: &str) -> Option<Link> {
-    let first = text.split_whitespace().next()?;
-    if first.contains("://") {
-        Link::parse(first)
-    } else {
-        Link::parse(&format!("https://{first}"))
+/// Accept app share sheets (title, URL and trailing credit), Markdown and plain links.
+/// Keep the original query and fragment intact for signed URLs and media extractors.
+pub fn url_from_text(text: &str) -> Option<String> {
+    let text = text.trim();
+    let mut bare = None;
+    for (i, word) in text.split_whitespace().enumerate() {
+        let token = word.split_once("](").map_or(word, |(_, dest)| dest);
+        let mut raw = token.trim_start_matches(['<', '(', '[', '"', '“', '‘', '\'']);
+        if raw.len() > 8000 {
+            continue;
+        }
+        if raw != text {
+            raw = raw.trim_end_matches(['>', '"', '”', '’', '\'', '.', ',', '!', '。', '，']);
+            for (open, close) in [('(', ')'), ('[', ']')] {
+                if raw.ends_with(close) && raw.matches(close).count() > raw.matches(open).count() {
+                    raw = &raw[..raw.len() - 1];
+                }
+            }
+        }
+        if raw.contains("://") {
+            if Link::parse(raw).is_some() {
+                return Some(raw.to_owned());
+            }
+        } else if bare.is_none() && raw.contains('.') && !raw.contains('\\') {
+            let url = format!("https://{raw}");
+            if let Some(link) = Link::parse(&url) {
+                let host = link.host();
+                if host.contains('.') && host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '-'))
+                    && (i == 0 || raw.contains('/') || is_media_host(host))
+                {
+                    bare = Some(url);
+                }
+            }
+        }
     }
+    bare
+}
+
+pub fn link_from_text(text: &str) -> Option<Link> {
+    Link::parse(&url_from_text(text)?)
 }
 
 /// Sites known to be pages of videos or music: straight to yt-dlp, no need to look first.
 const MEDIA_HOSTS: &[&str] = &[
     "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "x.com", "twitter.com", "facebook.com", "fb.watch", "reddit.com", "redd.it", "twitch.tv", "vimeo.com",
-    "dailymotion.com", "soundcloud.com", "bandcamp.com", "bilibili.com", "pinterest.", "tumblr.com", "streamable.com", "kick.com", "rumble.com", "mixcloud.com",
-    "threads.net", "snapchat.com", "linkedin.com", "9gag.com", "imgur.com", "vk.com", "ok.ru",
+    "dailymotion.com", "bilibili.com", "pinterest.", "tumblr.com", "streamable.com", "kick.com", "rumble.com",
+    "threads.net", "threads.com", "snapchat.com", "linkedin.com", "9gag.com", "imgur.com", "vk.com", "ok.ru",
+    "fb.com", "fb.me", "dai.ly", "pin.it", "b23.tv", "youtube-nocookie.com", "t.co", "medal.tv",
 ];
 
+const MUSIC_HOSTS: &[&str] = &["soundcloud.com", "snd.sc", "bandcamp.com", "mixcloud.com", "music.youtube.com", "audiomack.com", "hearthis.at"];
+
+fn on_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.strip_suffix(domain).is_some_and(|front| front.ends_with('.'))
+}
+
 fn is_media_host(host: &str) -> bool {
-    MEDIA_HOSTS.iter().any(|h| match h.strip_suffix('.') {
+    MEDIA_HOSTS.iter().chain(MUSIC_HOSTS).any(|h| match h.strip_suffix('.') {
         // "pinterest." has many endings (pinterest.com, pinterest.co.uk…)
         Some(stem) => host.split('.').any(|label| label == stem),
         // the site itself or a part of it (m.youtube.com), not a name that merely ends alike (netflix.com isn't x.com)
-        None => host == *h || host.strip_suffix(h).is_some_and(|front| front.ends_with('.')),
+        None => on_domain(host, h),
     })
+}
+
+/// Fast hint for the queue and page. Auto still probes unknown hosts for direct attachments.
+pub fn suggested_mode(link: &Link) -> Mode {
+    let host = link.host();
+    let ext = extension(&link.path).to_ascii_lowercase();
+    if matches!(ext.as_str(), ".m3u8" | ".mpd") {
+        Mode::Video
+    } else if matches!(host, "i.redd.it" | "preview.redd.it" | "external-preview.redd.it" | "i.imgur.com")
+        || matches!(ext.as_str(), ".jpg" | ".jpeg" | ".png" | ".webp" | ".gif" | ".mp4" | ".webm" | ".mov" | ".mp3" | ".m4a" | ".wav" | ".flac" | ".ogg")
+    {
+        Mode::File
+    } else if MUSIC_HOSTS.iter().any(|domain| on_domain(host, domain)) {
+        Mode::Audio
+    } else if is_media_host(host) {
+        Mode::Video
+    } else {
+        Mode::Auto
+    }
 }
 
 // ───────────────────────────── names ─────────────────────────────
@@ -527,7 +586,7 @@ pub fn runs_when_opened(path: &Path) -> bool {
 }
 
 /// Marks a file as come from the internet (what browsers do), so Windows checks it before it runs.
-fn mark_from_web(path: &Path) {
+pub(crate) fn mark_from_web(path: &Path) {
     let _ = fs::write(with_suffix(path, ":Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n");
 }
 
@@ -544,9 +603,13 @@ fn head_of(link: &Link) -> Result<Response, String> {
 
 /// The whole body, up to `cap` bytes (`cut`: what's past it is dropped; else the answer is refused).
 fn fetch(link: &Link, cap: usize, cut: bool, cancel: &Cancel) -> Result<(Response, Vec<u8>), GrabError> {
+    fetch_request(&request(&link.as_string()), cap, cut, cancel)
+}
+
+fn fetch_request(req: &Request, cap: usize, cut: bool, cancel: &Cancel) -> Result<(Response, Vec<u8>), GrabError> {
     let mut body = Vec::new();
     let mut over = false;
-    let res = http::send_stream(&request(&link.as_string()), &mut |chunk| {
+    let res = http::send_stream(req, &mut |chunk| {
         let room = cap - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
         over |= chunk.len() > room;
@@ -579,15 +642,18 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// A file straight from its link, written as .part and named when it's whole.
-fn file(link: &Link, folder: &Path, name: Option<String>, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
-    let head = head_of(link).map_err(net)?;
+fn file(link: &Link, folder: &Path, probe: Option<Response>, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+    let head = match probe {
+        Some(head) => head,
+        None => head_of(link).map_err(net)?,
+    };
     if is_cancelled(cancel) {
         return Err(stopped());
     }
     if !head.ok() {
         return Err(fail(format!("The site answered {}{}", head.status, reason(head.status))));
     }
-    let name = name.unwrap_or_else(|| name_of(&head, link));
+    let name = name_of(&head, link);
     let path = free(folder, &name);
     let part = with_suffix(&path, ".part");
     st.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -878,8 +944,16 @@ fn title_of(html: Option<&str>, page: &Link) -> String {
 
 /// The picture or video a page shares (its link preview), for pages no tool knows.
 fn shared_media(html: &str, page: &Link) -> Option<Link> {
+    // A failed video extraction must not report success by saving the poster.
+    let video_only = matches!(page.site(), "fb.watch" | "v.redd.it" | "youtu.be")
+        || on_domain(page.host(), "youtube.com")
+        || page.path.split('/').any(|p| matches!(p, "reel" | "reels" | "watch" | "video" | "videos"))
+        || page.path.starts_with("/share/v/") || page.path.starts_with("/share/r/");
     let metas: Vec<&str> = tags(html, &["meta"]).map(|(_, t)| t).collect();
     ["og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream", "og:image:secure_url", "og:image", "twitter:image"].iter().find_map(|prop| {
+        if video_only && prop.contains("image") {
+            return None;
+        }
         metas.iter().find_map(|tag| {
             let named = attr(tag, "property").or_else(|| attr(tag, "name"))?;
             let content = attr(tag, "content").filter(|c| !c.is_empty())?;
@@ -990,12 +1064,13 @@ fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Can
                 if let Ok((res, data)) = fetch(u, 100 << 20, false, cancel) {
                     let kind = media_type(&res);
                     let wanted = res.ok() && (kind.is_empty() || kind.starts_with("image/")) && !data.is_empty() && !(o.large_images_only && data.len() < 15_000);
-                    if wanted {
-                        let _one = lock(&naming);
-                        if fs::write(free(&dir, &name_of(&res, u)), &data).is_ok() {
-                            saved.fetch_add(1, Ordering::Relaxed);
-                            bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-                        }
+                    let _one = lock(&naming);
+                    let target = free(&dir, &name_of(&res, u));
+                    // (the server names the file: a "picture" called setup.exe or x.lnk is not one)
+                    if wanted && !runs_when_opened(&target) && fs::write(&target, &data).is_ok() {
+                        mark_from_web(&target);
+                        saved.fetch_add(1, Ordering::Relaxed);
+                        bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                     }
                 }
                 let mut g = lock(&shared);
@@ -1358,7 +1433,7 @@ fn media(url: &str, o: &Options, audio: bool, st: &mut State, report: Report, ca
     ensure_tools(st, report, cancel)?;
     let quickjs = heavy::is_ready(Tool::QuickJs).then(|| heavy::tool_path(Tool::QuickJs));
     let mut cmd = Command::new(heavy::tool_path(Tool::YtDlp));
-    cmd.args(media_args(url, o, audio, &heavy::ffmpeg_dir(), quickjs.as_deref())).current_dir(&o.folder).env("PYTHONIOENCODING", "utf-8");
+    cmd.args(media_args(url, o, audio, &heavy::ffmpeg_dir(), quickjs.as_deref())).env("PYTHONIOENCODING", "utf-8");
     let mut out = MediaOut::default();
     let ended = run_program(&mut cmd, None, cancel, &mut |line| {
         if media_line(line, st, &mut out) {
@@ -1472,6 +1547,9 @@ fn friendly(e: &str) -> String {
 /// time, with how it's going; setting `cancel` stops it within a moment and removes what was half-made.
 pub fn run(url: &str, o: &Options, report: &mut (dyn FnMut(&State) + Send), cancel: &Cancel) -> Result<PathBuf, GrabError> {
     let link = Link::parse(url).ok_or_else(|| fail("That isn't a link"))?;
+    if spotify::recognizes(&link) && !matches!(o.mode, Mode::Page | Mode::Images) {
+        return Err(fail("Paste a Spotify track in Downloads and choose an audio source"));
+    }
     fs::create_dir_all(&o.folder).map_err(|e| fail(format!("The folder can't be written ({e})")))?;
     let mut st = State::default();
     let st = &mut st;
@@ -1483,13 +1561,24 @@ pub fn run(url: &str, o: &Options, report: &mut (dyn FnMut(&State) + Send), canc
         Mode::Audio => return media(url, o, true, st, report, cancel),
         Mode::Auto => {}
     }
-    if !is_media_host(link.host()) {
+    let suggested = suggested_mode(&link);
+    if suggested == Mode::Audio {
+        return media(url, o, true, st, report, cancel);
+    }
+    if matches!(suggested, Mode::Auto | Mode::File) {
         // a file, or a page? the headers say (a page goes to yt-dlp, then to its shared picture or video)
-        if let Ok(head) = head_of(&link) {
-            let attachment = head.header("content-disposition").is_some_and(|v| disposition(v).0);
-            if head.ok() && (attachment || !media_type(&head).contains("html")) {
-                return file(&link, &o.folder, Some(name_of(&head, &link)), st, report, cancel);
+        match head_of(&link) {
+            Ok(head) => {
+                let attachment = head.header("content-disposition").is_some_and(|v| disposition(v).0);
+                let mime = media_type(&head);
+                let manifest = mime.contains("mpegurl") || mime == "application/dash+xml";
+                let direct = if head.ok() { !manifest && (attachment || !mime.contains("html")) } else { suggested == Mode::File };
+                if direct {
+                    return file(&link, &o.folder, Some(head), st, report, cancel);
+                }
             }
+            Err(e) if suggested == Mode::File && !is_cancelled(cancel) => return Err(net(e)),
+            Err(_) => {}
         }
         if is_cancelled(cancel) {
             return Err(stopped());
@@ -1858,28 +1947,48 @@ impl Grab {
 
     /// Instant: a copy of the list.
     pub fn snapshot(&self) -> Snapshot {
+        let mut out = Snapshot::default();
+        self.refresh(&mut out);
+        out
+    }
+
+    /// Reuse owned strings for unchanged rows while progress moves on other jobs.
+    pub fn refresh(&self, out: &mut Snapshot) {
         let q = lock(&self.0.queue);
-        let running: Vec<&Job> = q.jobs.iter().map(|e| &e.job).filter(|j| j.status == Status::Running).collect();
-        Snapshot {
-            loaded: q.loaded,
-            running: running.len(),
-            share: running.iter().find_map(|j| j.state.fraction()),
-            speed: running.iter().map(|j| j.state.speed.max(0.0)).sum(),
-            bytes: running.iter().filter(|j| j.state.stage != Stage::Tools && j.mode != Mode::Images).map(|j| j.state.done.max(0) as f64).sum(),
-            jobs: q.jobs.iter().map(|e| e.job.clone()).collect(),
+        out.loaded = q.loaded;
+        out.running = 0;
+        out.share = None;
+        out.speed = 0.;
+        out.bytes = 0.;
+        if q.jobs.len() != out.jobs.len() || q.jobs.iter().zip(&out.jobs).any(|(e, j)| e.job.id != j.id) {
+            let mut previous: std::collections::HashMap<_, _> = out.jobs.drain(..).map(|j| (j.id, j)).collect();
+            out.jobs.extend(q.jobs.iter().map(|e| previous.remove(&e.job.id).unwrap_or_default()));
+        }
+        for (entry, row) in q.jobs.iter().zip(&mut out.jobs) {
+            let j = &entry.job;
+            if row != j {
+                *row = j.clone();
+            }
+            if j.status == Status::Running {
+                out.running += 1;
+                out.share = out.share.or_else(|| j.state.fraction());
+                out.speed += j.state.speed.max(0.);
+                if j.state.stage != Stage::Tools && j.mode != Mode::Images {
+                    out.bytes += j.state.done.max(0) as f64;
+                }
+            }
         }
     }
 
-    /// Adds what was typed or pasted (its first word; `https://` assumed) to the top of the list, taken the way
+    /// Adds the URL from a typed link or shared message to the top of the list, taken the way
     /// Settings says (`dl_kind` and its choices), and starts it when a place is free. Instant. `None`: that isn't a
     /// link (nothing added).
     pub fn start(&self, text: &str, settings: &Settings) -> Option<u64> {
-        let link = link_from_text(text)?;
-        // (yt-dlp gets the address as it was written, `#…` included)
-        let first = text.split_whitespace().next().unwrap_or("");
-        let url = if first.contains("://") { first.to_string() } else { format!("https://{first}") };
+        let url = url_from_text(text)?;
+        let link = Link::parse(&url)?;
         let mode = Mode::from_key(&settings.dl_kind);
-        let kind = if mode == Mode::Auto { Kind::File } else { Kind::from_key(mode.key()) };
+        let hint = if mode == Mode::Auto { suggested_mode(&link) } else { mode };
+        let kind = Kind::from_key(hint.key());
         let mut q = lock(&self.0.queue);
         let id = q.next_id;
         q.next_id += 1;
@@ -1956,45 +2065,41 @@ impl Grab {
     pub fn offer_for(&self, clipboard_text: &str) -> Option<String> {
         let clip = clipboard_text.trim();
         let link = Link::parse(clip).filter(|_| clip.len() <= 2000)?;
+        if spotify::recognizes(&link) || on_domain(link.host(), "spotify.com") || on_domain(link.host(), "spotify.link") {
+            return None;
+        }
         (!lock(&self.0.queue).jobs.iter().any(|e| e.job.url == clip)).then(|| link.site().to_string())
     }
 
-    /// A done entry without its picture or its length (ffmpeg wasn't there yet): both are read from its file, once,
-    /// on a short-lived thread. Instant; does nothing while ffmpeg is missing.
-    pub fn backfill(&self, id: u64) {
-        if !heavy::is_ready(Tool::Ffmpeg) {
-            return;
-        }
+    /// Blocking. Called by the page's single backfill worker. Never hold the
+    /// shared queue while checking a path (it may be on a disconnected drive).
+    pub fn backfill(&self, id: u64, cancel: &Cancel) {
+        if is_cancelled(cancel) || !heavy::is_ready(Tool::Ffmpeg) { return; }
+        let (file, need_info, need_thumb) = {
+            let q = lock(&self.0.queue);
+            let Some(e) = q.jobs.iter().find(|e| e.job.id == id && e.job.status == Status::Done && !e.thumb_asked) else { return };
+            let media = matches!(e.job.kind, Kind::Video | Kind::Audio);
+            (e.job.file.clone(), media && e.job.duration <= 0.0, e.job.thumb.is_empty())
+        };
+        if !(need_info || need_thumb) || !Path::new(&file).exists() || is_cancelled(cancel) { return; }
+        let info = need_info.then(|| media_info(Path::new(&file), cancel));
+        let pic = (need_thumb && !is_cancelled(cancel)).then(|| thumb(&file, "", cancel)).flatten();
+        if is_cancelled(cancel) { return; }
         let mut q = lock(&self.0.queue);
-        let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id && e.job.status == Status::Done && !e.thumb_asked) else { return };
-        let media = matches!(e.job.kind, Kind::Video | Kind::Audio);
-        if !(e.job.thumb.is_empty() || (media && e.job.duration <= 0.0)) || !Path::new(&e.job.file).exists() {
+        let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) else { return };
+        e.thumb_asked = true;
+        if let Some((d, h)) = info {
+            e.job.duration = d;
+            if e.job.height <= 0 { e.job.height = h; }
+        }
+        if let Some(p) = pic {
+            e.job.thumb = p.to_string_lossy().into_owned();
+        } else if info.is_none() {
             return;
         }
-        e.thumb_asked = true;
-        let (file, need_info, need_thumb) = (e.job.file.clone(), media && e.job.duration <= 0.0, e.job.thumb.is_empty());
         drop(q);
-        let inner = self.0.clone();
-        let _ = std::thread::Builder::new().name("pixo-grab-thumb".into()).spawn(move || {
-            let never = new_cancel();
-            let info = need_info.then(|| media_info(Path::new(&file), &never));
-            let pic = need_thumb.then(|| thumb(&file, "", &never)).flatten();
-            let mut q = lock(&inner.queue);
-            if let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) {
-                if let Some((d, h)) = info {
-                    e.job.duration = d;
-                    if e.job.height <= 0 {
-                        e.job.height = h;
-                    }
-                }
-                if let Some(p) = pic {
-                    e.job.thumb = p.to_string_lossy().into_owned();
-                }
-            }
-            drop(q);
-            save_now(&inner);
-            (inner.wake)();
-        });
+        save_now(&self.0);
+        (self.0.wake)();
     }
 
     /// Writes downloads.json now (Pixo is closing). BLOCKS for the write.
@@ -2056,6 +2161,19 @@ fn pump(inner: &Arc<Inner>) {
     }
 }
 
+// Optional remote previews can outlive a fast download. Above this cap
+// the normal completion path still generates the final thumbnail.
+static REMOTE_PREVIEWS: AtomicUsize = AtomicUsize::new(0);
+struct PreviewPermit;
+impl PreviewPermit {
+    fn acquire() -> Option<Self> {
+        REMOTE_PREVIEWS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then_some(n + 1)).ok().map(|_| Self)
+    }
+}
+impl Drop for PreviewPermit {
+    fn drop(&mut self) { REMOTE_PREVIEWS.fetch_sub(1, Ordering::Relaxed); }
+}
+
 fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &Cancel) {
     (inner.wake)();
     let mut last_wake = Instant::now();
@@ -2066,11 +2184,12 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
         let big = old.stage != st.stage || old.title != st.title || old.file != st.file || old.files != st.files;
         e.job.state = st.clone();
         // the site's picture while it downloads (fetched once, on its own short-lived thread)
-        if !st.thumb_url.is_empty() && e.job.thumb.is_empty() && !e.thumb_asked {
+        if let Some(permit) = (!st.thumb_url.is_empty() && e.job.thumb.is_empty() && !e.thumb_asked).then(PreviewPermit::acquire).flatten() {
             e.thumb_asked = true;
-            let (inner, page, pic) = (inner.clone(), e.job.url.clone(), st.thumb_url.clone());
+            let (inner, page, pic, stop) = (inner.clone(), e.job.url.clone(), st.thumb_url.clone(), cancel.clone());
             let _ = std::thread::Builder::new().name("pixo-grab-thumb".into()).spawn(move || {
-                if let Some(p) = thumb(&page, &pic, &new_cancel()) {
+                let _permit = permit;
+                if let Some(p) = thumb(&page, &pic, &stop) {
                     if let Some(e) = lock(&inner.queue).jobs.iter_mut().find(|e| e.job.id == id && e.job.thumb.is_empty()) {
                         e.job.thumb = p.to_string_lossy().into_owned();
                     }
@@ -2191,6 +2310,39 @@ mod tests {
         assert_eq!(link_from_text("http://a.test/x\nsecond"), Link::parse("http://a.test/x"));
         assert_eq!(link_from_text("ftp://a.test/x"), None);
         assert_eq!(link_from_text("   "), None);
+    }
+
+    #[test]
+    fn shared_app_links_keep_their_signatures() {
+        for (message, url) in [
+            ("Listen to this song\nhttps://on.soundcloud.com/a?sig=az%2F+bc==#t=42 via SoundCloud", "https://on.soundcloud.com/a?sig=az%2F+bc==#t=42"),
+            ("[Watch](https://www.facebook.com/share/r/123/?a=1&b=2)", "https://www.facebook.com/share/r/123/?a=1&b=2"),
+            ("Look at <https://www.reddit.com/r/rust/s/XyZ>.", "https://www.reddit.com/r/rust/s/XyZ"),
+            ("A clip (https://example.test/movie_(1).mp4).", "https://example.test/movie_(1).mp4"),
+            ("song.mp3 on https://snd.sc/XyZ", "https://snd.sc/XyZ"),
+        ] {
+            assert_eq!(url_from_text(message).as_deref(), Some(url));
+        }
+        for message in ["not a link", "user@example.test", "https://u:p@site.test", "file:///x.mp3", "javascript:alert(1)"] {
+            assert_eq!(url_from_text(message), None);
+        }
+    }
+
+    #[test]
+    fn auto_routes_music_video_and_direct_files() {
+        for (path, mode) in [
+            ("on.soundcloud.com/q", Mode::Audio), ("soundcloud.com/artist/track", Mode::Audio),
+            ("artist.bandcamp.com/track/t", Mode::Audio), ("music.youtube.com/watch?v=1", Mode::Audio),
+            ("m.facebook.com/reel/1", Mode::Video), ("fb.watch/a", Mode::Video), ("www.reddit.com/r/a/s/id", Mode::Video),
+            ("v.redd.it/123", Mode::Video), ("video.test/manifest.m3u8?sig=a", Mode::Video),
+            ("i.redd.it/abc.jpg", Mode::File), ("cdn.test/song.mp3?sig=x", Mode::File),
+            ("soundcloud.com.other.test/a", Mode::Auto), ("notsoundcloud.com/track", Mode::Auto),
+        ] {
+            assert_eq!(suggested_mode(&link_from_text(path).unwrap()), mode, "{path}");
+        }
+        let poster = "<meta property='og:image' content='/poster.jpg'>";
+        assert_eq!(shared_media(poster, &link("https://www.facebook.com/share/r/id")), None);
+        assert!(shared_media(poster, &link("https://www.facebook.com/photo/id")).is_some());
     }
 
     #[test]
@@ -2675,6 +2827,10 @@ mod tests {
         assert_eq!(grab.offer_for(&format!("{base}/a.bin")), None, "in the list already");
         assert_eq!(grab.offer_for(" https://www.new.test/x "), Some("new.test".into()));
         assert_eq!(grab.offer_for("just words"), None);
+        assert_eq!(grab.offer_for("https://open.spotify.com/track/abc"), None);
+        assert_eq!(grab.offer_for("https://spotify.link/abc"), None);
+        assert_eq!(grab.offer_for("https://spotify.app.link/abc"), None);
+        assert!(grab.offer_for("https://otherspotify.com/abc").is_some());
 
         // kept: what had ended, as Pixo 2's file was written
         grab.save_now();
@@ -2692,7 +2848,13 @@ mod tests {
         grab.retry(bad, &s);
         grab.retry(good, &s); // (done: not something to try again)
         wait(&|s| s.jobs.iter().all(|j| j.status != Status::Running && j.status != Status::Waiting));
+        let mut current = grab.snapshot();
+        let original = current.jobs.iter().find(|j| j.id == good).unwrap().url.as_ptr();
+        grab.refresh(&mut current);
+        assert_eq!(current.jobs.iter().find(|j| j.id == good).unwrap().url.as_ptr(), original);
         grab.dismiss(bad);
+        grab.refresh(&mut current);
+        assert_eq!(current.jobs[0].url.as_ptr(), original);
         assert_eq!(grab.snapshot().jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [good]);
         grab.stop(good);
         grab.stop(9999);
@@ -2702,7 +2864,7 @@ mod tests {
         assert_eq!(pixo_core::store::load::<Vec<Saved>>(STORE).map(|k| k.len()), Some(0));
         assert!(dir.join("a.bin").is_file(), "the files stay");
         grab.set_at_once(99);
-        grab.backfill(good);
+        grab.backfill(good, &new_cancel());
         grab.stop_all();
     }
 

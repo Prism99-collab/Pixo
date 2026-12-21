@@ -1,5 +1,5 @@
-//! Only Pixo's regenerable download previews and abandoned thumbnail staging
-//! files qualify. No recursion, wildcards, personal folders or shell deletes.
+//! Bounded cache scan. Every candidate needs a known folder, a strict
+//! filename, a matching signature, and stable identity at confirmation.
 use std::{
     fs::{self, File, OpenOptions},
     io::Read,
@@ -13,13 +13,26 @@ use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
 pub enum Kind {
     Preview,
     Staging,
+    Explorer,
+    Shaders,
 }
 
 impl Kind {
-    fn dir(self) -> PathBuf {
+    fn slot(self) -> usize {
         match self {
-            Self::Preview => pixo_core::paths::data("download-thumbs"),
-            Self::Staging => std::env::temp_dir(),
+            Self::Preview | Self::Staging => 0,
+            Self::Explorer => 1,
+            Self::Shaders => 2,
+        }
+    }
+
+    fn dir(self) -> Option<PathBuf> {
+        let local = || std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        match self {
+            Self::Preview => Some(pixo_core::paths::data("download-thumbs")),
+            Self::Staging => Some(std::env::temp_dir()),
+            Self::Explorer => Some(local()?.join(r"Microsoft\Windows\Explorer")),
+            Self::Shaders => Some(local()?.join("D3DSCache")),
         }
     }
     fn matches(self, s: &str) -> bool {
@@ -27,6 +40,36 @@ impl Kind {
             Self::Preview => s.strip_suffix(".jpg").is_some_and(|name| {
                 name.len() == 16 && name.bytes().all(|c| c.is_ascii_hexdigit())
             }),
+            Self::Explorer => s
+                .strip_prefix("thumbcache_")
+                .and_then(|s| s.strip_suffix(".db"))
+                .is_some_and(|size| {
+                    matches!(
+                        size,
+                        "16" | "32" | "48" | "96" | "256" | "768" | "1280" | "1920" | "2560"
+                    )
+                }),
+            Self::Shaders => {
+                let Some(stem) = s.strip_suffix(".dxcache") else {
+                    return false;
+                };
+                let Some(guid) = stem.get(..36) else {
+                    return false;
+                };
+                let suffix = &stem[36..];
+                guid.bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                }) && (suffix.is_empty()
+                    || (suffix.starts_with("_VEN_")
+                        && suffix.len() <= 80
+                        && suffix
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'&' || c == b'_')))
+            }
             Self::Staging => {
                 let Some(name) = s.strip_prefix("pixo-thumb-") else {
                     return false;
@@ -47,27 +90,35 @@ struct Identity {
 }
 pub struct Entry {
     kind: Kind,
-    name: String,
+    dir: PathBuf,
+    pub name: String,
     identity: Identity,
 }
 #[derive(Default)]
 pub struct Plan {
     files: Vec<Entry>,
-    pub bytes: [u64; 2],
-    pub counts: [usize; 2],
+    pub bytes: [u64; 3],
+    pub counts: [usize; 3],
     pub partial: bool,
 }
 impl Plan {
     pub fn sample() -> Self {
         Self {
-            bytes: [9_382_117, 1_252_178],
-            counts: [42, 2],
+            bytes: [9_382_117, 15_252_178, 400_000],
+            counts: [42, 2, 8],
             ..Self::default()
         }
     }
-    pub fn totals(&self, enabled: [bool; 2]) -> (usize, u64) {
+    pub fn preview(&self, selected: [bool; 3], index: usize) -> Option<(&str, u64)> {
+        self.files
+            .iter()
+            .filter(|f| selected[f.kind.slot()])
+            .nth(index)
+            .map(|f| (f.name.as_str(), f.identity.length))
+    }
+    pub fn totals(&self, enabled: [bool; 3]) -> (usize, u64) {
         let mut result = (0, 0);
-        for i in 0..2 {
+        for i in 0..3 {
             if enabled[i] {
                 result.0 += self.counts[i];
                 result.1 += self.bytes[i];
@@ -128,7 +179,7 @@ fn inspect(
     days: u64,
     delete: bool,
 ) -> Option<(File, Identity)> {
-    if !kind.matches(name) {
+    if days < 7 || !kind.matches(name) {
         return None;
     }
     let mut file = OpenOptions::new()
@@ -153,19 +204,24 @@ fn inspect(
     let meta = file.metadata().ok()?;
     let modified = meta.modified().ok()?;
     if !(12..=20 * 1024 * 1024).contains(&meta.len())
-        || modified.elapsed().ok()?.as_secs() < 86400 * days
-        || meta.created().ok()?.elapsed().ok()?.as_secs() < 86400 * days
+        || modified.elapsed().ok()?.as_secs() < 86400u64.checked_mul(days)?
+        || meta.created().ok()?.elapsed().ok()?.as_secs() < 86400u64.checked_mul(days)?
     {
         return None;
     }
     let mut signature = [0; 12];
     file.read_exact(&mut signature).ok()?;
     let jpeg = signature.starts_with(&[255, 216, 255]);
-    if !jpeg
-        && (kind == Kind::Preview
-            || !(signature.starts_with(b"\x89PNG\r\n\x1a\n")
-                || (&signature[..4] == b"RIFF" && &signature[8..] == b"WEBP")))
-    {
+    let known = match kind {
+        Kind::Explorer => signature.starts_with(b"CMMM"),
+        Kind::Shaders => signature.starts_with(b"SQLite forma"),
+        Kind::Preview => jpeg,
+        Kind::Staging => {
+            jpeg || signature.starts_with(b"\x89PNG\r\n\x1a\n")
+                || (&signature[..4] == b"RIFF" && &signature[8..] == b"WEBP")
+        }
+    };
+    if !known {
         return None;
     }
     let index = (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64;
@@ -185,11 +241,38 @@ fn inspect(
 
 pub fn scan(days: u64) -> Plan {
     let mut p = Plan::default();
-    for kind in [Kind::Preview, Kind::Staging] {
-        let dir = kind.dir();
-        if kind == Kind::Preview && matches!(dir.try_exists(), Ok(false)) {
+    let mut dirs = vec![];
+    for kind in [Kind::Explorer, Kind::Preview, Kind::Staging, Kind::Shaders] {
+        let Some(root) = kind.dir() else { continue };
+        if matches!(root.try_exists(), Ok(false)) {
             continue;
         }
+        if kind != Kind::Shaders {
+            dirs.push((kind, root));
+            continue;
+        }
+        let Some(_root) = parents(&root) else {
+            p.partial = true;
+            continue;
+        };
+        let Ok(children) = fs::read_dir(&root) else {
+            p.partial = true;
+            continue;
+        };
+        for (index, child) in children.flatten().enumerate() {
+            if index >= 64 {
+                p.partial = true;
+                break;
+            }
+            let Ok(name) = child.file_name().into_string() else {
+                continue;
+            };
+            if name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                dirs.push((kind, child.path()));
+            }
+        }
+    }
+    for (kind, dir) in dirs {
         let Some(_parents) = parents(&dir) else {
             p.partial = true;
             continue;
@@ -211,10 +294,11 @@ pub fn scan(days: u64) -> Plan {
                 continue;
             };
             if let Some((_, identity)) = inspect(&dir, kind, &name, days, false) {
-                p.bytes[kind as usize] += identity.length;
-                p.counts[kind as usize] += 1;
+                p.bytes[kind.slot()] += identity.length;
+                p.counts[kind.slot()] += 1;
                 p.files.push(Entry {
                     kind,
+                    dir: dir.clone(),
                     name,
                     identity,
                 });
@@ -224,40 +308,64 @@ pub fn scan(days: u64) -> Plan {
     p
 }
 
-pub fn clear(p: &Plan, enabled: [bool; 2], days: u64) -> (usize, u64) {
+pub fn clear(p: &Plan, enabled: [bool; 3], days: u64) -> (usize, u64) {
     let mut result = (0, 0);
-    for kind in [Kind::Preview, Kind::Staging] {
-        if !enabled[kind as usize] {
+    for item in &p.files {
+        let kind = item.kind;
+        if !enabled[kind.slot()] {
             continue;
         }
-        let dir = kind.dir();
-        let Some(_parents) = parents(&dir) else {
+        let dir = &item.dir;
+        let Some(_parents) = parents(dir) else {
             continue;
         };
-        for item in p.files.iter().filter(|entry| entry.kind == kind) {
-            let Some((f, actual)) = inspect(&dir, kind, &item.name, days, true) else {
-                continue;
-            };
-            if actual != item.identity {
-                continue;
-            }
-            // Delete only the exact file handle reviewed above. Never fall back
-            // to a path operation when the OS refuses the request.
-            let flag = FILE_DISPOSITION_INFO { DeleteFile: true };
-            if unsafe {
-                SetFileInformationByHandle(
-                    handle(&f),
-                    FileDispositionInfo,
-                    (&flag as *const FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of_val(&flag) as u32,
-                )
-            }
-            .is_ok()
-            {
-                result.0 += 1;
-                result.1 += actual.length;
-            }
+        let Some((f, actual)) = inspect(dir, kind, &item.name, days, true) else {
+            continue;
+        };
+        if actual != item.identity {
+            continue;
+        }
+        // Delete only the exact file handle reviewed above. Never fall back
+        // to a path operation when the OS refuses the request.
+        let flag = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if unsafe {
+            SetFileInformationByHandle(
+                handle(&f),
+                FileDispositionInfo,
+                (&flag as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of_val(&flag) as u32,
+            )
+        }
+        .is_ok()
+        {
+            result.0 += 1;
+            result.1 += actual.length;
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cache_allowlist_is_specific() {
+        assert!(Kind::Explorer.matches("thumbcache_256.db"));
+        assert!(
+            Kind::Shaders.matches("12345678-90AB-CDEF-ABCD-123456789012_VEN_10DE&DEV_A.dxcache")
+        );
+        for name in [
+            "notes.tmp",
+            "cache.db",
+            "../thumbcache_256.db",
+            "thumbcache_idx.db",
+            "personal.dxcache",
+            "12345678-90AB-CDEF-ABCD-123456789012_VEN_../test.dxcache",
+        ] {
+            for kind in [Kind::Explorer, Kind::Shaders, Kind::Preview, Kind::Staging] {
+                assert!(!kind.matches(name));
+            }
+        }
+        assert_eq!(Plan::sample().totals([true, false, false]), (42, 9_382_117));
+    }
 }

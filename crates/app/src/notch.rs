@@ -197,6 +197,8 @@ pub struct Notch {
     surface: Surface,
     gpu: Option<std::sync::mpsc::Receiver<pixo_ui::gfx::HardwareDevice>>,
     first_surface: Option<(Surface, Gfx)>,
+    gpu_retry_at: Option<f64>,
+    display_retry_at: Option<f64>,
     input: Input,
     st: UiState,
     pub view: View,
@@ -323,6 +325,8 @@ impl Notch {
             surface,
             gpu: None,
             first_surface: None,
+            gpu_retry_at: None,
+            display_retry_at: None,
             input,
             st: UiState::default(),
             view,
@@ -382,24 +386,12 @@ impl Notch {
         }
         if n.view.settings.hide_from_capture { let _ = pixo_notify::shell::hide_from_capture(hwnd.0 as isize, true); }
         n.bind_search();
-        n.sync_monitor();
         n.sync();
         n.set_poll(180);
         let ready_us = elapsed();
         n.frame();
-        if !n.g.hardware {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let wake = waker();
-            if std::thread::Builder::new().name("Pixo GPU".into()).spawn(move || {
-                if let Ok(device) = pixo_ui::gfx::HardwareDevice::create() {
-                    let _ = tx.send(device);
-                }
-                drop(tx);
-                wake();
-            }).is_ok() {
-                n.gpu = Some(rx);
-            }
-        }
+        n.start_gpu();
+        n.sync_monitor();
         if profile {
             let present_us = elapsed();
             log!("startup cumulative us settings={settings_us} services={services_us} pages={pages_us} window={window_us} gfx={graphics_us} surface={surface_us} ready={ready_us} present={present_us}");
@@ -505,6 +497,38 @@ impl Notch {
         }
     }
 
+    // Keep hardware device creation off the message loop, including after
+    // a display driver reset. At most one creation request can be in flight.
+    fn start_gpu(&mut self) {
+        if !self.g.hardware && self.gpu.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = waker();
+            if std::thread::Builder::new().name("Pixo GPU".into()).spawn(move || {
+                if let Ok(device) = pixo_ui::gfx::HardwareDevice::create() {
+                    let _ = tx.send(device);
+                }
+                drop(tx);
+                wake();
+            }).is_ok() {
+                self.gpu = Some(rx);
+            }
+        }
+    }
+
+    // The windows share one D2D device. Stage all swap chains before
+    // switching any of them so a failed allocation cannot mix devices.
+    fn switch_secondary(&mut self, g: &Gfx) -> windows::core::Result<()> {
+        let chat = self.detached.as_ref().map(|w| w.replacement(g)).transpose()?;
+        let prefs = self.preferences.as_ref().map(|w| w.replacement(g)).transpose()?;
+        if let (Some(window), Some(surface)) = (&mut self.detached, chat) {
+            window.install_surface(surface);
+        }
+        if let (Some(window), Some(surface)) = (&mut self.preferences, prefs) {
+            window.install_surface(surface);
+        }
+        Ok(())
+    }
+
     fn finish_gpu(&mut self) {
         let Some(rx) = &self.gpu else { return };
         let device = match rx.try_recv() {
@@ -516,8 +540,7 @@ impl Notch {
         let result = device.finish().and_then(|g| {
             g.apply_ui_family(&self.view.settings.notch_font);
             let surface = self.surface.replacement(&g, self.hwnd, self.surface.width, self.surface.height, self.screen.scale)?;
-            if let Some(chat)=self.detached.as_mut(){chat.replace_surface(&g)?;}
-            if let Some(prefs)=self.preferences.as_mut(){ prefs.replace_surface(&g)?; }
+            self.switch_secondary(&g)?;
             Ok((surface, g))
         });
         match result {
@@ -867,6 +890,14 @@ impl Notch {
 
     fn poll(&mut self) {
         let now = self.now();
+        if self.display_retry_at.is_some_and(|at| now >= at) {
+            self.display_retry_at = None;
+            self.dirty = true;
+        }
+        if self.gpu_retry_at.is_some_and(|at| now >= at) && !self.session_locked {
+            self.gpu_retry_at = None;
+            self.start_gpu();
+        }
         let mut p = POINT::default();
         unsafe {
             if GetCursorPos(&mut p).is_err() {
@@ -883,7 +914,7 @@ impl Notch {
                 && self.view.game.is_none() && self.view.notice.is_none() && !self.session_locked
                 && !self.view.settings.locked && !self.fullscreen && !self.services.focus.is_on()
             {
-                if let Some(due) = crate::reminders::store().next_due(pixo_core::time::now_unix()) {
+                if let Some(due) = crate::reminders::poll_due(pixo_core::time::now_unix()) {
                     self.run(crate::reminders::notice(&due));
                     if let Some(n) = self.view.notice.as_mut() {
                         n.until = now + self.view.settings.alert_duration(10.);
@@ -895,11 +926,16 @@ impl Notch {
                 }
             }
             let allowed = !self.session_locked && !self.fullscreen && !self.services.focus.is_on()
-                && self.view.shown && self.view.mode.is_base() && self.view.notice.is_none();
-            let allowed = allowed && !self.view.settings.locked;
-            if let Some(cmd) = self.device_feedback.tick(&self.services, &self.view.settings, now, allowed) {
-                self.show_device_notice(cmd);
+                && self.view.shown && self.view.mode.is_base() && !self.view.settings.locked;
+            let busy = self.view.notice.is_some();
+            if let Some(cmd) = self.device_feedback.tick(&self.services, &self.view.settings, now, allowed, busy) {
+                let muted = matches!(cmd.kind, crate::device_feedback::Kind::Launch)
+                    && (self.view.game.is_some() || self.alerts.as_ref().is_some_and(|a| {
+                        a.service.center(|c| !c.launch_allowed(&cmd.title, pixo_core::time::tick_ms()))
+                    }));
+                if !muted { self.show_device_notice(cmd); }
             }
+            let allowed = allowed && !busy;
             if let Some(cmd) = self.budget.poll(&mut self.view.settings, now, allowed && self.view.notice.is_none()) {
                 self.run(cmd);
                 self.view.settings.save();
@@ -928,9 +964,6 @@ impl Notch {
         let on_screen = p.x >= s.left && p.x < s.right && p.y >= s.top && p.y < s.bottom;
         let v = &mut self.view;
         let near = on_screen && dy < 130. && dx.abs() < v.shape.w.value / 2. + 90.;
-        if near && v.shown && !self.session_locked && !self.fullscreen && now == self.moved_at && !pixo_sound::greeting_ready() {
-            pixo_sound::wake();
-        }
         let can_rest = v.settings.compact_when_resting && v.shown && matches!(v.mode,Mode::Idle|Mode::Media) && !v.bend.peek;
         if !can_rest || near { self.rest_at=now; }
         let rest=can_rest && now-self.rest_at>=5.;
@@ -1025,7 +1058,6 @@ impl Notch {
                 }
                 let v = &mut self.view;
                 if v.bend.peek != at_edge {
-                    if at_edge && !self.session_locked { pixo_sound::wake(); }
                     v.bend.peek = at_edge;
                     v.retarget();
                     self.dirty = true;
@@ -1120,7 +1152,11 @@ impl Notch {
                     }
                 }
                 WM_DEVICECHANGE if matches!(wparam.0, 0x0007 | 0x8000 | 0x8004) => self.services.devices.device_arrived(),
-                WM_POWERBROADCAST if matches!(wparam.0, 7 | 18) => {
+                WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMSUSPEND => {
+                    self.services.hw.set_suspended(true);
+                }
+                WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) => {
+                    self.services.hw.set_suspended(false);
                     if let Some(a) = &mut self.alerts { a.resume(); }
                     self.device_feedback.resume(self.now());
                     self.services.bluetooth.resync();
@@ -1228,8 +1264,13 @@ impl Notch {
         }
     }
 
+    fn secondary_animating(&self) -> bool {
+        self.preferences.as_ref().is_some_and(|w| w.animating())
+            || self.detached.as_ref().is_some_and(|w| w.animating())
+    }
+
     fn wants_frame(&self) -> bool {
-        self.dirty || self.st.animating
+        self.display_retry_at.is_none() && (self.dirty || self.st.animating)
     }
 
     fn frame(&mut self) {
@@ -1321,24 +1362,29 @@ impl Notch {
         // the graphics card was reset or changed: everything is made again
         log!("graphics lost: {e}");
         self.view.release_graphics();
-        if let Some((surface, g)) = self.first_surface.take() {
+        let fallback = self.first_surface.take().map(Ok).unwrap_or_else(|| {
+            let g = Gfx::new(true)?;
+            let surface = self.surface.replacement(&g, self.hwnd,
+                (self.bounds.right - self.bounds.left) as u32,
+                (self.bounds.bottom - self.bounds.top) as u32, self.screen.scale)?;
+            Ok::<_, windows::core::Error>((surface, g))
+        });
+        let recovered = fallback.and_then(|(surface, g)| {
             g.apply_ui_family(&self.view.settings.notch_font);
-            if let Some(chat)=self.detached.as_mut(){let _=chat.replace_surface(&g);}
-            if let Some(prefs)=self.preferences.as_mut(){ let _=prefs.replace_surface(&g); }
+            self.switch_secondary(&g)?;
             self.surface = surface;
             self.g = g;
+            Ok(())
+        });
+        if let Err(err) = recovered {
+            // Never spin the render loop against an unavailable display.
+            pixo_core::log_err!("Display recovery deferred: {err}");
+            self.st.animating = false;
+            self.dirty = false;
+            self.display_retry_at = Some(self.now() + 1.);
+        } else {
             self.dirty = true;
-            return;
-        }
-        if let Ok(g) = Gfx::new(false) {
-            g.apply_ui_family(&self.view.settings.notch_font);
-            if let Ok(s) = self.surface.replacement(&g, self.hwnd, (self.bounds.right - self.bounds.left) as u32, (self.bounds.bottom - self.bounds.top) as u32, self.screen.scale) {
-                if let Some(chat)=self.detached.as_mut(){let _=chat.replace_surface(&g);}
-            if let Some(prefs)=self.preferences.as_mut(){ let _=prefs.replace_surface(&g); }
-                self.g = g;
-                self.surface = s;
-                self.dirty = true;
-            }
+            self.gpu_retry_at = Some(self.now() + 3.);
         }
     }
 
@@ -1645,7 +1691,7 @@ impl Notch {
     }
     /// Runs until the window is destroyed.
     pub fn run_loop(mut self) {
-        if pixo_core::paths::is_test_copy() && std::env::args().any(|a|a=="--preferences") {
+        if pixo_core::paths::is_test_copy() && std::env::args_os().any(|a|a=="--preferences") {
             self.run(Cmd::OpenPrefs(String::new()));
         }
         let mut stop_key = None;
@@ -1669,14 +1715,18 @@ impl Notch {
                 } else if !working && stop_key.take()==Some(true) {
                     let _ = UnregisterHotKey(Some(self.hwnd),HOTKEY_STOP_AI);
                 }
-                if !self.wants_frame() {
+                if !self.wants_frame() && !self.secondary_animating() {
                     if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                         break;
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                // Give rendering a turn even if producers continuously post messages.
+                for _ in 0..64 {
+                    if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        break;
+                    }
                     if msg.message == WM_QUIT {
                         self.view.settings.save_now();
                         crate::reminders::flush();
@@ -1699,10 +1749,12 @@ impl Notch {
                 }
                 if self.wants_frame() {
                     self.frame();
-                    // one frame per screen refresh: wait for the compositor's next pass before drawing again
-                    if self.st.animating && windows::Win32::Graphics::Dwm::DwmFlush().is_err() {
-                        std::thread::sleep(std::time::Duration::from_millis(7));
-                    }
+                }
+                // Pace all three windows together without redrawing an idle notch.
+                if (self.st.animating || self.secondary_animating())
+                    && windows::Win32::Graphics::Dwm::DwmFlush().is_err()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(7));
                 }
             }
         }

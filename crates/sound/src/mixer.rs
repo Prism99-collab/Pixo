@@ -45,7 +45,7 @@ impl Src {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// A click, a tick, a key, the face: worth nothing half a second late (the device was slow to wake), let go then.
+    /// A click, a tick, a key, the face: worth nothing after the action (the device was slow to wake), let go then.
     Ui,
     /// The timer's alarm: always played, however late.
     Alarm,
@@ -84,7 +84,7 @@ struct Voice {
 /// Voices at once. One more than this and the oldest fades out (5 ms) to make room: never a cut.
 const MAX_VOICES: usize = 16;
 /// A UI sound older than this when the device is finally ready is let go.
-const LATE: Duration = Duration::from_millis(450);
+const LATE: Duration = Duration::from_millis(90);
 /// The soft ceiling's knee: below it nothing is touched (an alert alone plays exactly as recorded).
 const KNEE: f32 = 0.9;
 
@@ -95,6 +95,11 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    // A partial click must never resume seconds later on another device.
+    pub fn output_lost(&mut self) {
+        self.voices.retain(|v| matches!(v.kind, Kind::Alert | Kind::Alarm));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.voices.is_empty()
     }
@@ -103,7 +108,8 @@ impl Mixer {
     pub fn admit(&mut self, p: Play) -> bool {
         let alert = |v: &Voice| matches!(v.kind, Kind::Alert | Kind::AlertPreview) && !v.dying;
         match p.kind {
-            Kind::Ui | Kind::Preview if p.at.elapsed() > LATE => return false,
+            Kind::Ui if p.at.elapsed() > LATE => return false,
+            Kind::Preview if p.at.elapsed() > Duration::from_millis(450) => return false,
             Kind::Preview | Kind::AlertPreview => {
                 // An older synth job can finish after a newer recorded preview.
                 if self.latest_preview.is_some_and(|last| last > p.at) {
@@ -293,6 +299,19 @@ mod tests {
         assert!((ceiling(KNEE + 1e-4) - KNEE).abs() < 2e-4);
         assert!(ceiling(50.0) <= 1.0 && ceiling(-50.0) >= -1.0);
         assert_eq!(ceiling(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn output_change_discards_partial_ui_sounds_but_keeps_alerts() {
+        let mut m = Mixer::default();
+        let late = Instant::now() - Duration::from_millis(150);
+        assert!(!m.admit(Play { at: late, ..play(vec![0.1; 4800], Kind::Ui) }));
+        for kind in [Kind::Ui, Kind::Alarm, Kind::Alert] {
+            assert!(m.admit(play(vec![0.1; 4800], kind)));
+        }
+        m.mix(&mut [0.; 480], 1, 48_000);
+        m.output_lost();
+        assert_eq!(m.voices.iter().map(|v| v.kind).collect::<Vec<_>>(), [Kind::Alarm, Kind::Alert]);
     }
 
     #[test]

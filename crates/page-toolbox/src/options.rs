@@ -15,7 +15,7 @@ impl ToolboxPage {
             self.tab = None;
             return;
         }
-        if let Some(to) = segment(
+        if let Some(to) = pixo_kit::tab_segment(
             ui,
             th,
             id("tb.tabs"),

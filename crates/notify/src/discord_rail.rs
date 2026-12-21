@@ -15,10 +15,16 @@ fn badge(label: &str) -> Option<Badge> {
     let (kind, name) = rest
         .split_once(", ")
         .or_else(|| rest.split_once(" from "))
+        .or_else(|| rest.split_once(" from: "))
+        .or_else(|| rest.split_once(" de la part de "))
         .or_else(|| rest.split_once(" de "))
-        .or_else(|| rest.split_once(" von "))?;
+        .or_else(|| rest.split_once(" von "))
+        .or_else(|| rest.split_once(" - "))?;
     let direct = match kind.to_lowercase().as_str() {
         "direct message" | "direct messages" | "message privé" | "messages privés"
+        | "unread direct message" | "unread direct messages" | "unread dm" | "unread dms"
+        | "message privé non lu" | "messages privés non lus"
+        | "mensaje directo sin leer" | "mensajes directos sin leer"
         | "message direct" | "messages directs" | "mensaje directo" | "mensajes directos"
         | "direktnachricht" | "direktnachrichten" => true,
         "message" | "messages" | "mention" | "mentions" | "unread message" | "unread messages"
@@ -90,7 +96,7 @@ pub(super) fn read(a: &IUIAutomation, root: &IUIAutomationElement) -> Option<Rai
                     .CurrentClassName()
                     .ok()?
                     .to_string()
-                    .starts_with("stack_")
+                    .split_whitespace().any(|c| c.starts_with("stack_"))
                 {
                     if !matches!(
                         row.CurrentName().ok()?.to_string().as_str(),
@@ -125,6 +131,8 @@ pub(super) fn read(a: &IUIAutomation, root: &IUIAutomationElement) -> Option<Rai
 #[test]
 fn require_named_count() {
     assert_eq!(badge("2 direct messages from Zoë").unwrap().count, 2);
+    assert_eq!(badge("2 unread direct messages from Zoë").unwrap().name, "Zoë");
+    assert_eq!(badge("1 message privé non lu de la part de Sam").unwrap().name, "Sam");
     assert!(badge("2 messages privés de Zoë").unwrap().direct);
     assert!(badge("1 mensaje directo de Sam").unwrap().direct);
     assert!(!badge("2 messages non lus de Sam").unwrap().direct);

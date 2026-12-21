@@ -6,7 +6,7 @@ use pixo_ai::{
 };
 use pixo_core::{time, Wake};
 use pixo_kit::{
-    capsule, card, circle_button, fill_shape, segment, switch_row, tab_segment, Cx, Page, Tone,
+    capsule, card, circle_button, fill_shape, switch_row, tab_segment, Cx, Page, Tone,
 };
 use pixo_ui::{id, mix, pt, rect, stop, Paint, Rect, Stroke, Ui};
 use std::sync::mpsc::{self, Receiver};
@@ -627,7 +627,7 @@ impl UsagePage {
                 })
                 .collect()
         }
-        if let Some(i) = segment(
+        if let Some(i) = tab_segment(
             ui,
             th,
             id("cost-provider"),
@@ -654,20 +654,21 @@ impl UsagePage {
         let day = today();
         let rows = filtered(data, &self.visible, self.provider, day);
         let width = (r.w - 88.) / 2.;
+        let periods = rect(r.x, r.y + 29., 2. * width + 5., 40.);
+        let period = pixo_kit::wheel_selection(ui, id("cost.periods"), periods, 2, usize::from(!self.daily));
+        let tabs_motion = pixo_kit::TabStrip::new(id("cost.periods"), periods, usize::from(!self.daily));
         for (i, daily) in [true, false].into_iter().enumerate() {
             let amount = ledger::sum(rows.iter().copied().filter(|e| !daily || e.day == day));
             let a = rect(r.x + i as f32 * (width + 5.), r.y + 29., width, 40.);
             let resp = ui.interact(mix(id("cost-period"), i as u64), a);
             let active = self.daily == daily;
             let tint = pixo_kit::tab_tint(th, i);
-            let hover = ui.fade(mix(id("cost-period-hover"), i as u64), resp.hovered, 0.12);
+            let hover = ui.feedback(mix(id("cost-period-hover"), i as u64), &resp, 0.78);
             if resp.hovered {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
             let color = if active { tint.mix(th.ink, 0.36) } else { th.dim.mix(tint, 0.25) };
-            let opacity = if active { 0.18 } else { 0.04 + hover * 0.08 };
-            pixo_kit::faded_surface(ui, a, tint, opacity, false);
-            pixo_kit::tab_mark(ui, a, tint, active, hover);
+            tabs_motion.draw(ui, i, a, tint, hover);
             let label = if daily { "Today" } else { "7 days" };
             ui.cv.text(
                 label,
@@ -686,8 +687,9 @@ impl UsagePage {
                 &th.number(size).middle().trim(),
             );
             ui.tip(&resp, a, &format!("{price} · {} tokens", amount.tokens));
-            if resp.clicked {
+            if resp.clicked || period == Some(i) {
                 self.daily = daily;
+                ui.animate();
                 self.chart = false;
                 self.offset = 0;
                 pixo_sound::play("Tap");

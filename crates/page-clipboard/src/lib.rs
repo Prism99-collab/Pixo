@@ -2,7 +2,7 @@
 pub mod icons;
 mod rows;
 use pixo_core::{loc::t, settings::Settings, Wake};
-use pixo_kit::{circle_button, field, segment, Cmd, Cx, Page};
+use pixo_kit::{circle_button, field, tab_segment, Cmd, Cx, Page};
 use pixo_search::files::{FilesService, RecentFile};
 use pixo_tools::{
     clipboard::{Clip, ClipOptions, ClipSnapshot, ClipboardHistory},
@@ -36,6 +36,7 @@ pub struct ClipboardPage {
     live: Option<Live>,
     clips: Arc<ClipSnapshot>,
     shelf: Vec<ShelfEntry>,
+    shelf_revision: u64,
     recent: Vec<RecentFile>,
     reading: Option<Receiver<Vec<RecentFile>>>,
     files: List,
@@ -56,6 +57,7 @@ impl ClipboardPage {
             live: None,
             clips: Arc::default(),
             shelf: vec![],
+            shelf_revision: 0,
             recent: vec![],
             reading: None,
             files: List::Shelf,
@@ -247,7 +249,7 @@ impl ClipboardPage {
             } else {
                 format!("{} · {}", t("Shelf"), self.shelf.len())
             };
-            if let Some(n) = segment(
+            if let Some(n) = tab_segment(
                 ui,
                 th,
                 id("clips.files"),
@@ -383,7 +385,9 @@ impl Page for ClipboardPage {
         }
         if let Some(l) = &self.live {
             self.clips = l.history.snapshot();
-            self.shelf = l.shelf.snapshot().items;
+            if let Some(snapshot) = l.shelf.snapshot_if_changed(&mut self.shelf_revision) {
+                self.shelf = snapshot.items;
+            }
         }
         if let Some(v) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.recent = v;

@@ -203,10 +203,11 @@ pub fn found(id: &str) -> bool {
     }
 }
 
-/// Shown on the page: your choice, else every provider found on this PC.
+/// Shown on the page: your choice, else every provider found on this PC. Claude and ChatGPT are read with those
+/// apps' own sign-ins, so they wait until the user turns them on.
 pub fn shown(id: &str) -> bool {
     let chosen = lock(&ALL).store().shown.get(id).copied();
-    chosen.unwrap_or_else(|| found(id))
+    chosen.unwrap_or_else(|| !matches!(id, "claude" | "chatgpt") && found(id))
 }
 
 pub fn set_shown(id: &str, on: bool) {

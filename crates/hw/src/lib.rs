@@ -16,6 +16,7 @@ pub mod game;
 pub mod hwinfo;
 pub mod monitor;
 pub mod strain;
+pub mod incidents;
 
 pub use battery::Battery;
 pub use cpu::{CpuSource, Memory, ThermalZone};

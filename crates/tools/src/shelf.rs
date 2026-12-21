@@ -108,6 +108,7 @@ pub struct ShelfSnapshot {
 
 #[derive(Default)]
 struct State {
+    revision: u64,
     items: Vec<ShelfItem>,
     /// What the disk last said about each kept file (by its path in lower case): gone or not, and its size.
     facts: HashMap<String, (bool, Option<u64>)>,
@@ -136,17 +137,26 @@ impl Shelf {
         }
         items.retain(|i| (i.path.is_some() || i.text.is_some()) && !i.gone());
         items.truncate(SHELF_MAX);
-        Shelf { inner: Arc::new(Inner { wake, state: Mutex::new(State { items, facts: HashMap::new() }), save_gate: Mutex::new(()) }) }
+        Shelf { inner: Arc::new(Inner { wake, state: Mutex::new(State { revision: 1, items, facts: HashMap::new() }), save_gate: Mutex::new(()) }) }
     }
 
     /// Instant.
     pub fn snapshot(&self) -> ShelfSnapshot {
+        self.snapshot_if_changed(&mut 0).expect("nonzero shelf revision")
+    }
+
+    /// Reuse the previous UI snapshot until contents or file facts change.
+    pub fn snapshot_if_changed(&self, revision: &mut u64) -> Option<ShelfSnapshot> {
         let st = lock(&self.inner.state);
+        if *revision == st.revision {
+            return None;
+        }
+        *revision = st.revision;
         let items = st.items.iter().map(|item| {
             let fact = item.path.as_ref().map(|p| st.facts.get(&p.to_lowercase()));
             ShelfEntry { name: item.name(), size: fact.flatten().and_then(|f| f.1), known: !matches!(fact, Some(None)), item: item.clone() }
         });
-        ShelfSnapshot { items: items.collect() }
+        Some(ShelfSnapshot { items: items.collect() })
     }
 
     /// Instant.
@@ -175,6 +185,7 @@ impl Shelf {
                 forget(&last);
             }
         }
+        st.revision += 1;
         let count = st.items.len();
         drop(st);
         self.changed();
@@ -187,6 +198,7 @@ impl Shelf {
         let before = st.items.len();
         st.items.retain(|s| s != item);
         if st.items.len() != before {
+            st.revision += 1;
             forget(item);
             drop(st);
             self.changed();
@@ -200,6 +212,7 @@ impl Shelf {
             forget(&item);
         }
         st.facts.clear();
+        st.revision += 1;
         drop(st);
         self.changed();
     }
@@ -224,11 +237,14 @@ impl Shelf {
             changed |= st.facts.insert(path.to_lowercase(), fact) != Some(fact);
         }
         let before = st.items.len();
-        let State { items, facts } = &mut *st;
+        let State { items, facts, .. } = &mut *st;
         items.retain(|i| !i.path.as_ref().is_some_and(|p| facts.get(&p.to_lowercase()).is_some_and(|f| f.0)));
         // only the kept files' answers are worth keeping
         facts.retain(|k, _| items.iter().any(|i| i.path.as_ref().is_some_and(|p| p.to_lowercase() == *k)));
         let pruned = items.len() != before;
+        if changed || pruned {
+            st.revision += 1;
+        }
         drop(st);
         if pruned {
             self.changed();
@@ -304,11 +320,15 @@ mod tests {
 
         let shelf = Shelf::load(pixo_core::no_wake());
         assert!(shelf.is_empty());
+        let mut revision = 0;
+        assert!(shelf.snapshot_if_changed(&mut revision).unwrap().items.is_empty());
+        assert!(shelf.snapshot_if_changed(&mut revision).is_none());
         assert_eq!(shelf.add(&[ShelfItem::file(&mine_s), ShelfItem::text("a text"), ShelfItem::default()]), 2);
         assert_eq!(shelf.add(&[ShelfItem::file(&saved_s)]), 3);
         // the same again (in another case) moves to the front instead of showing twice
         assert_eq!(shelf.add(&[ShelfItem::file(mine_s.to_uppercase()), ShelfItem::text("a text")]), 3);
-        let snap = shelf.snapshot();
+        let snap = shelf.snapshot_if_changed(&mut revision).unwrap();
+        assert!(shelf.snapshot_if_changed(&mut revision).is_none());
         assert_eq!(snap.items.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), ["a text", "MY OWN É.TXT", "Picture 1.png"]);
         assert_eq!(snap.items.iter().map(|e| e.known).collect::<Vec<_>>(), [true, false, false]);
         shelf.look();

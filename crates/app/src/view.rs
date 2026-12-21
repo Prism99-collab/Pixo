@@ -134,6 +134,7 @@ pub struct View {
     page_dir: f32,
     page_progress: Spring,
     wheel_gesture: PageWheel,
+    mouse_origin: Option<pixo_ui::Point>,
     bar_down: bool,
     pub cmds: Vec<Cmd>,
     pub menu: pixo_kit::Menu,
@@ -202,6 +203,7 @@ impl View {
             page_dir: 1.,
             page_progress: Spring::new(1.0),
             wheel_gesture: PageWheel::default(),
+            mouse_origin: None,
             bar_down: false,
             order,
             page,
@@ -392,6 +394,7 @@ impl View {
         self.mode = mode;
         if was_open {
             self.wheel_gesture = PageWheel::default();
+            self.mouse_origin = None;
             if self.launcher {
                 self.launcher = false;
                 if self.page != pages::SEARCH { self.pages[pages::SEARCH].hidden(); }
@@ -545,6 +548,7 @@ impl View {
             self.page_changed = true;
         }
         if page == self.page { return true; }
+        self.mouse_origin = None;
         self.pages[self.page].hidden();
         self.cmds.push(Cmd::HoldOpen(false));
         self.cmds.push(Cmd::WantKeyboard(false));
@@ -690,8 +694,39 @@ impl View {
         if self.settings.hover_hints { self.draw_tip(ui, win); }
     }
 
+    // Arm only after the page has registered all its controls. Once armed,
+    // crossing a slider or the window edge must not interrupt the drag.
+    fn mouse_turn(&mut self, ui: &Ui, area: Rect) -> Option<i32> {
+        if ui.input.touch || ui.input.direct.busy() || ui.st.active != 0
+            || (!ui.input.down[LEFT] && !ui.input.released[LEFT])
+        {
+            self.mouse_origin = None;
+            return None;
+        }
+        let p = ui.mouse();
+        if ui.input.pressed[LEFT] {
+            self.mouse_origin = (ui.contains_mouse(area) && !ui.st.pointer_claimed())
+                .then_some(p);
+        }
+        let origin = self.mouse_origin?;
+        let dx = p.x - origin.x;
+        let dy = p.y - origin.y;
+        if ui.input.released[LEFT] || dx.abs().max(dy.abs()) >= 9. && dx.abs() <= dy.abs() * 1.25 {
+            self.mouse_origin = None;
+        }
+        if dx.abs() >= 44. && dx.abs() > dy.abs() * 1.25 {
+            self.mouse_origin = None;
+            return Some(if dx < 0. { 1 } else { -1 });
+        }
+        None
+    }
+
     fn draw_open(&mut self, ui: &mut Ui, panel: Rect, now: &LocalTime) {
         let chat=self.full_chat();
+        let blocked = self.launcher || chat || self.menu.is_open() || self.picker.is_open() || self.picker_open();
+        if blocked {
+            self.mouse_origin = None;
+        }
         if (self.launcher || chat) && self.mode == Mode::Expanded {
             let height=if chat { (panel.h-20.).max(252.) } else { PAGE_H };
             let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
@@ -837,7 +872,13 @@ impl View {
         }
         if can_turn && ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
         let delta = if sideways != 0. { sideways } else { -ui.wheel_over(status) - ui.wheel_over(footer) };
-        let turn = if swipe != 0 { Some(swipe) } else { self.wheel_gesture.step(delta, ui.st.time) };
+        let drag = if blocked || self.menu.is_open() || self.picker_open() || self.full_chat() {
+            self.mouse_origin = None;
+            None
+        } else {
+            self.mouse_turn(ui, rect(panel.x, panel.y, panel.w, pager.bottom() - panel.y - 2.))
+        };
+        let turn = if swipe != 0 { Some(swipe) } else { drag.or_else(|| self.wheel_gesture.step(delta, ui.st.time)) };
         if let Some(dir) = turn {
             self.turn_page(dir);
             ui.animate();
@@ -846,34 +887,27 @@ impl View {
         self.draw_bar(ui, footer);
     }
 
-    /// The page bar: one icon per page, a lit capsule gliding under the one in view.
+    /// The page bar: one icon per page, a sliding marker under the one in view.
     fn draw_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let neon = self.th.is_neon();
         let n = self.bar.len() + usize::from(!neon);
         if n < 2 { return; }
         let dot_w = (376.0 / n as f32).floor().clamp(20., if neon {28.} else {42.});
-        let cap = (if neon { 22.0f32 } else { 31.0 }).min(dot_w - 2.0);
-        let row = rect(bar.cx() - dot_w * n as f32 / 2.0, bar.y + (bar.h - 2.0 - 18.0) / 2.0, dot_w * n as f32, 18.0);
-        // the lit capsule follows the pages as they move, stretching a little on the way
-        // Hidden pins map to the final "All pages" cell without changing swipe order.
-        let cell_of = |page:usize| self.bar.iter().position(|&p|p==page).unwrap_or(n-1) as f32;
-        // A separate spring follows the actual icon, never snapping back to
-        // the prior cell on a third click. Stretch once per trip, not per icon.
-        let end = cell_of(self.page);
-        let key = id("bar.position");
-        if self.page_progress.value == 1. || ui.st.reduce_motion { ui.spring_snap(key, end); }
-        let pos = ui.spring_fine(key, end, 0.21, 1.).clamp(0., (n - 1) as f32);
-        let stretch = (end - pos).abs().min(1.);
-        let stretch_key = id("bar.stretch");
-        if ui.st.reduce_motion { ui.spring_snap(stretch_key, 0.); }
-        let extra = ui.spring_with(stretch_key, stretch * 4., 0.12, 1.);
-        let lit = rect(row.x + pos * dot_w + (dot_w - cap) / 2.0 - extra / 2.0, row.y + 0.5, cap + extra, 17.0);
+        let row = rect(bar.cx() - dot_w * n as f32 * 0.5, bar.cy() - 10., dot_w * n as f32, 18.);
         let accent = self.th.accent;
-        if neon {
-            ui.cv.fill_rrect(lit, 7., Paint::glow(accent.a(0.44)));
-        } else {
-            ui.cv.fill_rrect(lit, 8.0, accent.mix(Color::WHITE, 0.2).a(0.2));
-            ui.cv.stroke_rrect(lit, 8.0, accent.mix(Color::WHITE, 0.4).a(0.22), 1.0);
+        // Share the exact glyph center. Hidden pins use More only when it exists.
+        let selected = self.bar.iter().position(|&p| p == self.page).or_else(|| (!neon).then_some(n - 1));
+        if let Some(index) = selected {
+            let end = index as f32;
+            let key = id("bar.position");
+            if ui.st.reduce_motion { ui.spring_snap(key, end); }
+            let pos = ui.spring_fine(key, end, 0.2, 1.).clamp(0., (n - 1) as f32);
+            let center = row.x + (pos + 0.5) * dot_w;
+            let width = (dot_w - 2.).min(30.);
+            let lit = rect(center - width * 0.5, row.cy() - 8.5, width, 17.);
+            let tint = accent.mix(self.th.ink, 0.25);
+            ui.cv.fill_rrect(lit, 4., tint.a(0.21));
+            ui.cv.fill_rrect(rect(center - width * 0.3, lit.bottom() - 1., width * 0.6, 1.7), 0.85, tint);
         }
         let mut go = None;
         if !ui.input.down[LEFT] {
@@ -887,9 +921,9 @@ impl View {
             }
             let on = *number == self.page;
             let hot = ui.fade(mix(id("bar.hot"), *number as u64), resp.hovered || on, 0.12);
-            let (rest, lit_o) = if neon { (0.83, 1.0) } else { (0.5, 0.95) };
-            let color = if on { self.th.ink.mix(accent, if neon { 1.0 } else { 0.25 }) } else { self.th.ink };
-            ui.cv.text(pages::GLYPHS[*number], cell, &TextStyle::icon(11.0, color.fade(rest + (lit_o - rest) * hot)));
+            let (rest, lit_o) = if neon { (0.88, 1.0) } else { (0.8, 1.0) };
+            let color = if on { self.th.ink.mix(accent, if neon { 0.45 } else { 0.15 }) } else { self.th.ink };
+            ui.cv.text(pages::GLYPHS[*number], cell, &TextStyle::icon(12.0, color.fade(rest + (lit_o - rest) * hot)));
             let name = if *number == 0 { "Home" } else { pages::NAMES[*number] };
             ui.tip(&resp, cell, name);
             if resp.pressed {
@@ -990,7 +1024,7 @@ impl View {
                     if hit.clicked { n.clicked = true; }
                     label.w = (label.w - 50.).max(0.);
                     let b = rect(body.right()-58.,body.cy()-11.,50.,22.);
-                    let hover = ui.fade(id("alert.action.hover"), hit.hovered, 0.11);
+                    let hover = ui.feedback(id("alert.action.hover"), &hit, 0.78);
                     ui.cv.fill_rrect(b,6.,self.th.accent.a(0.14 + 0.12 * hover));
                     let caption = match n.action {
                         Some(crate::device_feedback::Action::Reply(_)) => "Reply",
@@ -1210,6 +1244,40 @@ pub fn battery_icon(ui: &mut Ui, th: &Theme, r: Rect, level: f32, charging: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_swipe_only_from_blank_space_once_in_either_direction() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        let mut view = View::new(Settings::default());
+        let mut frame = 0;
+        for (start, mid, end, expected) in [
+            (pt(260., 50.), pt(250., 52.), pt(180., 50.), Some(1)),
+            (pt(150., 50.), pt(160., 50.), pt(230., 50.), Some(-1)),
+            (pt(200., 50.), pt(210., 50.), pt(300., 50.), None),
+            (pt(260., 50.), pt(263., 66.), pt(180., 55.), None),
+            (pt(260., 50.), pt(250., 52.), pt(218., 50.), None),
+            (pt(260., 260.), pt(250., 250.), pt(180., 250.), None),
+        ] {
+            let mut st = UiState::default();
+            let mut input = Input::default();
+            input.mouse_in = true;
+            input.down[LEFT] = true;
+            for (i, p) in [start, mid, end, end].into_iter().enumerate() {
+                frame += 1;
+                input.pressed[LEFT] = i == 0;
+                input.mouse = p;
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 * 0.02);
+                ui.interact(id("slider"), rect(175., 30., 60., 40.));
+                assert_eq!(view.mouse_turn(&ui, rect(0., 0., 440., 240.)),
+                    if i == 2 { expected } else { None });
+                surface.end(&gfx, ui.end()).unwrap();
+                input.end_frame();
+            }
+        }
+    }
 
     #[test]
     fn touchpad_turns_from_header_page_and_footer_without_hover_warmup() {
@@ -1477,6 +1545,11 @@ mod tests {
         assert!(v.meter_active(v.reduce_motion(true)));
         assert!(!v.meter_active(v.reduce_motion(false)));
         v.live.saver = true;
+        assert!(v.settings.page_slide);
+        assert!(Island::of(&v.settings.island_style, Mode::Media) == Island::Classic);
+        assert!(v.meter_active(v.reduce_motion(true)));
+        assert!(!v.meter_active(v.reduce_motion(false)));
+        v.settings.eco_on_battery = true;
         assert!(!v.meter_active(v.reduce_motion(true)));
         v.settings.eco_on_battery = false;
         assert!(v.meter_active(v.reduce_motion(true)));

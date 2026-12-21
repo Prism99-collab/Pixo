@@ -188,7 +188,7 @@ fn chip(ui: &mut Ui, th: &Theme, lk: &Look, cid: Id, at: Point, text: &str, stro
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let hot = ui.fade(mix(cid, 1), resp.hovered || resp.held, 0.09);
+    let hot = ui.feedback(mix(cid, 1), &resp, 0.78);
     let acc = if danger { th.c(sys::RED) } else { lk.acc };
     let tinted = strong || danger;
     let rad = pixo_kit::control_radius(th, r);
@@ -231,7 +231,7 @@ fn row(ui: &mut Ui, th: &Theme, lk: &Look, rid: Id, r: Rect, lit: bool) -> (bool
     if resp.hovered {
         ui.cursor(Cursor::Hand);
     }
-    let hot = ui.fade(mix(rid, 1), resp.hovered || resp.held, 0.08);
+    let hot = ui.feedback(mix(rid, 1), &resp, 0.78);
     let rad = if lk.neon { 0.0 } else { th.radius(9.0) };
     if lit {
         ui.cv.fill_rrect(r, rad, lk.acc.a(0.14 + 0.03 * hot));

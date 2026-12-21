@@ -1,14 +1,13 @@
 //! The one way Pixo's own sounds reach the speakers: WASAPI shared mode on the default output, event-driven, in
 //! the device's own mix format (the mixer resamples; Windows converts nothing).
 //!
-//! One thread, and only while it's needed: the first sound (or [`wake`]) starts it and opens the device; it mixes
-//! what plays, keeps the stream running in silence for two minutes after the last sound or wake (a wireless
-//! headset falls asleep in silence and takes seconds to come back), then closes the device and ends. Silent and
-//! closed, Pixo's sounds cost nothing at all: no thread, no stream, no timer.
+//! Prepare a shared client without starting playback. Between bursts of cues
+//! the worker sleeps with the client stopped. Moving the pointer or opening
+//! the notch must never start a silent stream on the user's music device.
 
 use crate::mixer::{Mixer, Play};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::core::{Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -17,7 +16,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
 
 /// After a failure to open any device: nothing is tried again for this long (no device = silently nothing).
 const RETRY: Duration = Duration::from_secs(5);
@@ -30,14 +29,30 @@ const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_00
 struct Shared {
     pending: Vec<Play>,
     running: bool,
-    needed: Option<Instant>,
     failed: Option<Instant>,
     moved: bool,
+    keep_ready: bool,
 }
 
-static SHARED: Mutex<Shared> = Mutex::new(Shared { pending: Vec::new(), running: false, needed: None, failed: None, moved: false });
-/// How long the device stays open after the last sound or wake.
-static KEEP_MS: AtomicU64 = AtomicU64::new(120_000);
+impl Shared {
+    fn can_park(&self) -> bool {
+        self.keep_ready && !self.moved && self.pending.is_empty()
+    }
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared { pending: Vec::new(), running: false, failed: None, moved: false, keep_ready: false });
+static RESUME: Condvar = Condvar::new();
+
+pub(crate) fn keep_ready(enabled: bool) {
+    let mut s = shared();
+    s.keep_ready = enabled;
+    if !enabled {
+        RESUME.notify_one();
+    }
+}
+/// Drain the last buffer and group closely spaced clicks into one stream.
+const IDLE_MS: u64 = 2_000;
+static KEEP_MS: AtomicU64 = AtomicU64::new(IDLE_MS);
 static QUIET: AtomicBool = AtomicBool::new(false); // "no device" is logged once, not at every click
 static OPEN_RATE: AtomicU32 = AtomicU32::new(0);
 static OPEN_CHANNELS: AtomicU32 = AtomicU32::new(0);
@@ -65,15 +80,15 @@ pub fn submit(play: Option<Play>) {
         }
         s.running = true;
     }
-    s.needed = Some(now);
     if let Some(p) = play {
         if s.pending.len() < 32 {
             s.pending.push(p);
+            RESUME.notify_one();
         }
     }
 }
 
-/// Opens the device now (the pointer came near, a box got the keyboard): the next sound has nothing to wait for.
+/// Prepare the client. Only a queued sound can wake a parked renderer.
 pub fn wake() {
     submit(None);
 }
@@ -86,6 +101,8 @@ pub(crate) fn ready() -> bool {
 pub fn device_changed() {
     let mut s = shared();
     s.moved = s.running;
+    s.failed = None;
+    RESUME.notify_one();
 }
 
 /// For tests and the probe: how long the device is kept after the last sound.
@@ -101,7 +118,7 @@ pub fn status() -> String {
 }
 
 enum End {
-    /// Nothing for two minutes: the thread ends.
+    /// No longer needed: the thread ends.
     Idle,
     /// The default output changed: the same again on the new one.
     Moved,
@@ -110,13 +127,14 @@ enum End {
 fn run() {
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); // a sound is never late behind the drawing
         let mut mixer = Mixer::default(); // what's playing survives a move to another device
         let mut fails = 0;
         loop {
             let began = Instant::now();
             let result = play_on_default(&mut mixer);
             OPEN_RATE.store(0, Relaxed);
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+            mixer.output_lost();
             match result {
                 Ok(End::Idle) => break,
                 Ok(End::Moved) => fails = 0,
@@ -167,12 +185,13 @@ struct Device {
     rate: u32,
     channels: usize,
     buffer: u32,
+    streaming: bool,
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        unsafe {
-            let _ = self.client.Stop();
+        if self.streaming {
+            unsafe { let _ = self.client.Stop(); }
         }
     }
 }
@@ -220,9 +239,27 @@ impl Device {
             client.SetEventHandle(event.0)?;
             let buffer = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
-            client.Start()?;
-            Ok(Device { client, render, event, id: wide, rate, channels, buffer })
+            Ok(Device { client, render, event, id: wide, rate, channels, buffer, streaming: false })
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BufferAction {
+    Wait,
+    Prime,
+    Render,
+    Drain,
+    Park,
+}
+
+fn buffer_action(streaming: bool, empty: bool, idle: Duration, keep: Duration) -> BufferAction {
+    match (streaming, empty) {
+        (false, true) => BufferAction::Wait,
+        (false, false) => BufferAction::Prime,
+        (true, false) => BufferAction::Render,
+        (true, true) if idle >= keep => BufferAction::Park,
+        (true, true) => BufferAction::Drain,
     }
 }
 
@@ -230,7 +267,7 @@ unsafe fn play_on_default(mixer: &mut Mixer) -> Result<End> {
     unsafe {
         let began = Instant::now();
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let dev = Device::open(&devices)?;
+        let mut dev = Device::open(&devices)?;
         QUIET.store(false, Relaxed);
         if began.elapsed() > Duration::from_millis(400) {
             pixo_core::log!("sounds: the device took {} ms to open", began.elapsed().as_millis()); // (asleep: a first sound after a long silence)
@@ -239,59 +276,123 @@ unsafe fn play_on_default(mixer: &mut Mixer) -> Result<End> {
         OPEN_CHANNELS.store(dev.channels as u32, Relaxed);
         OPEN_RATE.store(dev.rate, Relaxed);
 
-        let lead = (dev.rate / 1000 * LEAD_MS).min(dev.buffer);
-        let (mut last_sound, mut looked, mut timeouts) = (Instant::now(), Instant::now(), 0);
+        let lead = ((dev.rate as u64 * LEAD_MS as u64 / 1000) as u32).min(dev.buffer);
+        if lead == 0 { return Err(windows::core::Error::empty()); }
+        let mut last_sound = Instant::now();
+        let mut timeouts = 0;
+        let mut batch = Vec::new();
         loop {
-            // the device asks for more every 10 ms or so (it's the only thing this thread ever waits for)
-            if WaitForSingleObject(dev.event.0, 500) != WAIT_OBJECT_0 {
-                timeouts += 1;
-                if timeouts >= 4 {
-                    return Err(windows::core::Error::new(windows::core::HRESULT(0x88890004_u32 as i32), "the device stopped asking for sound")); // AUDCLNT_E_DEVICE_INVALIDATED
+            if dev.streaming {
+                if WaitForSingleObject(dev.event.0, 500) != WAIT_OBJECT_0 {
+                    timeouts += 1;
+                    if timeouts >= 4 {
+                        return Err(windows::core::Error::new(windows::core::HRESULT(0x88890004_u32 as i32), "the device stopped asking for sound"));
+                    }
+                    continue;
+                }
+                timeouts = 0;
+            }
+
+            let keep = KEEP_MS.load(Relaxed);
+            let mut s = shared();
+            if !dev.streaming && mixer.is_empty() {
+                // The predicate and the queue use the same lock. A click during
+                // Stop/Reset is visible even if its notification preceded wait.
+                if keep == IDLE_MS {
+                    s = RESUME.wait_while(s, |s| s.can_park()).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    // The standalone probe requests a finite client lifetime.
+                    s = RESUME.wait_timeout_while(s, Duration::from_millis(keep), |s| s.can_park())
+                        .unwrap_or_else(|e| e.into_inner()).0;
+                }
+                if s.pending.is_empty() && (!s.keep_ready || !s.moved) {
+                    s.running = false;
+                    s.moved = false;
+                    return Ok(End::Idle);
+                }
+            }
+            if std::mem::take(&mut s.moved) {
+                drop(s);
+                if default_id(&devices).map_or(true, |id| id != dev.id) {
+                    return Ok(End::Moved);
                 }
                 continue;
             }
-            timeouts = 0;
-
-            let (new, moved, needed) = {
-                let mut s = shared();
-                (std::mem::take(&mut s.pending), std::mem::take(&mut s.moved), s.needed)
-            };
-            let was_silent = mixer.is_empty();
-            for p in new {
+            std::mem::swap(&mut batch, &mut s.pending);
+            drop(s);
+            for p in batch.drain(..) {
                 if mixer.admit(p) {
                     STARTED.fetch_add(1, Relaxed);
                 } else {
                     LET_GO.fetch_add(1, Relaxed);
                 }
             }
-            // a sound after a silence: is this still the output in use? (asked once a second at most, and only then)
-            if moved || was_silent && !mixer.is_empty() && looked.elapsed() > Duration::from_secs(1) {
-                looked = Instant::now();
-                if default_id(&devices).map_or(true, |id| id != dev.id) {
-                    return Ok(End::Moved);
-                }
-            }
 
-            let frames = lead.saturating_sub(dev.client.GetCurrentPadding()?);
-            if frames == 0 {
-                continue;
-            }
-            let data = dev.render.GetBuffer(frames)?;
-            if mixer.is_empty() {
-                dev.render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
-                let keep = Duration::from_millis(KEEP_MS.load(Relaxed));
-                if last_sound.elapsed() > keep && needed.is_none_or(|t| t.elapsed() > keep) {
-                    let mut s = shared();
-                    if s.pending.is_empty() && s.needed.is_none_or(|t| t.elapsed() > keep) {
-                        s.running = false; // (under the lock: a sound asked for from now on starts a new thread)
-                        return Ok(End::Idle);
-                    }
+            let action = buffer_action(dev.streaming, mixer.is_empty(), last_sound.elapsed(), Duration::from_millis(keep));
+            match action {
+                BufferAction::Wait => continue,
+                BufferAction::Park => {
+                    dev.client.Stop()?;
+                    dev.streaming = false;
+                    dev.client.Reset()?;
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+                    continue;
                 }
+                _ => {}
+            }
+            let frames = lead.saturating_sub(dev.client.GetCurrentPadding()?);
+            if frames == 0 { continue; }
+            let data = dev.render.GetBuffer(frames)?;
+            if action == BufferAction::Drain {
+                dev.render.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
             } else {
                 mixer.mix(std::slice::from_raw_parts_mut(data as *mut f32, frames as usize * dev.channels), dev.channels, dev.rate);
                 dev.render.ReleaseBuffer(frames, 0)?;
+                // Prime WASAPI with actual samples before Start, including after Reset.
+                if action == BufferAction::Prime {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                    dev.client.Start()?;
+                    dev.streaming = true;
+                }
                 last_sound = Instant::now();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_preparation_and_idle_resume_never_start_an_empty_stream() {
+        let gap = Duration::from_millis(IDLE_MS);
+        let zero = Duration::ZERO;
+        assert_eq!(buffer_action(false, true, zero, gap), BufferAction::Wait);
+        assert_eq!(buffer_action(false, false, gap, gap), BufferAction::Prime);
+        assert_eq!(buffer_action(true, false, zero, gap), BufferAction::Render);
+        assert_eq!(buffer_action(true, true, zero, gap), BufferAction::Drain);
+        assert_eq!(buffer_action(true, true, gap, gap), BufferAction::Park);
+        assert_eq!(buffer_action(false, true, gap, gap), BufferAction::Wait);
+        assert_eq!(buffer_action(true, false, gap, gap), BufferAction::Render);
+    }
+
+    #[test]
+    fn only_a_cue_or_device_change_resumes_the_parked_worker() {
+        let mut s = Shared { pending: vec![], running: true,
+            failed: None, moved: false, keep_ready: true };
+        assert!(s.can_park());
+        s.pending.push(Play {
+            src: crate::mixer::Src::Buf(vec![0.1; 48].into()),
+            gain: 1., pitch: 1., kind: crate::mixer::Kind::Ui, at: Instant::now(),
+        });
+        assert!(!s.can_park());
+        s.pending.clear();
+        assert!(s.can_park());
+        s.moved = true;
+        assert!(!s.can_park());
+        s.moved = false;
+        s.keep_ready = false;
+        assert!(!s.can_park());
     }
 }

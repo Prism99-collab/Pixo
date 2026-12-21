@@ -289,6 +289,12 @@ fn within(last: Option<Instant>, now: Instant, ms: u64) -> bool {
 }
 
 impl State {
+    fn interactive(&self) -> bool {
+        !self.hushed && ((self.cfg.ui_sounds && self.cfg.ui_volume > 0)
+            || (self.cfg.face_sounds && self.cfg.face_volume > 0)
+            || (self.cfg.typing_sounds && self.cfg.typing_volume > 0))
+    }
+
     fn allow_face(&self, word: &str) -> bool {
         !self.hushed && self.cfg.face_sounds && self.cfg.face_volume > 0 &&
             !self.cfg.sounds_off.iter().any(|key| key.strip_prefix("face:") == Some(word))
@@ -408,21 +414,39 @@ pub(crate) fn forget() {
 
 /// The settings, at start and whenever they change.
 pub fn configure(cfg: SoundConfig) {
-    with(|s| s.cfg = cfg);
+    let (enabled, was_enabled) = with(|s| {
+        let old = s.interactive();
+        s.cfg = cfg;
+        (s.interactive(), old)
+    });
+    engine::keep_ready(enabled);
+    if enabled && !was_enabled { engine::wake(); }
 }
 
 /// Presenting or in a meeting: the interface sounds, the ticks and the typing clicks keep quiet (not the timer's
 /// alarm stays independent). Face reactions remain visible while their voice is quiet.
 pub fn set_hushed(hushed: bool) {
-    with(|s| s.hushed = hushed);
+    let change = with(|s| {
+        if s.hushed == hushed { return None; }
+        s.hushed = hushed;
+        Some(s.interactive())
+    });
+    if let Some(enabled) = change {
+        engine::keep_ready(enabled);
+        if enabled { engine::wake(); }
+    }
 }
 
-/// Opens the device now (the pointer came near, the notch opened, a box got the keyboard): the next sound has no
-/// wait. Nothing when every kind of sound is off.
+/// Prepare the shared client without starting a silent playback stream.
 pub fn wake() {
-    if with(|s| !s.hushed && (s.cfg.ui_sounds || s.cfg.face_sounds || s.cfg.typing_sounds)) {
+    if with(|s| s.interactive()) {
         engine::wake();
     }
+}
+
+/// Prepare the default output when the audio service first reports it.
+pub fn prepare_interaction() {
+    if !engine::ready() { wake(); }
 }
 
 /// A greeting can wait briefly for a sleeping headset without queuing stale cues.
@@ -430,10 +454,10 @@ pub fn greeting_ready() -> bool {
     engine::ready() || with(|s| s.hushed || !s.cfg.face_sounds || s.cfg.face_volume == 0 || s.off("face:hello"))
 }
 
-/// The speakers or headset in use changed: Pixo's sounds follow at once. (Without this call they follow too, at
-/// the next sound after a silence.)
+/// Called by the audio service when the default endpoint changes.
 pub fn device_changed() {
     engine::device_changed();
+    wake();
 }
 
 thread_local! {
@@ -465,7 +489,9 @@ pub fn play(name: &str) {
             return None;
         }
         s.last_cue[cue as usize] = Some(now);
-        (alarm || s.allow(now)).then(|| (s.source(cue), State::volume(s.cfg.ui_volume), s.pitch(name)))
+        // Picks are already debounced per gesture. Wheel ticks and other
+        // controls must not spend the next page transition's sound budget.
+        (alarm || cue == Cue::Pick || s.allow(now)).then(|| (s.source(cue), State::volume(s.cfg.ui_volume), s.pitch(name)))
     });
     if let Some((source, gain, pitch)) = go {
         start(source, gain, pitch, if alarm { Kind::Alarm } else { Kind::Ui });
@@ -665,6 +691,17 @@ mod tests {
 
     fn state(cfg: SoundConfig) -> State {
         State { cfg, hushed: false, last_cue: [None; Cue::ALL.len()], recent: VecDeque::new(), held_back_logged: Some(Instant::now()), last_scroll: None, last_key: None, key_variant: 0, last_feeling: None, dice: synth::Rng(9) }
+    }
+
+    #[test]
+    fn muted_face_does_not_block_ui_preparation() {
+        let mut s = state(SoundConfig { face_sounds: false, typing_sounds: false, ..Default::default() });
+        assert!(s.interactive());
+        s.hushed = true;
+        assert!(!s.interactive());
+        s.hushed = false;
+        s.cfg.ui_volume = 0;
+        assert!(!s.interactive());
     }
 
     #[test]

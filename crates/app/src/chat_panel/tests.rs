@@ -327,6 +327,28 @@ fn chat_keyboard_recalls_without_dispatch_and_navigates_history() {
 }
 
 #[test]
+fn late_history_cannot_replace_a_draft_or_a_selected_chat() {
+    for case in 0..4 {
+        let mut panel = ChatPanel::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        panel.resume_rx = Some(rx);
+        let mut chat = ChatSession::new();
+        chat.title = "stale".into();
+        tx.send(Some(chat)).unwrap();
+        match case {
+            0 => panel.prompt = "draft".into(),
+            1 => panel.chat = Some(ChatSession::new()),
+            2 => panel.request_recent(false),
+            _ => {}
+        }
+        panel.poll_recent(true);
+        assert_eq!(panel.chat.as_ref().is_some_and(|c| c.title == "stale"), case == 3);
+        assert!(panel.resume_rx.is_none());
+        if case == 0 { assert_eq!(panel.prompt, "draft"); }
+    }
+}
+
+#[test]
 fn search_context_expiry_and_opt_out_preserve_the_new_prompt() {
     for (enabled, age, retain) in [
         (true, 1800, true),
@@ -344,6 +366,43 @@ fn search_context_expiry_and_opt_out_preserve_the_new_prompt() {
         assert_eq!(panel.chat.is_some(), retain);
         assert_eq!(panel.prompt, "new question");
     }
+}
+
+#[test]
+fn transcript_reuses_heights_and_reflows_after_resize() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let off = gfx.offscreen(500, 250, 1.).unwrap();
+    let mut settings = pixo_core::settings::Settings::default();
+    let th = Theme::for_key("mono", 12);
+    let mut menu = Menu::default();
+    let mut cmds = vec![];
+    let mut panel = ChatPanel::default();
+    let mut chat = ChatSession::new();
+    for n in 0..24 {
+        chat.messages.push(json!({"role":"user","content":format!("Explain example {n}")}));
+        chat.messages.push(json!({"role":"assistant","content":"Here is a short table.\n\n| First column | Second column |\n|---|---|\n| This is a longer phrase that wraps | 12 |\n| Text | 42 |"}));
+    }
+    panel.chat = Some(chat);
+    let mut state = UiState::default();
+    let mut input = Input::default();
+    let mut times = Vec::new();
+    let mut heights = Vec::new();
+    let key = id("chat.transcript");
+    for (frame, width) in [480.,480.,480.,480.,480.,310.,310.].into_iter().enumerate() {
+        let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+        let cx = Cx { th: &th, settings: &mut settings, cmds: &mut cmds, menu: &mut menu, current: true };
+        let start = std::time::Instant::now();
+        panel.transcript(&mut ui, &cx, rect(0., 0., width, 240.));
+        times.push(start.elapsed().as_micros());
+        off.end(&gfx, ui.end()).unwrap();
+        heights.push(state.scroll(key).content);
+        state.scroll(key).jump(frame as f32 * 110.);
+        input.end_frame();
+    }
+    assert!(heights[..5].iter().all(|h| *h == heights[0]));
+    assert!(heights[5] > heights[0] && heights[5] == heights[6]);
+    eprintln!("48 messages, layout in microseconds (resize on frame 6): {times:?}");
 }
 
 #[test]

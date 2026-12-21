@@ -18,6 +18,26 @@ impl Drop for Excluded {
 }
 
 pub(super) fn capture() -> Option<Picture> {
+    hidden_from_pixo(Screen::primary).map(picture)
+}
+
+/// One window as it shows on screen (Pixo's own windows left out), for the AI's `see`. None: off screen or unreadable.
+pub(super) fn window(hwnd: isize) -> Option<Picture> {
+    use windows::Win32::Foundation::RECT;
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd as _), &mut r).ok()? };
+    let all = hidden_from_pixo(Screen::capture)?;
+    let (x0, y0) = ((r.left - all.x0).max(0), (r.top - all.y0).max(0));
+    let (x1, y1) = ((r.right - all.x0).min(all.w), (r.bottom - all.y0).min(all.h));
+    if x1 - x0 < 50 || y1 - y0 < 50 {
+        return None;
+    }
+    let px = (y0..y1).flat_map(|y| all.px[(y * all.w + x0) as usize..(y * all.w + x1) as usize].iter().copied()).collect();
+    Some(picture(Screen { x0: r.left, y0: r.top, w: x1 - x0, h: y1 - y0, px }))
+}
+
+/// Reads the screen with Pixo's own windows kept out of the picture.
+fn hidden_from_pixo(read: fn() -> Option<Screen>) -> Option<Screen> {
     let mut guard = Excluded(Vec::new());
     unsafe {
         for class in [w!("Pixo3Notch"), w!("Pixo3Chat"), w!("Pixo3Preferences")] {
@@ -38,9 +58,9 @@ pub(super) fn capture() -> Option<Picture> {
         }
         let _ = windows::Win32::Graphics::Dwm::DwmFlush();
     }
-    let screen = Screen::primary()?;
+    let screen = read();
     drop(guard);
-    Some(picture(screen))
+    screen
 }
 
 fn picture(screen: Screen) -> Picture {

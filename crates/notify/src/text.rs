@@ -31,6 +31,8 @@ pub struct Sense {
 // notification label to select an editor, account, or destination for sending.
 const SITES: &[(&str, &str, &str)] = &[
     ("discord.com", "Discord", "https://discord.com/channels/@me"),
+    ("canary.discord.com", "Discord", "https://discord.com/channels/@me"),
+    ("ptb.discord.com", "Discord", "https://discord.com/channels/@me"),
     ("teams.microsoft.com", "Teams", "https://teams.microsoft.com/"),
     ("teams.live.com", "Teams Live", "https://teams.live.com/"),
     ("teams.cloud.microsoft", "Teams", "https://teams.cloud.microsoft/"),
@@ -62,6 +64,7 @@ pub(crate) fn browser_name(app: &str) -> bool {
     matches!(app.trim().to_ascii_lowercase().as_str(), "google chrome" | "chrome" | "microsoft edge" | "edge" |
         "firefox" | "mozilla firefox" | "brave" | "opera" | "opera gx" | "vivaldi" | "arc" |
         "brave browser" | "librewolf" | "zen browser" | "chrome beta" | "google chrome beta" |
+        "brave beta" | "brave nightly" | "chromium" | "firefox nightly" | "microsoft edge canary" |
         "google chrome canary" | "microsoft edge beta" | "microsoft edge dev" | "firefox developer edition")
 }
 
@@ -74,7 +77,14 @@ pub(crate) fn attributed_chat(app: &str, texts: &mut Vec<String>) -> Option<Stri
     if texts.iter().filter(|s| !s.trim().is_empty()).take(3).count() < 3 { return None; }
     let index = texts.iter().rposition(|s| !s.trim().is_empty())?;
     let footer = texts[index].trim().to_ascii_lowercase();
-    let host = footer.strip_prefix("https://").unwrap_or(&footer).trim_end_matches('/');
+    // Some shells put the browser label alongside the origin. Accept
+    // only the actual browser and keep matching the whole remaining host.
+    let label = app.trim().to_ascii_lowercase();
+    let origin = [" • ", " · ", " - ", " via "].iter().find_map(|sep| {
+        let (left, right) = footer.split_once(sep)?;
+        if right == label { Some(left) } else if left == label { Some(right) } else { None }
+    }).unwrap_or(&footer);
+    let host = origin.strip_prefix("https://").unwrap_or(origin).trim_end_matches('/');
     let host = host.strip_prefix("www.").unwrap_or(host);
     let (_, service, _) = SITES.iter().find(|(site, _, _)| host == *site ||
         (*site == "slack.com" && host.strip_suffix(".slack.com").is_some_and(|workspace|

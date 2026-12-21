@@ -534,7 +534,7 @@ impl WeatherPage {
             ui.animate();
         }
         if tabs {
-            if let Some(tab) = pixo_kit::segment(
+            if let Some(tab) = pixo_kit::tab_segment(
                 ui,
                 th,
                 id("wx.week"),

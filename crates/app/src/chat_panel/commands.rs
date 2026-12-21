@@ -75,6 +75,7 @@ impl ChatPanel {
     }
 
     pub(super) fn submit_prompt(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        self.cancel_resume();
         if self.attachment.active() {
             return;
         }

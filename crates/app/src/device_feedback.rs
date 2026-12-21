@@ -136,8 +136,10 @@ impl DeviceFeedback {
         s: &Settings,
         now: f64,
         allowed: bool,
+        busy: bool,
     ) -> Option<DeviceNotice> {
-        let allowed = allowed && now >= self.quiet_until;
+        let eligible = allowed && now >= self.quiet_until;
+        let allowed = eligible && !busy;
         let power = self.battery.update(&services.power.snapshot(), s, now);
         let radio = services.radio.snapshot();
         let wifi = self.wifi.update_named(
@@ -157,23 +159,22 @@ impl DeviceFeedback {
                 s.clipboard_alerts && allowed,
             )
         });
-        let launch = self
-            .launches
-            .poll(allowed && now > 8. && s.app_launch_alerts);
+        let priority = power.or(if s.system_alerts { wifi } else { None }).or(copy);
+        let launch = self.launches.poll(
+            eligible && now > 8. && s.app_launch_alerts,
+            busy || priority.is_some(),
+        );
         if !allowed {
             return None;
         }
-        power
-            .or(if s.system_alerts { wifi } else { None })
-            .or(copy)
-            .or_else(|| {
-                launch.map(|app| DeviceNotice {
-                    kind: Kind::Launch,
-                    title: app,
-                    sub: t("Opening"),
-                    glyph: "\u{E8A7}".into(),
-                })
+        priority.or_else(|| {
+            launch.map(|app| DeviceNotice {
+                kind: Kind::Launch,
+                title: app,
+                sub: t("Opening"),
+                glyph: "\u{E8A7}".into(),
             })
+        })
     }
 
     pub fn resume(&mut self, now: f64) {
@@ -187,8 +188,10 @@ impl DeviceFeedback {
         let audio = services.audio.snapshot();
         if audio.ready {
             let next = (audio.output_rev, audio.has_output);
-            if self.output.replace(next).is_some_and(|old| old != next) {
-                pixo_sound::device_changed();
+            match self.output.replace(next) {
+                None if audio.has_output => pixo_sound::prepare_interaction(),
+                Some(old) if old != next => pixo_sound::device_changed(),
+                _ => {}
             }
         }
         let power = services.power.take_events();

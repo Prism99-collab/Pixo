@@ -82,8 +82,8 @@ fn detail(j: &Job, s: &Settings) -> String {
 }
 fn empty(mode: Mode) -> &'static str {
     match mode {
-        Mode::Auto => "Videos, music, pictures or files: Pixo picks the right way",
-        Mode::Video => "A video from YouTube, TikTok, Instagram, X or 1,800 more sites, as an MP4",
+        Mode::Auto => "SoundCloud, Spotify matches, social videos and direct files",
+        Mode::Video => "Public videos from YouTube, Facebook, Reddit and more",
         Mode::Audio => "The sound of a video or a song, as an MP3 or M4A with its cover",
         Mode::Images => "Every picture on a page, in a folder named after it",
         Mode::Page => "The page as it looks, saved as a PDF or an HTML file",
@@ -176,6 +176,7 @@ impl DownloadsPage {
     }
     pub(super) fn list(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
+        self.thumbs.poll(ui);
         let now = ui.st.time;
         if self.snap.running > 0 && now - self.last_sample >= 0.5 {
             self.last_sample = now;
@@ -251,37 +252,29 @@ impl DownloadsPage {
         if hit.hovered && j.status == Status::Done && !gone {
             ui.cursor(pixo_ui::Cursor::Hand);
         }
-        let hot = ui.fade(mix(key, 88), hit.hovered, 0.12);
+        let hot = ui.feedback(mix(key, 88), &hit, 0.78);
         fill_shape(ui, th, r, th.radius(11.), th.ink.a(0.048 + hot * 0.045));
         let pic = rect(r.x + 8., r.cy() - 17., 36., 34.);
-        if let Some(grab) = self.grab.as_ref().filter(|_| {
-            self.visible
-                && !gone
-                && j.status == Status::Done
-                && (j.thumb.is_empty()
-                    || (matches!(j.kind, Kind::Video | Kind::Audio) && j.duration <= 0.))
-                && self.asked.insert(j.id)
-        }) {
-            let grab = grab.clone();
-            let job = j.id;
-            std::thread::spawn(move || grab.backfill(job));
+        if self.visible && !gone && j.status == Status::Done
+            && (j.thumb.is_empty() || (matches!(j.kind, Kind::Video | Kind::Audio) && j.duration <= 0.))
+            && !self.asked.contains(&j.id)
+            && self.grab.as_ref().is_some_and(|g| self.thumbs.backfill(g, j.id, &self.wake))
+        {
+            self.asked.insert(j.id);
         }
-        if self.thumbs.len() >= 128 {
-            self.thumbs.clear();
+        let image = self.thumbs.get(&j.thumb, &self.wake);
+        let alpha = image.map_or(0., |(_, at)| {
+            if ui.st.reduce_motion { 1. } else {
+                pixo_ui::Ease::OutCubic.at(((ui.st.time - at) / 0.14).clamp(0., 1.) as f32)
+            }
+        });
+        if alpha < 1. {
+            fill_shape(ui, th, pic, th.radius(8.), color.a(0.13 * (1. - alpha)));
+            ui.cv.text(glyph, pic, &TextStyle::icon(15., color.fade(1. - alpha)));
         }
-        let image = if j.thumb.is_empty() {
-            None
-        } else {
-            self.thumbs
-                .entry(j.thumb.clone())
-                .or_insert_with(|| ui.cv.g.image_from_file(Path::new(&j.thumb), 96))
-                .as_ref()
-        };
-        if let Some(img) = image {
-            ui.cv.image(img, pic, th.radius(7.), 1., Fit::Cover);
-        } else {
-            fill_shape(ui, th, pic, th.radius(8.), color.a(0.13));
-            ui.cv.text(glyph, pic, &TextStyle::icon(15., color));
+        if let Some((img, _)) = image {
+            ui.cv.image(img, pic, th.radius(7.), alpha, Fit::Cover);
+            if alpha < 1. { ui.animate(); }
         }
         let x = pic.right() + 10.;
         let end = r.right() - controls - 8.;

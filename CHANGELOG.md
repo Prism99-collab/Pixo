@@ -1,5 +1,40 @@
 # Changelog
 
+## [3.0.1] — 2026-12-21
+
+**The assistant can now see what you see, and it's much harder to trick.** Ask what's on your screen, have it summarize or translate the page you're reading, or let it press buttons in an open app. It still waits for your OK on anything that matters.
+
+**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-arm64.exe)**
+
+### New in the assistant
+
+- **"What's on my screen?"** It looks at the screen (Pixo's own windows stay out of the picture) and also reads the exact words on it, so quotes and translations are word for word. Models that can't see pictures still get the text.
+- **"Summarize this", "translate this", "explain what I selected".** It reads the page, document or selection in the window you're looking at. With the Pixo Media extension it reads the browser tab as you see it.
+- **Working inside apps.** It can look at an open app's buttons and boxes, click, type, press shortcuts and scroll, then look again to check. It never types into terminals or chat apps, and messages to people still go through your own review.
+- **Weather.** Ask for the forecast for any city, or the one saved on your Weather page.
+
+### Safer by default
+
+- Every PowerShell script the assistant wants to run waits for your OK, shown in full.
+- After it has read your files, clipboard, screen or history, it asks before going online again, so a page can't make it send your data anywhere.
+- It only writes documents and text files, never programs or shortcuts, and never into app data, startup, Windows or Program Files.
+- Text it reads on web pages, in files or on screen can no longer change what it remembers.
+- It skips clipboard items that password managers mark as private.
+- Files dragged in from the web, pictures saved by Toolbox and files unpacked from a downloaded zip keep Windows' "from the internet" check.
+- One-time codes are hidden in your notification history.
+- Claude and ChatGPT limits on the AI usage page are now off until you turn them on, because they use those apps' own sign-ins.
+- The browser extension link only talks to programs of your own Windows account. Update the Pixo Media extension to 1.1.1.
+
+### Smoother everywhere
+
+- Steadier controls and chat scrolling, and quicker page changes.
+- Phone transfers queue up, and battery readings for wireless mice, headsets and Bluetooth devices no longer slow down the notch.
+- Clearer hardware alerts and better notification delivery in Flow.
+- Spotify matches let you pick the right source, and shared links are handled better.
+
+The installers are unsigned. You can verify your download against **SHA256SUMS.txt** below.
+
+
 ## [3.0.0] — 2026-12-20
 
 **Pixo is now a native Windows app written entirely in Rust.** The idea is still simple. If all you want to do is pause a song, check your microphone or send a file to your phone, you should be able to stay in the middle of what you’re doing.

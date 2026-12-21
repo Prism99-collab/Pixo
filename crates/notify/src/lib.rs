@@ -11,6 +11,7 @@ pub mod center;
 pub mod message_dialogue;
 pub mod notif_history;
 pub mod notify;
+pub mod permissions;
 pub mod script_notices;
 pub mod shell;
 pub mod text;

@@ -1,30 +1,49 @@
 //! Contextual actions in the space left by a short list. Never inject sample items.
 use super::*;
 
+// Keep equal spacing and hit targets as the available width changes.
+fn slot(r: Rect, index: usize, count: usize) -> Rect {
+    let gap = 4.;
+    let width = (r.w - gap * (count - 1) as f32) / count as f32;
+    rect(r.x + (width + gap) * index as f32, r.bottom() - 44., width, 43.)
+}
+
+#[test]
+fn action_slots_stay_inside_the_panel() {
+    for width in [268., 323., 395.] {
+        let area = rect(13., 8., width, 188.);
+        for count in [2, 3] {
+            let last = slot(area, count - 1, count);
+            assert!((last.right() - area.right()).abs() < 0.001);
+            assert!(last.bottom() <= area.bottom());
+            assert!(slot(area, 0, count).right() < slot(area, 1, count).x);
+        }
+    }
+}
+
 pub(super) fn link(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, text: &str) -> bool {
     let resp = pixo_kit::row_button(ui, th, id(&format!("flow.action.{text}")), r);
-    let compact = r.w < 175.;
+    let title = t(text);
+    ui.tip(&resp, r, &title);
+    let compact = r.w < 175. || r.h >= 40.;
     let c = visual::hue(th, if glyph == "\u{E8B7}" { 2 } else { 0 });
     if compact {
         pixo_kit::faded_surface(ui, r, c, 0.15, true);
     }
-    if r.w <= 106. && r.h >= 40. {
-        visual::mark(ui, rect(r.x, r.y + 1., r.w, 20.), glyph, c, 14.);
+    if r.w < 140. && r.h >= 40. {
+        visual::mark(ui, rect(r.x, r.y, r.w, 18.), glyph, c, 13.);
+        let area = rect(r.x + 3., r.y + 18., r.w - 6., r.h - 19.);
         ui.cv.text(
-            &t(text),
-            rect(r.x + 2., r.y + 21., r.w - 4., 19.),
-            &th.text(10.).middle().trim().center(),
+            &title, area,
+            &th.text(10.).line_height(12.).wrap().max_lines(2).middle().trim().center(),
         );
-        ui.tip(&resp, r, &t(text));
         return resp.clicked;
     }
     visual::mark(ui, rect(r.x + 1., r.y, 25., r.h), glyph, c, 14.);
-    ui.tip(&resp, r, &t(text));
-    ui.cv.text(
-        &t(text),
-        rect(r.x + 28., r.y, r.w - if compact { 31. } else { 55. }, r.h),
-        &th.text(if compact { 11. } else { 12. }).middle().trim(),
-    );
+    let area = rect(r.x + 28., r.y, r.w - if compact { 33. } else { 55. }, r.h);
+    let style = th.text(if compact { 11. } else { 12. })
+        .wrap().max_lines(2).line_height(14.).middle().trim();
+    ui.cv.text(&title, area, &style);
     if !compact {
         ui.cv.text(
             "\u{E76C}",
@@ -53,8 +72,8 @@ fn intro(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, title: &str, text: &str)
     );
     let description = t(text);
     let body = rect(r.x + 6., r.y + 96., r.w - 12., 45.);
-    ui.cv
-        .text(&description, body, &th.text_dim(11.5).wrap().center());
+    let style = th.text_dim(11.5).wrap().line_height(14.).max_lines(3).trim().center();
+    ui.cv.text(&description, body, &style);
 }
 impl FlowPage {
     pub(super) fn create_project(&mut self, ui: &mut Ui) {
@@ -101,13 +120,13 @@ impl FlowPage {
             )
         };
         intro(ui, th, r, glyph, title, text);
-        let row = |i: f32| rect(r.x + 164. * i, r.y + 146., 159., 38.);
+        let row = |i| slot(r, i, 2);
         if projects {
-            if link(ui, th, row(0.), "\u{E710}", "Create a project") {
+            if link(ui, th, row(0), "\u{E710}", "Create a project") {
                 self.create_project(ui);
                 return;
             }
-            if link(ui, th, row(1.), "\u{E916}", "Browse recent work") {
+            if link(ui, th, row(1), "\u{E916}", "Browse recent work") {
                 self.switch(0);
                 ui.animate();
             }
@@ -116,7 +135,7 @@ impl FlowPage {
                 if link(
                     ui,
                     th,
-                    row(0.),
+                    row(0),
                     "\u{E768}",
                     if hidden {
                         "Show recent work"
@@ -131,11 +150,11 @@ impl FlowPage {
                     }
                     cx.cmds.push(Cmd::SettingsChanged);
                 }
-            } else if link(ui, th, row(0.), "\u{E710}", "Create a project") {
+            } else if link(ui, th, row(0), "\u{E710}", "Create a project") {
                 self.create_project(ui);
                 return;
             }
-            if link(ui, th, row(1.), "\u{E8B7}", "View projects") {
+            if link(ui, th, row(1), "\u{E8B7}", "View projects") {
                 self.switch(2);
                 ui.animate();
             }
@@ -153,6 +172,11 @@ impl FlowPage {
                 .notifications
                 .as_ref()
                 .is_some_and(|n| !n.available() && n.status() != "starting");
+            let blocked = if self.preview || searching || waiting {
+                None
+            } else {
+                pixo_notify::permissions::blocked_senders()
+            };
             let (glyph, title, text) = if searching {
                 (
                     "\u{E721}",
@@ -161,6 +185,8 @@ impl FlowPage {
                 )
             } else if unavailable {
                 ("\u{E7BA}","Notification access unavailable","Allow notification access in Windows and enable desktop alerts in your chat app.")
+            } else if let Some(reason) = blocked.as_deref() {
+                ("\u{E7BA}", "Check Windows alerts", reason)
             } else if chats {
                 ("\u{E8BD}","No recent conversations","Open the Discord DM list to check unread chats. Other apps need Windows notifications.")
             } else if waiting {
@@ -171,17 +197,14 @@ impl FlowPage {
             intro(ui, th, r, glyph, title, text);
         }
         let triple = empty && !searching;
-        let first = if triple {
-            rect(r.x, r.y + 144., 105., 43.)
-        } else if empty {
-            rect(r.x, r.y + 146., 159., 38.)
+        let count = if triple { 3 } else { 2 };
+        let first = if empty {
+            slot(r, 0, count)
         } else {
             rect(r.x, r.y + 114., r.w, 34.)
         };
-        let second = if triple {
-            rect(r.x + 109., r.y + 144., 105., 43.)
-        } else if empty {
-            rect(r.x + 164., r.y + 146., 159., 38.)
+        let second = if empty {
+            slot(r, 1, count)
         } else {
             rect(r.x, r.y + 150., r.w, 34.)
         };
@@ -228,7 +251,7 @@ impl FlowPage {
             return;
         }
         if triple {
-            let system = rect(r.x + 218., r.y + 144., 105., 43.);
+            let system = slot(r, 2, 3);
             if link(ui, th, system, "\u{E7F4}", "Windows alerts") && !self.preview {
                 let _ = std::process::Command::new("explorer.exe")
                     .arg("ms-settings:notifications")

@@ -178,6 +178,7 @@ impl ChatPanel {
     }
 
     pub fn overview(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) -> bool {
+        self.poll_recent(cx.settings.ai_history);
         let th = cx.th;
         let mut open = false;
         if !cx.settings.ai_chat {
@@ -251,6 +252,9 @@ impl ChatPanel {
                     && self.pending.is_none()
                 {
                     self.attachment = Default::default();
+                    self.layout = Default::default();
+                    self.rich.truncate(0);
+                    self.trail_open.clear();
                     self.chat = chat_store::load(&info.id);
                     self.jump_to_reply = true;
                     self.local = None;

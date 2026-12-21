@@ -1,6 +1,6 @@
-//! The live numbers, sampled on one background thread and only while someone looks.
+//! The live numbers, published by one background thread and only while someone looks.
 //!
-//! - `Level::Off`: nothing runs, no thread exists.
+//! - `Level::Off`: no new requests, workers exit after any outstanding OS call.
 //! - `Level::Light`: what the closed notch and the strain watch need. CPU and memory every 2.5 s; the graphics
 //!   cards (load, memory, temperature) and the thermal zone every 5 s (`sensors_seq` ticks then).
 //! - `Level::Full`: CPU and network every 400 ms, sensors every 1.2 s, battery every 3 s,
@@ -35,6 +35,8 @@ pub enum Level {
 /// or empty: show "–", never 0.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    /// UTC second at publication, independent of any delay in the UI loop.
+    pub sampled_at: i64,
     /// The level this was sampled at (`Off`: the sampler has stopped and the rest is the last reading, getting old).
     pub level: Level,
     /// +1 at every reading.
@@ -65,7 +67,7 @@ pub struct Snapshot {
     pub apps: Vec<App>,
     /// +1 each time `apps` was read.
     pub apps_seq: u64,
-    /// Full only (kept afterwards: drives rarely change).
+    /// Full only.
     pub drives: Vec<Drive>,
     /// Seconds since Windows started.
     pub uptime_s: u64,
@@ -109,6 +111,7 @@ impl AppView {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Ctl {
+    suspended: bool,
     app_view: AppView,
     level: Level,
     watch: Option<u32>,
@@ -142,6 +145,7 @@ impl Trend {
 }
 
 struct Shared {
+    workers: Workers,
     history: Mutex<VecDeque<Trend>>,
     ctl: Mutex<Ctl>,
     changed: Condvar,
@@ -161,7 +165,7 @@ pub struct Monitor {
 impl Monitor {
     /// Nothing runs until `set_level`. `wake` is called after every reading, from the sampler thread.
     pub fn new(wake: Wake) -> Self {
-        Monitor { shared: Arc::new(Shared { history: Mutex::default(), ctl: Mutex::new(Ctl::default()), changed: Condvar::new(), snapshot: Mutex::new(Snapshot::default()), wake }), thread: Mutex::new(None) }
+        Monitor { shared: Arc::new(Shared { workers: Workers::default(), history: Mutex::default(), ctl: Mutex::new(Ctl::default()), changed: Condvar::new(), snapshot: Mutex::new(Snapshot::default()), wake }), thread: Mutex::new(None) }
     }
 
     /// Avoid cloning app paths, names and GPU records on each animation frame.
@@ -192,6 +196,12 @@ impl Monitor {
     /// A strain warning independently requests its own live process sample.
     pub fn set_app_view(&self, view: AppView) {
         self.change(|c| c.app_view = view);
+    }
+
+    /// Preserve requested detail while Windows powers devices down. Do not
+    /// block the message thread waiting for a driver to release a handle.
+    pub fn set_suspended(&self, suspended: bool) {
+        self.change(|c| c.suspended = suspended);
     }
 
     pub fn set_level(&self, level: Level) {
@@ -226,14 +236,10 @@ impl Monitor {
         let mut ctl = lock(&self.shared.ctl);
         let before = *ctl;
         f(&mut ctl);
-        if *ctl == before {
+        if *ctl == before && (ctl.running || ctl.suspended || ctl.level == Level::Off) {
             return;
         }
-        if ctl.level != Level::Off && !ctl.running {
-            // (a sampler told to stop has let go of everything by the time `running` is false: joining can't wait)
-            if let Some(old) = thread.take() {
-                let _ = old.join();
-            }
+        if !ctl.suspended && ctl.level != Level::Off && !ctl.running {
             let shared = self.shared.clone();
             match std::thread::Builder::new().name("pixo-hw".into()).spawn(move || run(&shared)) {
                 Ok(t) => (*thread, ctl.running) = (Some(t), true),
@@ -248,9 +254,7 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         self.set_level(Level::Off);
-        if let Some(t) = lock(&self.thread).take() {
-            let _ = t.join();
-        }
+        // Detached workers release their own handles when Windows returns.
     }
 }
 
@@ -264,7 +268,7 @@ fn run(shared: &Shared) {
     loop {
         let ctl = {
             let mut c = lock(&shared.ctl);
-            if c.level == Level::Off {
+            if c.suspended || c.level == Level::Off {
                 c.running = false;
                 lock(&shared.snapshot).level = Level::Off;
                 return; // (everything the sampler held is closed as it goes)
@@ -273,10 +277,15 @@ fn run(shared: &Shared) {
         };
         // never two readings a blink apart (a level change wakes the thread early): the rates need some time to measure
         if let Some(short) = Duration::from_millis(250).checked_sub(sampler.at.elapsed()) {
-            std::thread::sleep(short);
+            let (current, _) = shared.changed.wait_timeout_while(lock(&shared.ctl), short, |c| *c == ctl)
+                .unwrap_or_else(PoisonError::into_inner);
+            if *current != ctl {
+                continue;
+            }
         }
-        let period = sampler.sample(&ctl);
+        let period = sampler.sample(&ctl, &shared.workers);
         let ms = pixo_core::time::tick_ms();
+        sampler.snap.sampled_at = pixo_core::time::now_unix();
         let point = Trend::from_snapshot(&sampler.snap, ms);
         {
             let mut history = lock(&shared.history);
@@ -305,21 +314,103 @@ fn due(last: &mut Option<Instant>, every_ms: u64) -> bool {
     yes
 }
 
+// Keep slots across Off/On cycles. Even a stuck destructor cannot cause a
+// replacement thread to pile up. Only the sampler ever touches this registry.
+type Workers = Mutex<HashMap<&'static str, JoinHandle<()>>>;
+
+struct Probe<I, O> {
+    tx: std::sync::mpsc::SyncSender<I>,
+    rx: std::sync::mpsc::Receiver<O>,
+    pending: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl<I: Send + 'static, O: Send + 'static> Probe<I, O> {
+    // Construct thread-affine readers inside their worker. Never enqueue a
+    // second request before retrieving the first, even after its deadline.
+    fn poll<F: FnMut(I) -> O + 'static>(
+        slot: &mut Option<Self>,
+        workers: &Workers,
+        name: &'static str,
+        request: Option<I>,
+        ttl_ms: u64,
+        init: impl FnOnce() -> F + Send + 'static,
+    ) -> Option<O> {
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+        if slot.is_none() {
+            request.as_ref()?;
+            let mut workers = lock(workers);
+            if workers.get(name).is_some_and(|t| !t.is_finished()) {
+                return None;
+            }
+            let (tx, jobs) = sync_channel(1);
+            let (results, rx) = sync_channel(1);
+            let thread = std::thread::Builder::new().name(format!("pixo-{name}")).spawn(move || {
+                unsafe { _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, None) };
+                let mut read = init();
+                while let Ok(job) = jobs.recv() {
+                    if results.send(read(job)).is_err() {
+                        break;
+                    }
+                }
+            }).ok()?;
+            workers.insert(name, thread);
+            *slot = Some(Self { tx, rx, pending: None, last: None });
+        }
+        let probe = slot.as_mut()?;
+        let ttl = Duration::from_millis(ttl_ms);
+        let result = match probe.rx.try_recv() {
+            Ok(value) => {
+                // Age includes time inside the driver, even for late replies.
+                probe.last = probe.pending.take().filter(|t| t.elapsed() <= ttl);
+                probe.last.map(|_| value)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                *slot = None;
+                return None;
+            }
+        };
+        if probe.last.is_some_and(|t| t.elapsed() > ttl) {
+            probe.last = None;
+        }
+        if let Some(input) = request.filter(|_| probe.pending.is_none()) {
+            let now = Instant::now();
+            if probe.tx.try_send(input).is_ok() {
+                probe.pending = Some(now);
+            }
+        }
+        result
+    }
+
+    fn stale(slot: &Option<Self>) -> bool {
+        slot.as_ref().is_none_or(|p| p.last.is_none())
+    }
+}
+
+type Graphics = (Vec<Gpu>, crate::gpu::ProcessEngines, bool);
+
+#[derive(Default)]
+struct Readers {
+    cpu: Option<Probe<(bool, bool, f64), (crate::cpu::CpuReading, bool)>>,
+    gpu: Option<Probe<(), Graphics>>,
+    net: Option<Probe<(), (Net, Ping)>>,
+    battery: Option<Probe<(), Option<Battery>>>,
+    drives: Option<Probe<(), Vec<Drive>>>,
+    apps: Option<Probe<Arc<crate::gpu::ProcessEngines>, Vec<App>>>,
+}
+
 struct Sampler {
     started: Instant,
     at: Instant,
     readings: u64,
-    cpu: Cpu,
-    gpu: GpuReader,
-    net: Option<NetReader>,
-    pinger: Option<Pinger>,
-    battery: BatteryReader,
-    procs: Option<Procs>,
-    engines: Option<GpuEngines>,
-    by_pid: crate::gpu::ProcessEngines,
-    by_card: HashMap<u64, f32>,
+    fallback: Cpu,
+    readers: Readers,
+    by_pid: Arc<crate::gpu::ProcessEngines>,
     watched: Option<u32>,
     sensors_at: Option<Instant>,
+    zone_at: Option<Instant>,
+    gpu_missing: bool,
     apps_at: Option<Instant>,
     battery_at: Option<Instant>,
     drives_at: Option<Instant>,
@@ -333,17 +424,13 @@ impl Sampler {
             started: now,
             at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             readings: 0,
-            cpu: Cpu::new(),
-            gpu: GpuReader::new(),
-            net: None,
-            pinger: None,
-            battery: BatteryReader::new(),
-            procs: None,
-            engines: None,
-            by_pid: HashMap::new(),
-            by_card: HashMap::new(),
+            fallback: Cpu::default(), // GetSystemTimes only, no PDH or firmware
+            readers: Readers::default(),
+            by_pid: Arc::default(),
             watched: None,
             sensors_at: None,
+            zone_at: None,
+            gpu_missing: false,
             apps_at: None,
             battery_at: None,
             drives_at: None,
@@ -352,7 +439,7 @@ impl Sampler {
     }
 
     /// One reading into `self.snap`. Returns how long to sleep before the next.
-    fn sample(&mut self, ctl: &Ctl) -> Duration {
+    fn sample(&mut self, ctl: &Ctl, workers: &Workers) -> Duration {
         let full = ctl.level == Level::Full;
         let fast = full || ctl.watch.is_some();
         // (the second reading too: a card's load is measured between two)
@@ -363,6 +450,7 @@ impl Sampler {
         if self.watched != ctl.watch || (full && self.snap.level != Level::Full) || self.readings < 2 {
             self.sensors_at = None;
             self.watched = ctl.watch;
+            self.snap.watched_gpu = None;
         }
         let sensors = due(&mut self.sensors_at, sensor_period);
         self.readings += 1;
@@ -372,59 +460,149 @@ impl Sampler {
         s.seq += 1;
         s.uptime_s = unsafe { GetTickCount64() } / 1000;
 
-        let r = self.cpu.read(full, sensors, self.started.elapsed().as_secs_f64());
-        (s.cpu, s.cpu_source, s.cores, s.cpu_mhz) = (r.total, r.source, r.cores, r.mhz);
-        // A failed query must break an overload streak, not repeat the last high reading.
+        let readers = &mut self.readers;
+        let now = self.started.elapsed().as_secs_f64();
+        let busy = self.fallback.read(false, false, now);
         s.memory = crate::cpu::memory(full).unwrap_or_default();
-
-        if sensors {
-            s.sensors_seq += 1;
-            s.gpus = self.gpu.read();
-            s.thermal_zone = r.zone;
-            let luids = self.gpu.luids();
-            let engines = self.engines.get_or_insert_with(GpuEngines::new);
-            let known = engines.read(&luids, &mut self.by_pid, &mut self.by_card);
-            for g in &mut s.gpus {
-                // no busy engine: 0. No such counter on this PC: unknown
-                g.load = self.by_card.get(&g.luid).copied();
+        let cpu = Probe::poll(&mut readers.cpu, workers, "cpu", Some((full, sensors, now)),
+            if fast { 2000 } else { 6000 }, || {
+                let mut cpu = Cpu::new();
+                move |(full, thermal, time)| (cpu.read(full, thermal, time), thermal)
+            });
+        if let Some((r, thermal)) = cpu {
+            (s.cpu, s.cpu_source, s.cores, s.cpu_mhz) = (r.total, r.source, r.cores, r.mhz);
+            if thermal {
+                s.thermal_zone = r.zone;
+                self.zone_at = readers.cpu.as_ref().and_then(|p| p.last);
             }
+        } else {
+            (s.cpu, s.cpu_source) = (busy.total, busy.source);
+        }
+        if !full || Probe::stale(&readers.cpu) {
+            s.cores.clear();
+            s.cpu_mhz = None;
+        }
+        let sensor_ttl = sensor_period * 2 + 500;
+        if Probe::stale(&readers.cpu) || self.zone_at.is_some_and(|t| t.elapsed() > Duration::from_millis(sensor_ttl)) {
+            s.thermal_zone = None;
+        }
+
+        let was_fresh = !Probe::stale(&readers.gpu);
+        if let Some((cards, processes, known)) = Probe::poll(&mut readers.gpu, workers, "gpu",
+            sensors.then_some(()), sensor_ttl, || {
+                let mut gpu = GpuReader::new();
+                let mut engines = GpuEngines::new();
+                let mut loads = HashMap::new();
+                move |()| {
+                    let mut cards = gpu.read();
+                    let mut processes = HashMap::new();
+                    let known = engines.read(&gpu.luids(), &mut processes, &mut loads);
+                    for card in &mut cards {
+                        card.load = loads.get(&card.luid).copied();
+                    }
+                    (cards, processes, known)
+                }
+            }) {
+            self.gpu_missing = false;
+            s.sensors_seq += 1;
+            if self.by_pid.is_empty() && !processes.is_empty() {
+                self.apps_at = None; // refresh the app row when engine counts become available
+            }
+            s.gpus = cards;
+            self.by_pid = Arc::new(processes);
             s.watched_gpu = ctl.watch.filter(|_| known).map(|pid| {
                 self.by_pid.get(&pid).into_iter().flatten().map(|(_, v)| *v).fold(0., f32::max)
             });
+        } else if Probe::stale(&readers.gpu) {
+            // Keep the strain watch running on CPU and RAM if GPU never returns.
+            if was_fresh || self.started.elapsed() >= Duration::from_millis(sensor_ttl) && !self.gpu_missing {
+                self.gpu_missing = true;
+                s.sensors_seq += 1;
+            } else if self.gpu_missing && sensors {
+                s.sensors_seq += 1;
+            }
+            s.gpus.clear();
+            s.watched_gpu = None;
+            Arc::make_mut(&mut self.by_pid).clear();
+        }
+
+        if readers.gpu.is_none() {
+            self.sensors_at = None;
         }
 
         if full || ctl.game_ping {
-            s.net = self.net.get_or_insert_with(NetReader::new).read();
-            let network = s.net.adapter.as_ref().map(|a| a.name.as_str()).unwrap_or("");
-            s.ping = self.pinger.get_or_insert_with(Pinger::new).step(s.net.online, network);
-        } else if self.net.is_some() {
-            (self.net, self.pinger) = (None, None);
-            (s.net, s.ping) = (Net::default(), Ping::default());
-        }
-        if full {
-            if due(&mut self.battery_at, 3000) {
-                s.battery = self.battery.read();
-            }
-            if due(&mut self.drives_at, 15000) {
-                s.drives = crate::hwinfo::drives();
+            if let Some(pair) = Probe::poll(&mut readers.net, workers, "network", Some(()), 3000, || {
+                let mut net = NetReader::new();
+                let mut pinger = Pinger::new();
+                move |()| {
+                    let net = net.read();
+                    let network = net.adapter.as_ref().map(|a| a.name.as_str()).unwrap_or("");
+                    let ping = pinger.step(net.online, network);
+                    (net, ping)
+                }
+            }) {
+                (s.net, s.ping) = pair;
             }
         } else {
-            (self.battery_at, self.drives_at, s.battery) = (None, None, None);
+            readers.net = None;
+        }
+        if Probe::stale(&readers.net) {
+            (s.net, s.ping) = Default::default();
+        }
+        if full {
+            let battery = due(&mut self.battery_at, 3000);
+            if let Some(value) = Probe::poll(&mut readers.battery, workers, "battery", battery.then_some(()), 7000, || {
+                let mut reader = BatteryReader::new();
+                move |()| reader.read()
+            }) {
+                s.battery = value;
+            }
+            if readers.battery.is_none() {
+                self.battery_at = None;
+            }
+            let drives = due(&mut self.drives_at, 15000);
+            if let Some(value) = Probe::poll(&mut readers.drives, workers, "drives", drives.then_some(()), 31000,
+                || |()| crate::hwinfo::drives()) {
+                s.drives = value;
+            }
+            if readers.drives.is_none() {
+                self.drives_at = None;
+            }
+        } else {
+            (self.battery_at, self.drives_at) = (None, None);
+            (readers.battery, readers.drives) = (None, None);
+        }
+        if Probe::stale(&readers.battery) {
+            s.battery = None;
+        }
+        if Probe::stale(&readers.drives) {
+            s.drives.clear();
         }
 
-        if ctl.apps || full && ctl.app_view.needs_processes() {
-            // (listing every process is the dearest thing here, 4 ms: hence not every second)
-            if due(&mut self.apps_at, if full && ctl.app_view.needs_processes() { 2000 } else { 5000 }) {
-                let fresh = self.procs.is_none();
-                s.apps = self.procs.get_or_insert_with(Procs::new).sample(&self.by_pid);
-                s.apps_seq += 1;
-                if fresh {
-                    self.apps_at = None; // that one only started the count: the first real figures come with the next reading
+        let visible = full && ctl.app_view.needs_processes();
+        if ctl.apps || visible {
+            let period = if visible { 2000 } else { 5000 };
+            let request = due(&mut self.apps_at, period).then(|| self.by_pid.clone());
+            let priming = Probe::stale(&readers.apps);
+            if let Some(apps) = Probe::poll(&mut readers.apps, workers, "apps", request, period * 2 + 1000, || {
+                let mut procs = Procs::new();
+                move |gpu: Arc<crate::gpu::ProcessEngines>| procs.sample(&gpu)
+            }) {
+                // First enumeration establishes process times. Publish the next
+                // one with real CPU deltas and the latest available GPU engines.
+                if !priming {
+                    s.apps = apps;
+                    s.apps_seq += 1;
                 }
             }
-        } else if self.procs.is_some() || !s.apps.is_empty() {
-            (self.procs, self.apps_at) = (None, None);
-            s.apps = Vec::new();
+            if Probe::stale(&readers.apps) {
+                self.apps_at = None;
+            }
+        } else {
+            (readers.apps, self.apps_at) = (None, None);
+        }
+        if Probe::stale(&readers.apps) && !s.apps.is_empty() {
+            s.apps.clear();
             s.apps_seq += 1;
         }
 
@@ -438,6 +616,62 @@ impl Sampler {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn probe_suspend_preserves_requested_detail_without_launching_readers() {
+        let m = Monitor::new(pixo_core::no_wake());
+        m.set_suspended(true);
+        m.set_level(Level::Full);
+        assert_eq!(m.level(), Level::Full);
+        assert!(lock(&m.thread).is_none());
+        m.set_level(Level::Off);
+        m.set_suspended(false);
+        assert!(lock(&m.thread).is_none());
+    }
+
+    #[test]
+    fn probe_stall_blocks_neither_other_readers_nor_shutdown() {
+        let workers = Workers::default();
+        let mut slow = None;
+        let (release, gate) = std::sync::mpsc::channel();
+        let (entered, ready) = std::sync::mpsc::channel();
+        Probe::poll(&mut slow, &workers, "slow", Some(1), 1000, move || move |i| {
+            entered.send(i).unwrap();
+            gate.recv().unwrap()
+        });
+        assert_eq!(ready.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
+        for _ in 0..10 {
+            assert_eq!(Probe::poll(&mut slow, &workers, "slow", Some(2), 1000, || |i| i), None);
+        }
+        let mut fast = None;
+        Probe::poll(&mut fast, &workers, "fast", Some(3), 5000, || |i| i);
+        let started = Instant::now();
+        while Probe::poll(&mut fast, &workers, "fast", None, 5000, || |i| i) != Some(3) {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+        slow = None;
+        Probe::poll(&mut slow, &workers, "slow", Some(4), 1000, || |i| i);
+        assert!(slow.is_none());
+        release.send(1).unwrap();
+        assert!(ready.recv_timeout(Duration::from_secs(3)).is_err());
+    }
+
+    #[test]
+    fn probe_expires_previous_sample_and_discards_late_result() {
+        let workers = Workers::default();
+        let (tx, _jobs) = std::sync::mpsc::sync_channel(1);
+        let (results, rx) = std::sync::mpsc::sync_channel(1);
+        let old = Some(Instant::now() - Duration::from_secs(5));
+        let mut slot = Some(Probe { tx, rx, last: old, pending: old });
+        assert_eq!(Probe::poll(&mut slot, &workers, "mock", None, 1000, || |i| i), None);
+        assert!(Probe::stale(&slot));
+        results.send(2).unwrap();
+        assert_eq!(Probe::poll(&mut slot, &workers, "mock", Some(3), 1000, || |i| i), None);
+        assert!(Probe::stale(&slot));
+        results.send(3).unwrap();
+        assert_eq!(Probe::poll(&mut slot, &workers, "mock", None, 1000, || |i| i), Some(3));
+    }
 
     #[test]
     fn overview_uses_one_adapter_but_thermal_alerts_watch_all_cards() {

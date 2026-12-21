@@ -64,7 +64,7 @@ pub(super) fn empty_log(ui: &mut Ui, th: &Theme, r: Rect, snap: &Snapshot) {
     let x = r.x + 2.;
     let y = r.y + 46.;
     ui.cv.text(
-        &t("No warnings recorded"),
+        &t("No incidents recorded"),
         rect(x, y, r.w - 4., 22.),
         &th.text(14.).semibold().middle(),
     );
@@ -160,7 +160,7 @@ impl Report {
         readings(ui, th, rect(x, y, w, 52.), self.loads);
         y += 60.;
         ui.cv.text(
-            &format!("{}   ·   {}", t("Warnings"), self.events.len()),
+            &format!("{}   ·   {}", t("Incidents"), self.events.len()),
             rect(x, y, w, 21.),
             &th.text(12.).semibold().middle(),
         );
@@ -183,20 +183,14 @@ impl Report {
                 8.,
                 th.ink.a(if hit.hovered { 0.10 } else { 0.045 }),
             );
-            let name = format!(
-                "{}   {:.0}{}   ·   {}s",
-                t(&e.name),
-                e.value,
-                e.unit,
-                e.seconds
-            );
+            let name = detail::summary(e);
             ui.cv.text(
                 &name,
                 rect(x + 10., row.y + 4., w - 110., 18.),
                 &th.text(12.).semibold().middle().trim(),
             );
             ui.cv.text(
-                &fmt::when(&e.at, self.stamp),
+                &detail::stamp(e, false),
                 rect(x + w - 106., row.y + 4., 96., 18.),
                 &th.text_dim(10.).middle().right().trim(),
             );
@@ -204,7 +198,7 @@ impl Report {
                 .causes
                 .first()
                 .cloned()
-                .unwrap_or_else(|| format!("{}  {:.0}{}", t("Limit"), e.line, e.unit));
+                .unwrap_or_else(|| if detail::windows(e) { t("Windows event") } else { format!("{}  {:.0}{}", t("Limit"), e.line, e.unit) });
             ui.cv.text(
                 &cause,
                 rect(x + 10., row.y + 23., w - 20., 17.),
@@ -233,8 +227,18 @@ fn inline_report_round_trip() {
     let th = Theme::for_key("mono", 12);
     let mut p = HardwarePage::sample(Sample::Busy);
     p.open_log(None);
+    let at = 1_790_000_007;
     p.log = LogSource::Sample(vec![StrainEvent {
         key: "cpu".into(),
+        at: time::iso_utc(at),
+        name: "CPU".into(),
+        unit: "%".into(),
+        before: (1..=12).rev().map(|i| pixo_hw::strain::StrainSample {
+            at: time::iso_utc(at - 5 * i),
+            cpu: (98 - 5 * i) as f64,
+            ram: 50.,
+            ..Default::default()
+        }).collect(),
         value: 94.,
         line: 90.,
         seconds: 8,
@@ -248,7 +252,10 @@ fn inline_report_round_trip() {
     let mut settings = pixo_core::settings::Settings::default();
     let mut cmds = vec![];
     let mut menu = Default::default();
-    for (n, (x, y)) in [(204., 12.), (90., 170.), (290., 12.), (290., 12.)]
+    for (n, (x, y)) in [
+        (204., 12.), (90., 170.), (290., 12.), (290., 12.), // anonymized report and back
+        (100., 43.), (129., 82.), (290., 12.), // log row, chart inspection, back
+    ]
         .into_iter()
         .enumerate()
     {
@@ -275,7 +282,7 @@ fn inline_report_round_trip() {
             input.end_frame();
         }
         assert_eq!(p.alerts.report.is_some(), n < 3);
-        assert_eq!(p.alerts.detail.is_some(), n == 1);
+        assert_eq!(p.alerts.detail.is_some(), matches!(n, 1 | 4 | 5));
         if let Some(report) = &p.alerts.report {
             let text = report.copy_text();
             assert!(

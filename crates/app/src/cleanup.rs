@@ -1,6 +1,7 @@
 //! A user-initiated cleanup session. Never runs on a timer or in the background
 //! except to finish a requested scan or confirmed removal.
 mod cache;
+mod ram;
 use cache::Plan;
 use pixo_core::{loc::t, Wake};
 use pixo_kit::{capsule, fill_shape, row_button, Cmd, Cx, MenuItem, Page, Tone};
@@ -52,6 +53,10 @@ pub struct CleanupPage {
     days: u64,
     pending: Option<mpsc::Receiver<ScanResult>>,
     enabled: [bool; 3],
+    tab: usize,
+    apps: Vec<ram::App>,
+    ram_job: Option<mpsc::Receiver<(Vec<ram::App>, String)>>,
+    index: usize,
     review: Option<Instant>,
     status: String,
 }
@@ -64,7 +69,11 @@ impl CleanupPage {
             plan: None,
             days: 7,
             pending: None,
-            enabled: [true, true, true],
+            enabled: [true, false, false],
+            tab: 0,
+            apps: vec![],
+            ram_job: None,
+            index: 0,
             review: None,
             status: String::new(),
         }
@@ -88,14 +97,14 @@ impl CleanupPage {
             return;
         }
         let old = self.plan.take().filter(|_| remove);
-        let selected = [self.enabled[1], self.enabled[2]];
+        let selected = self.enabled;
         let days = self.days;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = t(if remove {
-            "Cleaning previews…"
+            "Cleaning caches…"
         } else {
-            "Scanning Pixo cache…"
+            "Scanning local caches…"
         });
         let _ = std::thread::Builder::new()
             .name("cleanup".into())
@@ -109,7 +118,58 @@ impl CleanupPage {
                 wake();
             });
     }
+    fn ram_job(&mut self, app: Option<ram::App>) {
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        if self.ram_job.is_some() || self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.ram_job = Some(rx);
+        self.apps.clear();
+        self.index = 0;
+        self.status = t(if app.is_some() {
+            "Optimizing…"
+        } else {
+            "Checking activity for 2 seconds…"
+        });
+        let _ = std::thread::Builder::new()
+            .name("cleanup-ram".into())
+            .spawn(move || {
+                let result = if let Some(app) = app {
+                    let status = match ram::trim(&app) {
+                        Some(0) => t("Trimmed · no measured drop"),
+                        Some(n) => format!("{} · {}", t("Working set down"), bytes(n)),
+                        None => t("App changed or busy · skipped"),
+                    };
+                    (vec![], status)
+                } else {
+                    let apps = ram::scan();
+                    let status = if apps.is_empty() {
+                        t("No eligible idle apps")
+                    } else {
+                        String::new()
+                    };
+                    (apps, status)
+                };
+                let _ = tx.send(result);
+                wake();
+            });
+    }
     fn poll(&mut self) {
+        if let Some(rx) = self.ram_job.as_ref() {
+            match rx.try_recv() {
+                Ok((apps, status)) => {
+                    self.apps = apps;
+                    self.status = status;
+                    self.next = 0.;
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.status = t("Interrupted. Try again."),
+            }
+            self.ram_job = None;
+        }
         let Some(rx) = self.pending.as_ref() else {
             return;
         };
@@ -139,12 +199,10 @@ impl CleanupPage {
 impl Page for CleanupPage {
     fn shown(&mut self, _: &mut Cx) {
         self.next = 0.;
-        if self.plan.is_none() {
-            self.scan(false)
-        }
     }
     fn hidden(&mut self) {
         self.review = None;
+        self.index = 0;
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         self.poll();
@@ -206,237 +264,362 @@ impl Page for CleanupPage {
             &th.text_dim(11.).middle().center().trim(),
         );
         ui.cv.fill_rect(at(139., 6., 1., 152.), th.ink.a(0.1));
+
+        let busy = self.pending.is_some() || self.ram_job.is_some();
+        let live = cx.current && self.wake.is_some();
+        if capsule(
+            ui,
+            th,
+            id("clean.storage"),
+            at(0., 168., 134., 30.),
+            &t("Windows storage"),
+            Tone::Plain,
+        )
+        .clicked
+            && live
+        {
+            if !crate::search_page::launch("ms-settings:storagesense") {
+                self.status = t("Open Storage in Windows Settings");
+            }
+        }
+        ui.push_disabled(busy || self.review.is_some());
+        let tab = pixo_kit::tab_segment(
+            ui,
+            th,
+            id("clean.tabs"),
+            at(151., 0., 252., 27.),
+            &[&t("Memory"), &t("Disk cache")],
+            self.tab,
+        );
+        ui.pop();
+        if let Some(tab) = tab.filter(|i| *i != self.tab && !busy && self.review.is_none()) {
+            self.tab = tab;
+            self.index = 0;
+            self.status.clear();
+            if tab == 1 && self.plan.is_none() {
+                self.scan(false);
+            }
+            ui.animate();
+        }
         let (count, size) = self
             .plan
             .as_ref()
-            .map_or((0, 0), |p| p.totals([self.enabled[1], self.enabled[2]]));
-        let busy = self.pending.is_some();
+            .map_or((0, 0), |p| p.totals(self.enabled));
+        let disk = self.tab == 1;
         if let Some(start) = self.review {
-            let expired = start.elapsed().as_secs() >= 60;
-            let text = if count > 0 {
-                format!(
-                    "{}  ·  {count}  ·  {}\n{}{}",
-                    t("Pixo previews"),
-                    bytes(size),
-                    t("Permanently remove selected cache files? Originals stay untouched."),
-                    if self.enabled[0] {
-                        format!("\n{}", t("Also release Pixo graphics cache."))
-                    } else {
-                        String::new()
-                    }
-                )
-            } else {
-                t("Release Pixo graphics cache only. Apps and files stay open. Windows manages system RAM.")
-            };
-            ui.cv.text(
-                &t("Review cleanup"),
-                at(153., 2., 253., 26.),
-                &th.title(15.).middle().trim(),
-            );
-            ui.cv
-                .text(&text, at(153., 34., 251., 106.), &th.text(12.).wrap());
-            if expired
+            let remaining = 60. - start.elapsed().as_secs_f64();
+            ui.wake_in(remaining.max(0.01));
+            if remaining <= 0.
                 || capsule(
                     ui,
                     th,
                     id("clean.back"),
-                    at(153., 164., 106., 33.),
+                    at(151., 168., 100., 30.),
                     &t("Cancel"),
                     Tone::Plain,
                 )
                 .clicked
             {
                 self.review = None;
+                if disk {
+                    self.index = 0;
+                }
                 ui.animate();
                 return;
             }
+            let (title, detail, action) = if disk {
+                self.pager(ui, cx, r, count);
+                if let Some((name, n)) = self
+                    .plan
+                    .as_ref()
+                    .and_then(|p| p.preview(self.enabled, self.index))
+                {
+                    let region = at(151., 65., 252., 20.);
+                    let info = format!("{}  ·  {name}", bytes(n));
+                    ui.cv.text(&info, region, &th.text(11.).middle().trim());
+                    let resp = ui.interact(id("clean.detail"), region);
+                    ui.tip(&resp, region, &info);
+                }
+                let warn = if self.enabled[2] {
+                    t("Shaders may stutter while rebuilding.")
+                } else {
+                    t("Caches rebuild when needed.")
+                };
+                (
+                    format!("{} {} · {}", count, t("files"), bytes(size)),
+                    format!("{}\n{warn}", t("Permanently remove all selected files?")),
+                    t("Delete files"),
+                )
+            } else if let Some(app) = self.apps.get(self.index) {
+                (format!("{} · PID {}",app.name,app.pid),
+                    format!("{} · {}\n{}",bytes(app.size),t("Working set"),t("Trim this minimized app? It may respond more slowly when restored. RAM can refill.")),t("Trim app"))
+            } else {
+                (t("Pixo graphics"), t("Release cached graphics in Pixo only. Other apps and files stay untouched."), t("Release cache"))
+            };
+            ui.cv.text(
+                &title,
+                at(151., if disk { 87. } else { 37. }, 252., 21.),
+                &th.title(13.).middle().trim(),
+            );
+            ui.cv.text(
+                &detail,
+                at(
+                    151.,
+                    if disk { 110. } else { 66. },
+                    252.,
+                    if disk { 55. } else { 96. },
+                ),
+                &th.text(11.5).wrap(),
+            );
             if capsule(
                 ui,
                 th,
                 id("clean.confirm"),
-                at(266., 164., 140., 33.),
-                &t(if count > 0 {
-                    "Delete cache"
-                } else {
-                    "Release cache"
-                }),
+                at(258., 168., 145., 30.),
+                &action,
                 Tone::Accent,
             )
             .clicked
-                && cx.current
-                && self.wake.is_some()
+                && live
+                && !busy
             {
                 self.review = None;
-                if self.enabled[0] {
+                if disk {
+                    self.scan(true);
+                    self.index = 0;
+                } else if let Some(app) = self.apps.get(self.index).cloned() {
+                    self.ram_job(Some(app));
+                } else {
                     cx.cmds.push(Cmd::TrimGraphics);
                     self.status = t("Pixo graphics cache released");
                     self.next = 0.;
-                }
-                if count > 0 {
-                    self.scan(true)
                 }
                 ui.animate();
             }
             return;
         }
-        let age = id("clean.age");
-        let age_box = at(151., 0., 120., 26.);
-        if capsule(
-            ui,
-            th,
-            age,
-            age_box,
-            &format!("{}+ {}  ▾", self.days, t("days")),
-            Tone::Plain,
-        )
-        .clicked
-            && !busy
-        {
-            cx.menu.open(
-                ui,
-                age,
-                age_box,
-                [7, 14, 30, 90]
-                    .iter()
-                    .map(|d| MenuItem::new(&format!("{d}+ {}", t("days"))).checked(*d == self.days))
-                    .collect(),
-            );
-        }
-        if let Some(&days) = cx.menu.picked(age).and_then(|i| [7, 14, 30, 90].get(i)) {
-            self.days = days;
-            self.scan(false);
-        }
-        if capsule(
-            ui,
-            th,
-            id("clean.scan"),
-            at(278., 0., 128., 26.),
-            &t(if busy { "Working…" } else { "Scan again" }),
-            Tone::Plain,
-        )
-        .clicked
-            && !busy
-        {
-            self.scan(false)
-        }
-        let rows = [
-            ("Pixo RAM", "Clears cached graphics only", "\u{E950}", mint),
-            (
-                "Download previews",
-                "Cached pictures, never downloads",
-                "\u{EB9F}",
-                ice,
-            ),
-            (
-                "Temporary previews",
-                "Abandoned thumbnail files",
-                "\u{E8A5}",
-                gold,
-            ),
-        ];
-        for (i, (label, tip, glyph, c)) in rows.iter().enumerate() {
-            let b = at(151., 31. + i as f32 * 38., 255., 36.);
-            let active = self.enabled[i];
-            let hit = row_button(ui, th, id("clean.option") + i as u64, b);
-            if hit.hovered {
-                fill_shape(ui, th, b, 7., c.a(0.09));
-            }
-            ui.tip(&hit, b, &t(tip));
-            if hit.clicked && !busy {
-                self.enabled[i] = !active;
-                ui.animate();
-            }
-            ui.cv.text(
-                glyph,
-                rect(b.x, b.y, 24., 36.),
-                &th.icon(15.).color(*c).middle().center(),
-            );
-            ui.cv.text(
-                &t(label),
-                rect(b.x + 31., b.y, 188., 19.),
-                &th.text(12.).semibold().middle().trim(),
-            );
-            let detail = if i == 0 {
-                format!(
-                    "{}  ·  {}",
-                    self.ram.pixo.map_or_else(|| "—".into(), bytes),
-                    t("Current use")
-                )
-            } else if let Some(p) = &self.plan {
-                format!(
-                    "{}  ·  {} {}",
-                    bytes(p.bytes[i - 1]),
-                    p.counts[i - 1],
-                    t("files")
+
+        ui.push_disabled(busy);
+        if !disk {
+            self.pager(ui, cx, r, self.apps.len() + 1);
+            let (label, usage, desc) = if let Some(app) = self.apps.get(self.index) {
+                (
+                    app.name.clone(),
+                    format!("{} · PID {}", bytes(app.size), app.pid),
+                    t("Minimized · working set, not guaranteed savings"),
                 )
             } else {
-                "…".into()
+                (
+                    t("Pixo graphics"),
+                    self.ram.pixo.map_or_else(|| "—".into(), bytes),
+                    t("Pixo RAM · only graphics cache is released"),
+                )
             };
             ui.cv.text(
-                &detail,
-                rect(b.x + 31., b.y + 17., 187., 17.),
-                &th.text_dim(10.5).middle().trim(),
+                &label,
+                at(151., 69., 250., 22.),
+                &th.title(15.).middle().trim(),
             );
             ui.cv.text(
-                if active { "\u{E73E}" } else { "\u{E739}" },
-                rect(b.right() - 29., b.y, 28., 36.),
-                &th.icon(15.)
-                    .color(if active { *c } else { th.dim })
-                    .middle()
-                    .center(),
+                &usage,
+                at(151., 92., 250., 22.),
+                &th.number(15.).semibold().middle().color(mint).trim(),
             );
+            ui.cv
+                .text(&desc, at(151., 116., 252., 28.), &th.text_dim(10.5).wrap());
+        } else {
+            let age = id("clean.age");
+            let b = at(151., 31., 115., 24.);
+            if capsule(
+                ui,
+                th,
+                age,
+                b,
+                &format!("{}+ {}  ▾", self.days, t("days")),
+                Tone::Plain,
+            )
+            .clicked
+            {
+                cx.menu.open(
+                    ui,
+                    age,
+                    b,
+                    [7, 14, 30, 90]
+                        .iter()
+                        .map(|d| {
+                            MenuItem::new(&format!("{d}+ {}", t("days"))).checked(*d == self.days)
+                        })
+                        .collect(),
+                );
+            }
+            if let Some(&days) = cx
+                .menu
+                .picked(age)
+                .and_then(|i| [7, 14, 30, 90].get(i))
+                .filter(|_| !busy)
+            {
+                self.days = days;
+                self.scan(false);
+            }
+            if capsule(
+                ui,
+                th,
+                id("clean.temp"),
+                at(270., 31., 133., 24.),
+                &t("Windows temp ↗"),
+                Tone::Plain,
+            )
+            .clicked
+                && live
+            {
+                if !crate::search_page::launch("ms-settings:storagerecommendations") {
+                    self.status = t("Storage → Temporary files");
+                }
+            }
+            for (i, (label, tip, c)) in [
+                (
+                    "Pixo previews",
+                    "Download thumbnails and temporary previews",
+                    mint,
+                ),
+                (
+                    "Windows thumbnails",
+                    "Unused Explorer thumbnail caches",
+                    ice,
+                ),
+                (
+                    "DirectX shaders",
+                    "Games may stutter while shaders rebuild",
+                    gold,
+                ),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let b = at(151., 58. + i as f32 * 29., 252., 28.);
+                let hit = row_button(ui, th, id("clean.option") + i as u64, b);
+                if hit.hovered {
+                    fill_shape(ui, th, b, 7., c.a(0.09));
+                }
+                ui.tip(&hit, b, &t(tip));
+                if hit.clicked && !busy {
+                    self.enabled[i] = !self.enabled[i];
+                    self.status.clear();
+                    ui.animate();
+                }
+                let active = self.enabled[i];
+                ui.cv.text(
+                    if active { "\u{E73E}" } else { "\u{E739}" },
+                    rect(b.x, b.y, 23., 28.),
+                    &th.icon(14.)
+                        .middle()
+                        .color(if active { *c } else { th.dim }),
+                );
+                ui.cv.text(
+                    &t(label),
+                    rect(b.x + 24., b.y, 155., 28.),
+                    &th.text(11.5).middle().trim(),
+                );
+                let detail = self
+                    .plan
+                    .as_ref()
+                    .map_or_else(|| "…".into(), |p| bytes(p.bytes[i]));
+                ui.cv.text(
+                    &detail,
+                    rect(b.x + 180., b.y, 72., 28.),
+                    &th.number(11.).middle().right().color(*c).trim(),
+                );
+            }
         }
         let hint = if !self.status.is_empty() {
             self.status.clone()
+        } else if !disk {
+            t("Scan minimized apps idle for 2 seconds")
         } else if self.plan.as_ref().is_some_and(|p| p.partial) {
             t("Partial scan · some files skipped")
         } else {
-            format!("{}  ·  {}", t("Selected files"), bytes(size))
+            format!("{} · {count} · {}", t("Selected"), bytes(size))
         };
         ui.cv.text(
             &hint,
-            at(153., 146., 253., 18.),
+            at(151., 145., 252., 19.),
             &th.text_dim(10.5).middle().trim(),
         );
         if capsule(
             ui,
             th,
-            id("clean.storage"),
-            at(0., 172., 134., 31.),
-            &t("Windows storage"),
+            id("clean.scan"),
+            at(151., 168., 118., 30.),
+            &t(if disk { "Rescan" } else { "Scan apps" }),
             Tone::Plain,
         )
         .clicked
-            && cx.current
-            && self.wake.is_some()
+            && live
+            && !busy
         {
-            if !crate::search_page::launch("ms-settings:storagesense") {
-                self.status = t("Open Storage in Windows Settings");
+            if disk {
+                self.scan(false);
+            } else {
+                self.ram_job(None);
             }
         }
-        let can = !busy && (self.enabled[0] || count > 0);
+        let can = (!disk || count > 0) && self.pending.is_none() && self.ram_job.is_none();
         ui.push_disabled(!can);
         if capsule(
             ui,
             th,
             id("clean.review"),
-            at(151., 172., 255., 31.),
-            &t(if can {
-                "Review cleanup"
-            } else if busy {
-                "Working…"
-            } else {
-                "Nothing selected"
-            }),
-            if can { Tone::Accent } else { Tone::Plain },
+            at(275., 168., 128., 30.),
+            &t("Review"),
+            Tone::Accent,
         )
         .clicked
             && can
-            && cx.current
+            && live
         {
             self.review = Some(Instant::now());
             ui.animate();
         }
         ui.pop();
+        ui.pop();
+    }
+}
+impl CleanupPage {
+    fn pager(&mut self, ui: &mut Ui, cx: &Cx, r: Rect, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let b = rect(r.x + 168., r.y + 37., 252., 28.);
+        let step = ui.wheel_over(b);
+        let prev = capsule(
+            ui,
+            cx.th,
+            id("clean.prev"),
+            rect(b.x, b.y, 43., 28.),
+            "‹",
+            Tone::Plain,
+        );
+        let next = capsule(
+            ui,
+            cx.th,
+            id("clean.next"),
+            rect(b.right() - 43., b.y, 43., 28.),
+            "›",
+            Tone::Plain,
+        );
+        if prev.clicked || step > 0. {
+            self.index = (self.index + len - 1) % len;
+            ui.animate();
+        }
+        if next.clicked || step < 0. {
+            self.index = (self.index + 1) % len;
+            ui.animate();
+        }
+        let label = if self.tab == 1 { t("File") } else { t("App") };
+        ui.cv.text(
+            &format!("{label} {} / {len}", self.index + 1),
+            rect(b.x + 45., b.y, 162., 28.),
+            &cx.th.text(11.).middle().center().trim(),
+        );
     }
 }

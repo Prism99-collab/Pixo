@@ -24,7 +24,7 @@ fn chip_width(ui: &Ui, th: &Theme, glyph: &str, text: &str) -> f32 {
 /// A small button with an icon and a label, in the theme's control material.
 pub(crate) fn chip(ui: &mut Ui, th: &Theme, cid: Id, r: Rect, glyph: &str, text: &str, tone: Tone) -> Response {
     let resp = capsule_shell(ui, th, cid, r, tone);
-    let k = pixo_kit::press_scale(ui, cid, resp.held, 0.96);
+    let k = pixo_kit::press_scale(ui, cid, resp.held || resp.pressed, 0.96);
     ui.push_zoom(k, r.center());
     let filled = tone == Tone::Accent || tone == Tone::Selected && th.family != pixo_kit::Family::Plain;
     let ink = pixo_kit::capsule_ink(th, tone);
@@ -107,7 +107,7 @@ impl MusicPage {
         let names = [t("Lyrics"), t("Stage"), t("Cover"), t("Disc")];
         let c = row(ui, &t("View"), 216.0, 21.0);
         let at = views.iter().position(|v| *v == view).unwrap_or(0);
-        if let Some(i) = segment(ui, th, id("music.sheet.view"), c, &[&names[0], &names[1], &names[2], &names[3]], at) {
+        if let Some(i) = pixo_kit::tab_segment(ui, th, id("music.sheet.view"), c, &[&names[0], &names[1], &names[2], &names[3]], at) {
             self.set_view(ui, cx, views[i]);
         }
 
@@ -321,7 +321,7 @@ impl MusicPage {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
             ui.tip(&resp, ib, &t("Mute or unmute"));
-            let k = pixo_kit::press_scale(ui, rid, resp.held, 0.88);
+            let k = pixo_kit::press_scale(ui, rid, resp.held || resp.pressed, 0.88);
             ui.push_zoom(k, ib.center());
             ui.cv.push_alpha(quiet);
             match self.icon_for(app) {

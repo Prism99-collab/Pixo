@@ -678,12 +678,11 @@ impl Page for HomePage {
         }
         if let Some(svc) = &self.svc {
             svc.set_active(true);
-            svc.devices.refresh();
+            // Receiver and Bluetooth readings are scheduled independently of navigation.
             // fresh whenever you look: a controller's battery, changes made with the monitor's own buttons
             svc.power.refresh();
             svc.brightness.refresh();
             svc.radio.refresh();
-            svc.bluetooth.refresh_batteries();
             svc.monitor.refresh(0, false);
         }
     }

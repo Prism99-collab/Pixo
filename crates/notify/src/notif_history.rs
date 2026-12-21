@@ -137,8 +137,11 @@ fn chat_app(app: &str) -> bool {
     rx!(r"discord|whatsapp|teams|slack|telegram|messenger|signal|skype|outlook|mail|gmail|instagram|viber|wechat|\bline\b|thunderbird|zoom|snapchat|phone link|your phone|\bmessages\b|\bsms\b").is_match(app)
 }
 
+/// What stands in the history for a one-time code.
+const CODE_HIDDEN: &str = "[one-time code hidden]";
+
 fn not_person(all: &str) -> bool {
-    crate::text::find_code(all).is_some() || rx!(r"\b(security|sécurité|verification|vérification|code (?:is|de|[0-9]{4,8})|password|mot de passe|newsletter|promo|limited time offer|offre limitée|flash sale|soldes|update available|mise à jour)\b|no-?reply").is_match(all)
+    crate::text::find_code(all).is_some() || all.contains(CODE_HIDDEN) || rx!(r"\b(security|sécurité|verification|vérification|code (?:is|de|[0-9]{4,8})|password|mot de passe|newsletter|promo|limited time offer|offre limitée|flash sale|soldes|update available|mise à jour)\b|no-?reply").is_match(all)
 }
 
 // ───────────────────────────── the disk, in turn ─────────────────────────────
@@ -220,6 +223,7 @@ impl Writer {
 
 #[derive(Default)]
 struct Inner {
+    generation: u64,
     all: Vec<Entry>,
     loaded: bool,
     done: HashSet<String>,
@@ -373,22 +377,44 @@ impl History {
     /// muted here, the very same one came within 30 seconds before it, or it's older than the days kept). Instant
     /// once the history is read (see [`Self::preload`]); the disk is written by the writer.
     pub fn add(&self, at_ms: i64, app: &str, title: &str, body: &str) -> bool {
+        self.add_with_id(at_ms, app, title, body).is_some()
+    }
+
+    /// Return the actual stored ID so a banner can open its exact message.
+    pub(crate) fn add_with_id(&self, at_ms: i64, app: &str, title: &str, body: &str) -> Option<String> {
         if title.trim().is_empty() && body.trim().is_empty() {
-            return false;
+            return None;
         }
-        let (app, title) = (app.trim().to_string(), title.trim().to_string());
-        let body: String = if body.chars().count() > 600 { body.chars().take(600).collect() } else { body.trim().to_string() };
-        let e = Entry { at_ms, id: new_id(at_ms, &app, &title), app, title, body };
+        let (app, mut title) = (app.trim().to_string(), title.trim().to_string());
+        let mut body: String = if body.chars().count() > 600 { body.chars().take(600).collect() } else { body.trim().to_string() };
+        // a one-time code is used once, on the spot: it isn't written to disk or handed to the AI later
+        if let Some(code) = crate::text::find_code(&format!("{title} {body}")) {
+            title = title.replace(&code, CODE_HIDDEN);
+            body = body.replace(&code, CODE_HIDDEN);
+        }
+        let mut e = Entry { at_ms, id: new_id(at_ms, &app, &title), app, title, body };
         let mut g = self.all();
         let now = now_ms();
         if g.is_muted(&e.app) || e.at_ms < now - g.keep_days * DAY_MS {
-            return false;
+            return None;
         }
         // in its place by time (one that waited in Windows while Pixo was closed is older than the last one kept)
         let pos = g.all.partition_point(|x| x.at_ms <= e.at_ms);
         if g.all[..pos].last().is_some_and(|l| l.app == e.app && l.title == e.title && l.body == e.body && e.at_ms - l.at_ms < 30_000) {
-            return false; // the same one twice
+            return None; // the same one twice
         }
+        // Windows can publish two messages with identical timestamps and
+        // titles. Only inspect this millisecond, preserving existing IDs.
+        let same_time = g.all[..pos].iter().rev().take_while(|x| x.at_ms == at_ms);
+        if same_time.clone().any(|x| x.app == e.app && x.title == e.title && x.body == e.body) {
+            return None;
+        }
+        let mut ordinal = 0;
+        while same_time.clone().any(|x| x.id == e.id) {
+            ordinal += 1;
+            e.id = new_id(at_ms, &e.app, &format!("{}\0{ordinal}", e.title));
+        }
+        if pos != g.all.len() { g.generation += 1; }
         g.all.insert(pos, e.clone());
         if !g.load_failed {
             let (folder, path, line) = (self.folder.clone(), self.file(), line_of(&e, true, usize::MAX) + "\n");
@@ -404,6 +430,7 @@ impl History {
         // so the file is written again at most once a day, not with every notification)
         if g.all.first().is_some_and(|first| first.at_ms < now - (g.keep_days + 1) * DAY_MS) {
             let cut = now - g.keep_days * DAY_MS;
+            g.generation += 1;
             g.all.retain(|x| x.at_ms >= cut);
             if g.can_rewrite() {
                 self.write_later(&g);
@@ -413,11 +440,24 @@ impl History {
             let items: Vec<String> = Self::today_of(&g).iter().map(|e| line_of(e, false, 300)).collect();
             self.writer.later_whole(self.today_file(), format!("[{}]", items.join(",")));
         }
-        true
+        Some(e.id)
     }
 
     /// What changed, without cloning the full history: how many are kept and the newest id. A toast that waited
     /// in Windows lands in the middle (the count moves); one removed moves it too.
+    pub fn flow_changed(&self, cursor: Option<(u64, usize)>) -> Option<bool> {
+        let g = self.inner.try_lock().ok()?;
+        Some(cursor != Some((g.generation, g.all.len())))
+    }
+
+    /// Return only newer rows unless a removal or a late insert invalidated the prefix.
+    pub fn flow_delta(&self, cursor: &mut Option<(u64, usize)>) -> (bool, Vec<Entry>) {
+        let g = self.all();
+        let start = cursor.filter(|&(generation, len)| generation == g.generation && len <= g.all.len());
+        *cursor = Some((g.generation, g.all.len()));
+        (start.is_none(), g.all[start.map_or(0, |(_, len)| len)..].iter().rev().cloned().collect())
+    }
+
     pub fn stamp(&self) -> (usize, String) {
         let g = self.all();
         (g.all.len(), g.all.last().map(|e| e.id.clone()).unwrap_or_default())
@@ -487,6 +527,7 @@ impl History {
     }
 
     fn remove_in(&self, g: &mut Inner, which: &dyn Fn(&Entry) -> bool) {
+        g.generation += 1;
         let before = g.all.len();
         g.all.retain(|e| !which(e));
         if g.all.len() == before {
@@ -510,11 +551,11 @@ impl History {
         let g = self.all();
         let now = now_ms();
         let mut latest: Vec<&Entry> = Vec::new();
-        for e in g.all.iter().filter(|e| now - e.at_ms < 2 * DAY_MS && asks_you(e) && !g.done.contains(&e.id) && !g.snoozed.get(&e.id).is_some_and(|until| *until > now)) {
+        for e in g.all.iter().rev().take_while(|e| now - e.at_ms < 2 * DAY_MS).filter(|e| asks_you(e) && !g.done.contains(&e.id) && !g.snoozed.get(&e.id).is_some_and(|until| *until > now)) {
             match latest.iter_mut().find(|l| l.app == e.app && l.title == e.title) {
                 Some(l) if e.at_ms >= l.at_ms => *l = e,
                 Some(_) => {}
-                None => latest.push(e),
+                None => { latest.push(e); if latest.len() == 12 { break; } },
             }
         }
         latest.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
@@ -539,6 +580,7 @@ impl History {
     /// "Clear all": every notification kept goes, the file and its backup too. Instant once read.
     pub fn clear(&self) {
         let mut g = self.all();
+        g.generation += 1;
         g.all.clear();
         g.unreadable = false;
         let (path, today) = (self.file(), self.today_file());
@@ -571,6 +613,28 @@ mod tests {
     }
 
     #[test]
+    fn flow_delta_handles_append_late_events_and_clear() {
+        let dir = folder("delta");
+        let h = History::in_folder(&dir);
+        let now = now_ms();
+        let mut cursor = None;
+        assert!(h.flow_delta(&mut cursor).0);
+        assert!(h.add(now - 100, "Discord", "A", "hello"));
+        let (reset, rows) = h.flow_delta(&mut cursor);
+        assert!(!reset && rows.len() == 1);
+        assert_eq!(h.flow_changed(cursor), Some(false));
+        assert!(h.flow_delta(&mut cursor).1.is_empty());
+        assert!(h.add(now - 200, "Discord", "B", "earlier"));
+        let (reset, rows) = h.flow_delta(&mut cursor);
+        assert!(reset && rows.len() == 2);
+        assert_eq!(rows[0].title, "A");
+        h.clear();
+        let (reset, rows) = h.flow_delta(&mut cursor);
+        assert!(reset && rows.is_empty());
+        assert!(h.flush(3000));
+    }
+
+    #[test]
     fn ordinary_dm_topics_do_not_expose_codes() {
         let mut row = Entry { title: "Sam".into(), app: "Discord".into(), ..Default::default() };
         for text in ["Can you sync the folder?", "Did the bot run?", "Got a backup?"] {
@@ -597,6 +661,22 @@ mod tests {
         assert_eq!(new_id(a, "Mail", "Hello"), new_id(parse_at("2026-12-15T19:09:20.692-05:00").unwrap(), "Mail", "Hello"));
         assert_ne!(new_id(a, "Mail", "Hello"), new_id(a + 1, "Mail", "Hello"));
         assert_eq!(new_id(a, "Mail", "Hello").len(), 8);
+    }
+
+    #[test]
+    fn simultaneous_messages_keep_unique_reply_targets() {
+        let dir = folder("simultaneous");
+        let at = now_ms();
+        let h = History::in_folder(&dir);
+        let first = h.add_with_id(at, "Discord", "Alex", "hello").unwrap();
+        let second = h.add_with_id(at, "Discord", "Alex", "still there?").unwrap();
+        assert_ne!(first, second);
+        assert!(!h.add(at, "Discord", "Alex", "hello"));
+        assert!(h.flush(5000));
+        drop(h);
+        let entries = History::in_folder(&dir).recent();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|e| e.id == second && e.body == "still there?"));
     }
 
     #[test]

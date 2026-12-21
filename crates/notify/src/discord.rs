@@ -76,6 +76,8 @@ fn parse(url: &str, label: &str) -> Option<Link> {
     let mut unread = false;
     for prefix in [
         "unread, ",
+        "unread message, ",
+        "unread messages, ",
         "non lu, ",
         "non lue, ",
         "sin leer, ",
@@ -163,7 +165,7 @@ fn links<T>(
             // every other DM or the independently captured rail on failure.
             let Ok(e) = links.GetElement(i) else { if strict {return None;} continue };
             let Ok(class) = e.CurrentClassName() else { if strict {return None;} continue };
-            if !class.to_string().split_whitespace().any(|c| c.starts_with("link_")) { continue; }
+            if !class.to_string().split_whitespace().any(|c| c.starts_with("link_") || c.starts_with("channelLink_")) { continue; }
             let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             else {
                 continue;
@@ -297,9 +299,18 @@ impl Snapshot {
                     (None, None) if b.direct => format!("rail:{}", b.name),
                     _ => continue,
                 };
-                if let Some(row) = rows.iter().find(|r| r.id == id) {
+                if let Some(row) = rows.iter_mut().find(|r| r.id == id) {
                     if !row.unread {
-                        continue;
+                        // The rail count can update before the list label.
+                        // Only a rising, explicit DM badge on a verified name
+                        // is stronger evidence than a stale read label.
+                        let rising = b.direct && prior.as_ref().is_some_and(|old| {
+                            old.iter().find(|x| x.name == b.name).map_or(0, |x| x.count) < b.count
+                        });
+                        let still_badged = b.direct && self.entries.iter().any(|e|
+                            channel(&e.id) == Some(id.as_str()) && e.title == b.name);
+                        if !rising && !still_badged { continue; }
+                        row.unread = true;
                     }
                 } else {
                     rows.push(Link {
@@ -479,6 +490,24 @@ mod tests {
         assert_eq!(state.ingest(9, 9, sample(2, false, 1, true)).len(), 1);
         assert!(state.ingest(10, 10, None).is_empty());
         assert!(state.ingest(11, 11, sample(2, false, 2, true)).is_empty());
+    }
+    #[test]
+    fn a_rising_explicit_badge_can_precede_the_dm_list() {
+        let mut state = Snapshot::default();
+        let sample = |count, unread| Some(Scan {
+            pid: 1,
+            links: vec![Link { name:"Alex".into(), id:"123456789012345678".into(), unread }],
+            badges: Some(if count == 0 { vec![] } else { vec![rail::Badge {
+                name:"Alex".into(), count, direct:true,
+            }] }),
+        });
+        assert!(state.ingest(1,1,sample(0,false)).is_empty());
+        assert_eq!(state.ingest(2,2,sample(1,false)).len(),1);
+        assert!(state.ingest(3,3,sample(1,false)).is_empty());
+        assert_eq!(state.entries.len(),1);
+        assert!(state.ingest(4,4,sample(1,true)).is_empty());
+        assert!(state.ingest(5,5,sample(0,false)).is_empty());
+        assert!(state.entries.is_empty());
     }
     #[test]
     fn exact_direct_navigation_only() {

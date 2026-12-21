@@ -184,7 +184,7 @@ impl SearchPage {
             if hit.right_clicked {
                 *options = Some(i)
             }
-            let hot = ui.fade(pixo_ui::mix(tile, 1), hit.hovered, 0.12);
+            let hot = ui.feedback(pixo_ui::mix(tile, 1), &hit, 0.78);
             if i == self.selected || hot > 0.01 {
                 let selected = i == self.selected;
                 pixo_kit::faded_surface(ui, b, th.pills.unwrap_or(th.accent), if selected { 0.17 + 0.05 * hot } else { 0.08 * hot }, selected);

@@ -1,6 +1,8 @@
 //! The six ways to save a link. Grab owns the queue and the persisted history.
 mod folder;
 mod list;
+mod previews;
+mod sources;
 use pixo_core::{loc::t, settings::Settings, Wake};
 use pixo_kit::{capsule, circle_button, field, segment, tab_segment, Cmd, Cx, Page, Tone};
 use pixo_tools::grab::{self, Grab, Job, Kind, Mode, Snapshot, Stage, State, Status};
@@ -19,6 +21,7 @@ const QUALITY: [(&str, &str); 6] = [
     ("720", "720p"),
     ("480", "480p"),
 ];
+#[cfg(test)]
 fn opt(s: &Settings) -> Option<String> {
     option_for(s, Mode::from_key(&s.dl_kind))
 }
@@ -39,6 +42,7 @@ fn option_for(s: &Settings, mode: Mode) -> Option<String> {
             .1),
     })
 }
+#[cfg(test)]
 fn cycle(s: &mut Settings, forward: bool) {
     cycle_for(s, Mode::from_key(&s.dl_kind), forward)
 }
@@ -69,6 +73,8 @@ pub struct DownloadsPage {
     grab: Option<Grab>,
     wake: Wake,
     snap: Snapshot,
+    hint: sources::Hint,
+    sources: Option<sources::Picker>,
     draft: String,
     typing: bool,
     focus_reset: bool,
@@ -76,7 +82,7 @@ pub struct DownloadsPage {
     clipboard: Option<u32>,
     offer: Option<(String, String)>,
     picker: Option<Receiver<Option<String>>>,
-    thumbs: HashMap<String, Option<Image>>,
+    thumbs: previews::Previews,
     asked: HashSet<u64>,
     samples: HashMap<u64, VecDeque<f64>>,
     last_sample: f64,
@@ -99,6 +105,8 @@ impl DownloadsPage {
             wake,
             grab,
             snap,
+            hint: sources::Hint::default(),
+            sources: None,
             draft: String::new(),
             typing: false,
             focus_reset: false,
@@ -106,7 +114,7 @@ impl DownloadsPage {
             clipboard: None,
             offer: None,
             picker: None,
-            thumbs: HashMap::new(),
+            thumbs: previews::Previews::default(),
             asked: HashSet::new(),
             samples: HashMap::new(),
             last_sample: -1.,
@@ -182,9 +190,15 @@ impl DownloadsPage {
         if url.trim().is_empty() {
             return;
         }
+        if sources::Hint::parse(url).needs_picker(Mode::from_key(&cx.settings.dl_kind)) {
+            self.keyboard(ui, cx, false);
+            self.sources = Some(sources::Picker::start(url, self.wake.clone()));
+            return;
+        }
         if g.start(url, cx.settings).is_some() {
             if draft {
                 self.draft.clear();
+                self.hint = sources::Hint::default();
                 self.keyboard(ui, cx, false);
             }
             self.offer = None;
@@ -209,6 +223,10 @@ impl DownloadsPage {
             &mut self.draft,
             &t("Paste any link"),
         );
+        if edit.changed {
+            self.hint = sources::Hint::parse(&self.draft);
+        }
+        let mode = Mode::from_key(&cx.settings.dl_kind);
         if edit.gained_focus {
             self.keyboard(ui, cx, true);
         }
@@ -222,7 +240,7 @@ impl DownloadsPage {
             th,
             id("dl.go"),
             rect(r.x + width + 5., r.y + 1., 96., 30.),
-            &t("Download"),
+            &t(self.hint.label(mode)),
             Tone::Accent,
         );
         if go.clicked || edit.submitted {
@@ -240,7 +258,7 @@ impl DownloadsPage {
             .iter()
             .position(|m| m.key() == cx.settings.dl_kind)
             .unwrap_or(0);
-        let w = if selected == 5 { r.w } else { r.w - 96. };
+        let w = if self.hint.mode(mode) == Mode::File { r.w } else { r.w - 96. };
         if let Some(i) = tab_segment(
             ui,
             th,
@@ -253,13 +271,14 @@ impl DownloadsPage {
             cx.cmds.push(Cmd::SettingsChanged);
             pixo_sound::play("Tap");
         }
-        if selected != 5 {
-            if let Some(label) = opt(cx.settings) {
+        let effective = self.hint.mode(mode);
+        if effective != Mode::File {
+            if let Some(label) = option_for(cx.settings, effective) {
                 let b = rect(r.right() - 91., r.y + 39., 91., 27.);
                 let hit = capsule(ui, th, id("dl.option"), b, &label, Tone::Plain);
                 let wheel = ui.wheel_over(b);
                 if hit.clicked || hit.right_clicked || wheel != 0. {
-                    cycle(cx.settings, hit.clicked || wheel < 0.);
+                    cycle_for(cx.settings, effective, hit.clicked || wheel < 0.);
                     cx.cmds.push(Cmd::SettingsChanged);
                     pixo_sound::play("Pick");
                 }
@@ -477,10 +496,11 @@ impl Page for DownloadsPage {
         self.next_check = 0.;
         self.clipboard = None;
         if let Some(g) = &self.grab {
-            self.snap = g.snapshot();
+            g.refresh(&mut self.snap);
         }
     }
     fn hidden(&mut self) {
+        self.sources = None;
         self.visible = false;
         self.focus_reset = true;
         self.drag = None;
@@ -500,7 +520,7 @@ impl Page for DownloadsPage {
         }
         if self.visible {
             if let Some(g) = &self.grab {
-                self.snap = g.snapshot();
+                g.refresh(&mut self.snap);
                 self.samples.retain(|id, _| {
                     self.snap
                         .jobs
@@ -532,6 +552,10 @@ impl Page for DownloadsPage {
             }
         }
         let body = r.inset_xy(if cx.th.is_neon() { 20. } else { 22. }, 5.);
+        if self.sources.is_some() {
+            self.sources(ui, cx, body);
+            return;
+        }
         if self.prefs {
             self.settings(ui, cx, body);
             return;

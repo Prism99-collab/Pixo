@@ -72,13 +72,16 @@ impl Alerts {
             wake,
             scripts: None,
         };
-        a.configure(settings);
+        a.configure_scripts(settings);
         a
     }
     pub fn configure(&mut self, s: &Settings) {
         self.service
             .history()
             .set_keep_days(s.notif_keep_days.clamp(1, 365) as u32);
+        self.configure_scripts(s);
+    }
+    fn configure_scripts(&mut self, s: &Settings) {
         if s.script_notices && self.scripts.is_none() {
             let (tx, rx) = std::sync::mpsc::sync_channel(8);
             let wake = self.wake.clone();

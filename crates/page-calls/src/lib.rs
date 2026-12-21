@@ -1218,7 +1218,7 @@ impl CallsPage {
         let th = cx.th;
         let (count, slots) = match self.sheet {
             Sheet::Audio => {
-                if let Some(i) = segment(
+                if let Some(i) = pixo_kit::tab_segment(
                     ui,
                     th,
                     id("calls.devices"),

@@ -40,7 +40,7 @@ pub struct Pixels {
 }
 
 impl Gfx {
-    fn converted(&self, source: &IWICBitmapSource, max_px: u32) -> Option<IWICFormatConverter> {
+    fn converted(wic: &IWICImagingFactory, source: &IWICBitmapSource, max_px: u32) -> Option<IWICFormatConverter> {
         unsafe {
             let (mut w, mut h) = (0u32, 0u32);
             source.GetSize(&mut w, &mut h).ok()?;
@@ -50,11 +50,11 @@ impl Gfx {
             let mut src: IWICBitmapSource = source.clone();
             if max_px > 0 && (w > max_px || h > max_px) {
                 let k = max_px as f32 / w.max(h) as f32;
-                let scaler = self.wic.CreateBitmapScaler().ok()?;
+                let scaler = wic.CreateBitmapScaler().ok()?;
                 scaler.Initialize(source, ((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1), WICBitmapInterpolationModeFant).ok()?;
                 src = scaler.cast().ok()?;
             }
-            let conv = self.wic.CreateFormatConverter().ok()?;
+            let conv = wic.CreateFormatConverter().ok()?;
             conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
             Some(conv)
         }
@@ -62,7 +62,7 @@ impl Gfx {
 
     fn from_source(&self, source: &IWICBitmapSource, max_px: u32) -> Option<Image> {
         unsafe {
-            let conv = self.converted(source, max_px)?;
+            let conv = Self::converted(&self.wic, source, max_px)?;
             let bmp = self.dc.CreateBitmapFromWicBitmap(&conv, None).ok()?;
             let size = bmp.GetPixelSize();
             Some(Image { bmp, width: size.width, height: size.height })
@@ -138,12 +138,40 @@ impl Gfx {
 
     /// Decodes to raw pixels (for reading a cover's colours), shrunk to `max_px`.
     pub fn pixels_from_bytes(&self, bytes: &[u8], max_px: u32) -> Option<Pixels> {
+        let frame = self.decode_bytes(bytes)?;
+        let conv = Self::converted(&self.wic, &frame, max_px)?;
+        Pixels::copy(&conv)
+    }
+}
+
+impl Pixels {
+    /// Decode a bounded preview on a worker. No graphics device crosses threads.
+    pub fn from_file(path: &Path, max_px: u32) -> Option<Self> {
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+        if max_px == 0 { return None; }
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) { unsafe { CoUninitialize() } }
+        }
         unsafe {
-            let frame = self.decode_bytes(bytes)?;
-            let conv = self.converted(&frame, max_px)?;
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+            let _apartment = Apartment;
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let wide: Vec<_> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+            let decoder = wic.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = decoder.GetFrame(0).ok()?.cast().ok()?;
+            // Keep COM releases ahead of CoUninitialize, including on Rust
+            // 2021 where a tail-expression temporary can outlive locals.
+            let converted = Gfx::converted(&wic, &frame, max_px)?;
+            Self::copy(&converted)
+        }
+    }
+
+    fn copy(conv: &IWICFormatConverter) -> Option<Self> {
+        unsafe {
             let (mut w, mut h) = (0u32, 0u32);
             conv.GetSize(&mut w, &mut h).ok()?;
-            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            let mut bgra = vec![0u8; w.checked_mul(4)?.checked_mul(h)? as usize];
             conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ok()?;
             Some(Pixels { width: w, height: h, bgra })
         }

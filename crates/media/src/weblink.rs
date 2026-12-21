@@ -252,6 +252,10 @@ impl WebLink {
     }
 
     fn serve(&self, mut stream: TcpStream) {
+        // another Windows user's program on this PC (fast user switching) is never a browser of ours
+        if !matches!((stream.peer_addr(), stream.local_addr()), (Ok(peer), Ok(me)) if same_user(peer.port(), me.port())) {
+            return;
+        }
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -486,10 +490,70 @@ enum Opening {
 
 /// Reads the opening request and answers it. `Some`: the link is open; the bytes are what the browser already sent
 /// after its request (the start of its first frame, if it was quick).
+/// Whether the program on the other end of a connection from 127.0.0.1:`port` to our `server` port runs as this
+/// Windows user, in this session. Unknown counts as no.
+fn same_user(port: u16, server: u16) -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS},
+        Networking::WinSock::AF_INET,
+        Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
+        System::{
+            RemoteDesktop::ProcessIdToSessionId,
+            Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+    // the connection's own row: its local port is the client's, its remote port is ours
+    let pid = unsafe {
+        let mut size = 0u32;
+        let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        let mut buf = vec![0u64; (size as usize).div_ceil(8) + 64];
+        size = (buf.len() * 8) as u32;
+        if GetExtendedTcpTable(Some(buf.as_mut_ptr().cast()), &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0 {
+            return false;
+        }
+        let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        let net = |p: u32| u16::from_be(p as u16);
+        match rows.iter().find(|r| net(r.dwLocalPort) == port && net(r.dwRemotePort) == server) {
+            Some(r) => r.dwOwningPid,
+            None => return false,
+        }
+    };
+    unsafe {
+        let (mut theirs, mut mine) = (0u32, 0u32);
+        if ProcessIdToSessionId(pid, &mut theirs).is_err() || ProcessIdToSessionId(GetCurrentProcessId(), &mut mine).is_err() || theirs != mine {
+            return false;
+        }
+        let user = |process: HANDLE| -> Option<Vec<u64>> {
+            let mut token = HANDLE::default();
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let mut record = vec![0u64; 64];
+            let mut len = 0u32;
+            let got = GetTokenInformation(token, TokenUser, Some(record.as_mut_ptr().cast()), 512, &mut len);
+            let _ = CloseHandle(token);
+            got.ok().map(|()| record)
+        };
+        let Some(me) = user(GetCurrentProcess()) else { return false };
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true; // a browser's sandboxed network process in this very session may refuse to be opened
+        };
+        let them = user(process);
+        let _ = CloseHandle(process);
+        let sid = |r: &Vec<u64>| (*(r.as_ptr() as *const TOKEN_USER)).User.Sid;
+        them.is_none_or(|t| EqualSid(sid(&t), sid(&me)).is_ok())
+    }
+}
+
 fn shake(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    // the whole opening within 10 s: a client trickling a byte at a time can't hold a place for ever
+    let deadline = Instant::now() + Duration::from_secs(10);
     let end = loop {
+        if Instant::now() > deadline {
+            return None;
+        }
         let n = stream.read(&mut chunk).ok().filter(|n| *n > 0)?;
         buf.extend_from_slice(&chunk[..n]);
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {

@@ -4,7 +4,7 @@ mod sheet;
 mod state;
 
 use pixo_core::{loc::t, store, Wake};
-use pixo_kit::{capsule, circle_button, fill_shape, segment, stroke_shape, Cmd, Cx, Page, Tone};
+use pixo_kit::{capsule, circle_button, fill_shape, tab_segment, stroke_shape, Cmd, Cx, Page, Tone};
 use pixo_search::converter as cv;
 use pixo_ui::{id, rect, vk, EditStyle, Rect, Ui};
 use rates::Rates;
@@ -110,7 +110,7 @@ impl ConverterPage {
         let th = cx.th;
         let money = self.state.money();
         let tabs = rect(r.x, r.y, 186., 28.);
-        if let Some(i) = segment(
+        if let Some(i) = tab_segment(
             ui,
             th,
             id("cv.mode"),

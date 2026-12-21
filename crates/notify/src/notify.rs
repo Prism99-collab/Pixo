@@ -175,11 +175,11 @@ impl Shared {
             }
             let saved_at = toast.created_ms.min(at.wall_ms);
             let title = if title.trim().is_empty() { toast.app.trim() } else { title.trim() };
-            let stored = self.history.add(saved_at, &toast.app, title, &body);
+            let stored = self.history.add_with_id(saved_at, &toast.app, title, &body);
             match decision {
                 Decision::Pop(mut p) if !call => {
-                    if stored && p.kind == crate::center::Kind::Message && p.code.is_none() && !p.sender.is_empty() {
-                        p.reply_id = Some(crate::notif_history::new_id(saved_at, toast.app.trim(), title));
+                    if p.kind == crate::center::Kind::Message && p.code.is_none() && !p.sender.is_empty() {
+                        p.reply_id = stored;
                     }
                     st.events.push(NotifyEvent::Pop(*p));
                 }
@@ -421,6 +421,8 @@ fn display_for(app: Option<String>, id: &str) -> String {
         "5319275a.whatsappdesktop_cv1g1gvanyjgm!app" => "WhatsApp",
         "chrome" => "Google Chrome",
         "msedge" => "Microsoft Edge",
+        "brave" | "bravesoftware.brave-browser" => "Brave",
+        "firefox" | "mozilla.firefox" => "Firefox",
         _ => "Notification",
     }.into()
 }
@@ -441,6 +443,54 @@ struct Worker {
     cache: HashMap<u32, Toast>,
     icons: HashMap<String, Option<PathBuf>>,
     logo_jobs: Option<mpsc::SyncSender<(AppDisplayInfo,String)>>,
+}
+
+/// Explorer can signal several registry changes per toast. Read immediately
+/// on the first wake, then at most once per 350 ms during a burst. Always
+/// leave a final check after the last signal for delayed publication.
+#[derive(Default)]
+struct AttentionChecks {
+    early: Option<u64>,
+    late: Option<u64>,
+}
+
+impl AttentionChecks {
+    fn signal(&mut self, now: u64) -> bool {
+        let first = self.late.is_none();
+        self.early.get_or_insert(now + 350);
+        self.late = Some(now + 1100);
+        first
+    }
+
+    fn next(&self, deadline: u64) -> u64 {
+        deadline.min(self.early.or(self.late).unwrap_or(u64::MAX))
+    }
+
+    // A concurrent explicit read also satisfies any due check.
+    fn due(&mut self, now: u64) -> bool {
+        let early = self.early.is_some_and(|at| at <= now);
+        let late = self.late.is_some_and(|at| at <= now);
+        if early { self.early = None; }
+        if late { self.late = None; }
+        early || late
+    }
+}
+
+#[test]
+fn attention_bursts_keep_a_trailing_check_and_bound_reads() {
+    let mut checks = AttentionChecks::default();
+    let mut reads = Vec::new();
+    for now in 0..=2200 {
+        let signal = now <= 1000 && now % 10 == 0;
+        let first = signal && checks.signal(now);
+        if checks.due(now) || first { reads.push(now); }
+    }
+    assert_eq!(reads, [0, 350, 710, 1070, 2100]);
+    assert_eq!(checks.next(4000), 4000);
+    assert!(checks.signal(3000));
+    assert_eq!(checks.next(3250), 3250);
+    assert!(checks.due(4200));
+    assert!(!checks.due(4200));
 }
 
 fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
@@ -484,18 +534,18 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
     let mut last_scan=None::<u64>;
     let mut rescan_at=None::<u64>;
     let mut polled=time::tick_ms();
-    let mut recheck: Option<std::time::Instant> = None;
+    let mut checks = AttentionChecks::default();
     loop {
         if w.allowed && !w.event_mode && attention.is_none() {
             attention = Some(attention::watch(tx.clone()));
         } else if !w.allowed || w.event_mode {
             attention = None;
+            checks = AttentionChecks::default();
         }
         // Attention, Discord scans and other messages must not keep pushing
         // the safety-net poll into the future.
-        let deadline = polled.saturating_add(w.pace());
-        let delay = Duration::from_millis(deadline.saturating_sub(time::tick_ms()));
-        let wait = recheck.map_or(delay, |due| delay.min(due.saturating_duration_since(std::time::Instant::now())));
+        let deadline = checks.next(polled.saturating_add(w.pace()));
+        let wait = Duration::from_millis(deadline.saturating_sub(time::tick_ms()));
         let wait=rescan_at.map_or(wait,|at|wait.min(Duration::from_millis(at.saturating_sub(time::tick_ms()))));
         let msg=rx.recv_timeout(wait);
         let fast=matches!(msg, Ok(Msg::Attention | Msg::Changed | Msg::ReadDms | Msg::Flash(_)));
@@ -515,7 +565,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
                 last_scan=Some(now);
             }
         }
-        if matches!(msg, Ok(Msg::Changed|Msg::Look(_)|Msg::Flash(_))) {polled=now;}
+        let mut read = matches!(msg, Ok(Msg::Changed | Msg::Look(_) | Msg::Flash(_)));
         match msg {
             Ok(Msg::ReadDms)=>{},
             Ok(Msg::Dms(links))=>{
@@ -541,8 +591,8 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
                 if changed {(w.shared.wake)();}
             }
             Ok(Msg::Attention) => {
-                if w.allowed && !w.event_mode && recheck.is_none() {
-                    recheck = Some(std::time::Instant::now() + Duration::from_millis(350));
+                if w.allowed && !w.event_mode && checks.signal(now) {
+                    read = true;
                     w.look(Cause::Changed, false);
                 }
             }
@@ -560,10 +610,11 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
             }
             Err(RecvTimeoutError::Timeout) => {},
         }
-        if recheck.is_some_and(|due| due <= std::time::Instant::now()) {
-            recheck = None;
-            if w.allowed && !w.event_mode { w.look(Cause::Changed, false); polled=time::tick_ms(); }
+        if checks.due(now) && !read && w.allowed && !w.event_mode {
+            w.look(Cause::Changed, false);
+            read = true;
         }
+        if read { polled = time::tick_ms(); }
         if time::tick_ms().saturating_sub(polled)>=w.pace() {
             if w.allowed { w.look(Cause::Poll, false); } else { w.connect(&tx); }
             polled=time::tick_ms();
@@ -739,14 +790,28 @@ impl Worker {
     /// A notification's words (read again each time: an app may rewrite it) and its app (read once: it doesn't
     /// change, and a read that fails for a moment must not make the notification look like another one).
     fn read(&mut self, n: &UserNotification, id: u32, created_ms: i64, known: bool) -> Option<Toast> {
-        let elements = n.Notification().and_then(|x| x.Visual()).and_then(|v| v.GetBinding(&KnownNotificationBindings::ToastGeneric()?)).and_then(|b| b.GetTextElements());
-        let texts: Vec<String> = match elements {
-            // A partially read list can turn the body into the sender, then
-            // look like a new message on the next successful poll.
-            Ok(list) => list.into_iter().map(|t| t.Text().ok().map(|s|s.to_string())).collect::<Option<Vec<_>>>()?,
-            Err(e) if e.code().is_ok() => Vec::new(), // (no such part in this notification: it has no words)
-            Err(_) => return None,
+        let visual = n.Notification().ok()?.Visual().ok()?;
+        let read_words = |binding: windows::UI::Notifications::NotificationBinding| {
+            let list = binding.GetTextElements().ok()?;
+            // Reject partial reads. An omitted first line can turn a body into a sender.
+            (0..list.Size().ok()?).map(|i| Some(list.GetAt(i).ok()?.Text().ok()?.to_string())).collect::<Option<Vec<_>>>()
         };
+        let mut texts = match visual.GetBinding(&KnownNotificationBindings::ToastGeneric().ok()?) {
+            Ok(binding) => read_words(binding)?,
+            Err(_) => Vec::new(),
+        };
+        if texts.iter().all(|s| s.trim().is_empty()) {
+            // Legacy desktop templates can carry all their text in a named
+            // binding. Choose one complete representation, never merge them.
+            let bindings = visual.Bindings().ok()?;
+            for i in 0..bindings.Size().ok()? {
+                let words = read_words(bindings.GetAt(i).ok()?)?;
+                if words.iter().any(|s| !s.trim().is_empty()) {
+                    texts = words;
+                    break;
+                }
+            }
+        }
         if let Some(t) = self.cache.get(&id).filter(|_| known) {
             return Some(Toast { texts, ..t.clone() });
         }
@@ -950,6 +1015,7 @@ mod tests {
         assert_eq!(display_for(Some(" ".into()), "MSTeams_8wekyb3d8bbwe!MSTeams"), "Microsoft Teams");
         assert_eq!(display_for(None, "chrome://com.squirrel.Discord.Discord"), "Notification");
         assert_eq!(display_for(Some("Firefox".into()), "Chrome"), "Firefox");
+        assert_eq!(display_for(None, "Brave"), "Brave");
     }
 
     #[test]
@@ -971,6 +1037,24 @@ mod tests {
         n.shared.feed(at(2), Cause::Changed, vec![dm]);
         assert!(n.take_events().is_empty());
         assert_eq!(n.history().recent().len(), 1);
+        n.history().flush(2000);
+        drop(n);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn browser_origin_labels_reach_flow_and_the_banner_once() {
+        let (n, _, dir) = service("web-chat-label");
+        n.shared.feed(at(0), Cause::Start, vec![]);
+        let mut dm = toast(1, "Brave", 1, "Ada", "Quick question");
+        dm.texts.push("web.whatsapp.com • Brave".into());
+        n.shared.feed(at(1), Cause::Changed, vec![dm.clone()]);
+        n.shared.feed(at(2), Cause::Changed, vec![dm]);
+        let entries = n.history().recent();
+        assert_eq!(entries.len(), 1);
+        assert!(crate::notif_history::from_person(&entries[0]));
+        assert_eq!(entries[0].body, "Quick question");
+        assert_eq!(n.take_events().iter().filter(|event| matches!(event, NotifyEvent::Pop(p) if p.reply_id.as_deref() == Some(&entries[0].id))).count(), 1);
         n.history().flush(2000);
         drop(n);
         let _ = std::fs::remove_dir_all(dir);

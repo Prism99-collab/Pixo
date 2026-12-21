@@ -342,7 +342,10 @@ pub fn download(source: &WebSource, cancel: &Cancel) -> Option<String> {
                 name.push_str(res.header("content-type").and_then(ext_for).unwrap_or(""));
             }
             let target = unique(&name);
-            fs::rename(&part, &target).ok().map(|()| target.to_string_lossy().into_owned())
+            fs::rename(&part, &target).ok().map(|()| {
+                crate::grab::mark_from_web(&target); // as a browser would: Windows checks it before it runs
+                target.to_string_lossy().into_owned()
+            })
         }
         Ok(res) => {
             log_err!("shelf download: not kept (status {}, {} bytes)", res.status, total);

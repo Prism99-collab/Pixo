@@ -106,7 +106,7 @@ pub fn tile(ui: &mut Ui, th: &Theme, cell: Rect, t: &Tile) -> Response {
     let on = ui.tween(mix(t.id, 2), if t.on { 1.0 } else { 0.0 }, 0.135, Ease::OutCubic);
     let hover = ui.fade(mix(t.id, 3), hot, 0.1);
     let key = key_rect(th, cell);
-    let k = press_scale(ui, t.id, resp.held, if neon { 0.88 } else { 0.93 });
+    let k = press_scale(ui, t.id, resp.held || resp.pressed, if neon { 0.88 } else { 0.93 });
     // Only the glyph moves. Keep the sheet origin and full hit target fixed.
     let (level, voiced) = t.live.unwrap_or_default();
     let live = level.clamp(0., 1.);

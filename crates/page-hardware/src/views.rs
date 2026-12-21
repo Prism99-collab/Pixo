@@ -178,7 +178,7 @@ impl HardwarePage {
             let x = c.x + i as f32 * 116.0;
             let hit = rect(x - 6.0, c.y - 3.0, 112.0, 96.0);
             let resp = ui.interact(mix(id("hw.ov.main"), i as u64), hit);
-            let hover = ui.fade(mix(id("hw.ov.main.h"), i as u64), resp.hovered, 0.1);
+            let hover = ui.feedback(mix(id("hw.ov.main.h"), i as u64), &resp, 0.78);
             if resp.hovered {
                 ui.cursor(Cursor::Hand);
             }
@@ -274,7 +274,7 @@ impl HardwarePage {
             let r = rect(c.x + i as f32 * 116.0, c.y + 99.0, 100.0, 56.0);
             let hit = rect(r.x - 6.0, r.y - 2.0, 112.0, 59.0);
             let resp = ui.interact(mix(id("hw.ov.cell"), i as u64), hit);
-            let hover = ui.fade(mix(id("hw.ov.cell.h"), i as u64), resp.hovered, 0.1);
+            let hover = ui.feedback(mix(id("hw.ov.cell.h"), i as u64), &resp, 0.78);
             if resp.hovered {
                 ui.cursor(Cursor::Hand);
             }

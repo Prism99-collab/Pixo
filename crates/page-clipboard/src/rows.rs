@@ -236,7 +236,7 @@ impl ClipboardPage {
         if hit.hovered {
             ui.cursor(Cursor::Hand);
         }
-        let hover = ui.fade(mix(key, 49), hit.hovered, 0.13);
+        let hover = ui.feedback(mix(key, 49), &hit, 0.78);
         let copied = self
             .copied
             .is_some_and(|(k, at)| k == key && ui.st.time < at);

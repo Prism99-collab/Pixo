@@ -66,6 +66,8 @@ fn save(list: &[String], forgetting: bool) -> bool {
 /// Is this something that must never be written down in plain text (a password, a card number, a private key)?
 pub fn is_secret(text: &str) -> bool {
     rx!(r"\b(password|passcode|mot de passe|pin code|code pin|cvv|card number|num[ée]ro de carte|seed phrase|private key)\b").is_match(text)
+        // a key or token pasted on its own, whatever words come with it
+        || rx!(r"(?:\bsk-[A-Za-z0-9_-]{20,}|\bgsk_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{30,}|\bAQ\.[0-9A-Za-z_.-]{30,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)").is_match(text)
 }
 
 /// Saves a rule (`kind` "rule"), a note ("note") or a fact (anything else). Returns what was kept, as a sentence
@@ -253,4 +255,11 @@ mod tests {
         assert!(is_rule(&list[0]), "notes pushed out notes, not the rule");
         clear();
     }
+}
+
+#[test]
+fn keys_alone_are_secrets() {
+    assert!(is_secret(concat!("my key is AIza", "SyA-0123456789abcdefghijklmnopqrstu")));
+    assert!(is_secret(concat!("gsk_", "abcdefghij0123456789ABCD")));
+    assert!(!is_secret("I like sk-8 skating and gsk_short"));
 }

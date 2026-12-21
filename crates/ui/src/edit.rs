@@ -102,6 +102,14 @@ pub struct EditResult {
     pub content_h: f32,
 }
 
+fn display_text(text: &str, secret: bool) -> std::borrow::Cow<'_, str> {
+    if secret {
+        "\u{25CF}".repeat(text.chars().count()).into()
+    } else {
+        text.into()
+    }
+}
+
 /// A secret is shown as dots of 3 bytes each: positions map by character count.
 fn to_disp(text: &str, secret: bool, i: usize) -> usize {
     if secret {
@@ -224,9 +232,8 @@ impl Ui<'_, '_> {
         }
 
         let secret = style.secret;
-        // the text as it was when the frame began (keys below change `text`; pointer and Up/Down use this)
-        let shown: String = if secret { "\u{25CF}".repeat(text.chars().count()) } else { text.clone() };
-        let display: &str = &shown;
+        let shown = display_text(text, secret);
+        let display = shown.as_ref();
 
         let max_w = if style.multiline { r.w } else { f32::INFINITY };
         let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
@@ -314,8 +321,15 @@ impl Ui<'_, '_> {
                     (vk::RIGHT, true) => st.caret = next_word(text, st.caret),
                     (vk::HOME, ctrl) => st.caret = if ctrl || !style.multiline { 0 } else { text[..st.caret].rfind('\n').map(|p| p + 1).unwrap_or(0) },
                     (vk::END, ctrl) => st.caret = if ctrl || !style.multiline { text.len() } else { text[st.caret..].find('\n').map(|p| st.caret + p).unwrap_or(text.len()) },
-                    (vk::UP, false) | (vk::DOWN, false) if style.multiline && layout.is_some() && !k.alt => {
-                        let l = layout.as_ref().unwrap();
+                    (vk::UP, false) | (vk::DOWN, false) if style.multiline && !k.alt => {
+                        // Earlier keys in this frame may have changed byte boundaries.
+                        // Both caret lookup and hit testing must use the current text.
+                        let shown = display_text(text, secret);
+                        let display = shown.as_ref();
+                        let Some(l) = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY) else {
+                            left_over.push(k);
+                            continue;
+                        };
                         let c = l.caret(utf16_pos(display, to_disp(text, secret, st.caret)));
                         let y = c.y + c.h / 2.0 + if k.vk == vk::UP { -c.h } else { c.h };
                         if y < 0.0 || y > l.size.h {
@@ -454,8 +468,8 @@ impl Ui<'_, '_> {
         st.clamp(text);
 
         // ── draw (with the text as it is now)
-        let shown: String = if style.secret { "\u{25CF}".repeat(text.chars().count()) } else { String::new() };
-        let display: &str = if style.secret { &shown } else { text };
+        let shown = display_text(text, secret);
+        let display = shown.as_ref();
         let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
         if let Some(l) = &layout {
             out.content_h = l.size.h;
@@ -520,6 +534,22 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_guard_vertical_navigation_after_unicode_edit() {
+        // Enter at byte 0, then Down before repaint. Byte 1 would split the
+        // original first character if we reused the old display string.
+        let mut text = String::from("é😀");
+        text.insert(0, '\n');
+        for secret in [false, true] {
+            let display = display_text(&text, secret);
+            let pos = utf16_pos(&display, to_disp(&text, secret, 1));
+            assert_eq!(pos, 1);
+            let hit = from_disp(&text, secret, byte_pos(&display, pos + 1));
+            assert_eq!(hit, 3);
+            assert_eq!(&text[hit..], "😀");
+        }
+    }
 
     #[test]
     fn word_moves() {

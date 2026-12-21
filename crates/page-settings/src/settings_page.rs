@@ -489,15 +489,9 @@ impl Page for SettingsPage {
         let scale = (available / widths.iter().sum::<f32>()).min(1.);
         for width in &mut widths { *width *= scale; }
         let track = rect(x - widths.iter().sum::<f32>() - 2.0, head.cy() - 12.0, widths.iter().sum::<f32>(), 24.0);
-        let on_x: f32 = widths[..self.tab].iter().sum();
-        let lit_x = ui.spring_with(id("settings.tab.x"), on_x, 0.28, 0.86);
-        let lit_w = ui.spring_with(id("settings.tab.w"), widths[self.tab], 0.28, 0.86);
-        let lit = rect(track.x + lit_x + 2.0, track.y + 2.0, lit_w - 4.0, 20.0);
-        let tint = pixo_kit::tab_tint(th, self.tab);
-        pixo_kit::faded_surface(ui, lit, tint, 0.27, true);
-        pixo_kit::tab_mark(ui, rect(lit.x, track.y, lit.w, track.h), tint, true, 0.);
         let mut tx = track.x;
-        let mut go_tab = None;
+        let mut go_tab = pixo_kit::wheel_selection(ui, id("settings.tabs"), track, labels.len(), self.tab);
+        let tabs_motion = pixo_kit::TabStrip::new(id("settings.tabs"), track, self.tab);
         for (i, label) in labels.iter().enumerate() {
             let cell = rect(tx, track.y, widths[i], 24.0);
             tx += widths[i];
@@ -510,13 +504,11 @@ impl Page for SettingsPage {
             let tint = pixo_kit::tab_tint(th, i);
             let k = ui.fade(mix(id("settings.tab.hover"), i as u64), resp.hovered && !on, 0.11);
             st.color = if on { th.ink } else { th.ink.mix(tint, 0.27).fade(0.88 + k * 0.12) };
-            if !on {
-                pixo_kit::tab_mark(ui, cell, tint, false, k);
-                pixo_kit::faded_surface(ui, cell.inset(2.), tint, 0.055 + k * 0.12, false);
-            }
+            tabs_motion.draw(ui, i, cell, tint, k);
             ui.cv.text(label, cell, &st.trim());
             if resp.clicked {
                 go_tab = Some(i);
+                ui.animate();
             }
         }
 

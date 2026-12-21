@@ -6,9 +6,9 @@
 
 Change the song, check your mic or start a focus timer without leaving the window you’re working in.
 
-**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.0/Pixo-Setup-3.0.0-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.0/Pixo-Setup-3.0.0-arm64.exe)**
+**[Download x64 for Intel and AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-x64.exe)** · **[Download ARM64 for Snapdragon](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/Pixo-Setup-3.0.1-arm64.exe)**
 
-[What’s new in 3.0.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.0) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.0.1](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.1) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Music in Dusk with a sunset cover, synced lyrics and playback controls" />
 
@@ -22,7 +22,7 @@ Change the song, check your mic or start a focus timer without leaving the windo
 
 **Coming from Pixo 2?** Quit Pixo 2 before running the installer. Pixo 3 installs alongside it and copies supported settings, notes, reminders and other saved items into a separate profile on first launch. Your old profile stays intact. Check your shortcuts and AI connections, then turn off startup for Pixo 2 to keep two notches from opening.
 
-The installers are unsigned. If Windows shows an unknown publisher warning, check that you downloaded from this repository and compare the installer’s SHA-256 with [the published checksums](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.0/SHA256SUMS.txt).
+The installers are unsigned. If Windows shows an unknown publisher warning, check that you downloaded from this repository and compare the installer’s SHA-256 with [the published checksums](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.1/SHA256SUMS.txt).
 
 ## A few favorites
 

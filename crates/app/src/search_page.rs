@@ -306,7 +306,7 @@ impl SearchPage {
             });
             if self.tab == 1 {
                 self.chat.borrow_mut().set_engine(idx.engine.clone());
-                self.chat.borrow_mut().enter(wake);
+                self.chat.borrow_mut().enter(wake, s.ai_history);
             } else if !self.query.is_empty() {
                 idx.gen = idx.engine.query(&self.query);
             }

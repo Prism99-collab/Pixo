@@ -271,12 +271,8 @@ impl HardwarePage {
         }
         let rid = id("hw.rail");
         let at = views.iter().position(|v| *v == self.view).unwrap_or(0);
-        let wheel = ui.wheel_over(r);
-        if wheel != 0.0 {
-            let to = (at as i32 - wheel.signum() as i32).clamp(0, views.len() as i32 - 1) as usize;
-            if to != at {
-                self.go(ui, views[to]);
-            }
+        if let Some(to) = pixo_kit::wheel_selection(ui, rid, r, views.len(), at) {
+            self.go(ui, views[to]);
         }
         let y = ui.spring_with(mix(rid, 99), at as f32 * ROW, 0.26, 0.9);
         let lit = rect(r.x, r.y + y + 1.0, r.w, ROW - 2.0);
@@ -284,15 +280,17 @@ impl HardwarePage {
             fill_shape(ui, th, lit, 8.0, th.surface(0.12));
             ui.cv.fill_rect(rect(lit.x, lit.y + 4.0, 2.0, lit.h - 8.0), NEON_YELLOW);
         } else {
-            ui.cv.fill_rrect(lit, th.radius(7.0).min(lit.h / 2.0), th.ink.a(0.09));
+            ui.cv.fill_rrect(lit, 4., th.accent.mix(th.ink, 0.22).a(0.23));
+            ui.cv.stroke_rrect(lit, 4., th.accent.mix(th.ink, 0.3).a(0.48), 1.);
         }
         let unseen = self.unseen() > 0;
         for (i, v) in views.iter().enumerate() {
             let row = rect(r.x, r.y + i as f32 * ROW, r.w, ROW);
             let resp = ui.interact(mix(rid, i as u64), row);
             let on = *v == self.view;
-            if resp.hovered && !on {
-                ui.cursor(Cursor::Hand);
+            if !on {
+                ui.cv.fill_rrect(row.inset_xy(0., 1.), 4., th.ink.a(if resp.hovered { 0.12 } else { 0.045 }));
+                if resp.hovered { ui.cursor(Cursor::Hand); }
             }
             let mut st = th.text(11.0).middle().trim();
             st.color = if on && th.is_neon() { NEON_YELLOW } else if on || resp.hovered { th.ink } else { th.dim };

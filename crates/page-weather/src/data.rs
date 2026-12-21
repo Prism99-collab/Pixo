@@ -275,3 +275,36 @@ mod tests {
         assert_eq!(wind(36., "auto", true), "22 mph");
     }
 }
+
+/// The forecast as plain text for the AI: `place` named, else the Weather page's saved city. BLOCKS on the network.
+pub fn report(place: &str) -> Result<String, String> {
+    let place = if place.trim().is_empty() {
+        pixo_core::store::load::<State>("weather.json").and_then(|s| s.place).ok_or("No city is saved on the Weather page: name one.")?
+    } else {
+        search(place).and_then(|v| v.into_iter().next()).ok_or_else(|| format!("No place called “{}” was found.", place.trim()))?
+    };
+    let f = fetch(&place).ok_or("The forecast couldn't be loaded right now.")?;
+    let c = &f.current;
+    let mut out = format!(
+        "{}{}: now {:.0}°C (feels {:.0}°C), {}, humidity {}%, wind {:.0} km/h\n",
+        place.name,
+        place.country.as_deref().map(|c| format!(", {c}")).unwrap_or_default(),
+        c.temp, c.feels, label(c.code), c.humidity, c.wind
+    );
+    let rain: Vec<String> = f.hours.iter().filter(|h| h.at.as_str() >= f.current_at.as_str()).take(12).filter(|h| h.rain >= 40).map(|h| format!("{}h {}%", h.at.get(11..13).unwrap_or(""), h.rain)).collect();
+    if !rain.is_empty() {
+        out.push_str(&format!("Rain likely in the next 12 h: {}\n", rain.join(", ")));
+    }
+    for d in f.days.iter().take(7) {
+        out.push_str(&format!("{}: {:.0}°C / {:.0}°C, {}, rain {}%\n", d.date, d.min, d.max, label(d.code), d.rain));
+    }
+    Ok(out)
+}
+
+#[test]
+#[ignore = "reads open-meteo.com"]
+fn live_report() {
+    let r = report("Casablanca").unwrap();
+    println!("{r}");
+    assert!(r.starts_with("Casablanca") && r.lines().count() >= 8);
+}

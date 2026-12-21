@@ -81,15 +81,23 @@ impl DeviceBattery {
 
 /// Every wireless battery the notch shows: the receivers' and the hub's (without the ones that are switched off: the
 /// receiver may still be plugged in), then connected Bluetooth devices that report one. A device already listed under
-/// the same name (a headset on its receiver and on Bluetooth) appears once. Pure.
+/// the same name as a receiver (a headset on its receiver and on Bluetooth) appears once. Pure.
 pub fn all_batteries(devices: &[DeviceBattery], bluetooth: &[BtDevice]) -> Vec<DeviceBattery> {
     let mut list: Vec<DeviceBattery> = devices.iter().filter(|d| d.state != BatteryState::Off).cloned().collect();
+    // BluetoothService has already grouped transports by physical identity.
+    // Match each receiver at most once. Two pads may have the exact same name.
+    let mut available: Vec<_> = (0..list.len()).collect();
     for b in bluetooth.iter().filter(|b| b.connected) {
-        let Some(level) = b.battery else { continue };
-        if list.iter().any(|d| d.name.eq_ignore_ascii_case(&b.name)) {
-            continue;
+        let Some(level @ 0..=100) = b.battery else { continue };
+        let reading = DeviceBattery { kind: b.kind(), name: b.name.clone(), level: Some(level), charging: b.charging, state: BatteryState::Live, at: None };
+        if let Some(index) = available.iter().position(|&i| list[i].name.trim().eq_ignore_ascii_case(b.name.trim())) {
+            let slot = available.remove(index);
+            if list[slot].state != BatteryState::Live || list[slot].level.is_none() {
+                list[slot] = reading;
+            }
+        } else {
+            list.push(reading);
         }
-        list.push(DeviceBattery { kind: b.kind(), name: b.name.clone(), level: Some(level.min(100)), charging: b.charging, state: BatteryState::Live, at: Some(SystemTime::now()) });
     }
     list
 }
@@ -153,8 +161,6 @@ struct Inner {
     active: AtomicBool,
     busy: AtomicBool,
     hub_enabled: AtomicBool,
-    refresh_hub: AtomicBool,
-    refresh_headset: AtomicBool,
     hid_running: AtomicBool,
     hid_rescan: AtomicBool,
     hid_check_pending: AtomicBool,
@@ -192,8 +198,6 @@ impl DeviceBatteryService {
             active: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             hub_enabled: AtomicBool::new(enabled),
-            refresh_hub: AtomicBool::new(false),
-            refresh_headset: AtomicBool::new(false),
             hid_running: AtomicBool::new(false),
             hid_rescan: AtomicBool::new(false),
             hid_check_pending: AtomicBool::new(false),
@@ -231,14 +235,6 @@ impl DeviceBatteryService {
         }
     }
 
-    /// Ask the headset again now and let the hub run if it hasn't for 30 s (the notch just opened). Instant.
-    pub fn refresh(&self) {
-        self.inner.refresh_headset.store(true, Ordering::SeqCst);
-        self.inner.refresh_hub.store(true, Ordering::SeqCst);
-        self.inner.kick_hid();
-        hub_consider(&self.inner);
-    }
-
     /// While true (the notch is open) the headset is asked every 30 s; otherwise every 2 minutes. Instant.
     pub fn set_active(&self, active: bool) {
         self.inner.active.store(active, Ordering::SeqCst);
@@ -272,10 +268,10 @@ impl Drop for DeviceBatteryService {
 
 /// Runs the hub if it is due, else sets one timer for when it will be. Batteries change slowly and a separate program
 /// reads them, so: every 5 minutes, every 30 when it found nothing (most PCs), sooner when a device is plugged in (a
-/// few seconds after) or the notch opens (at most every 30 s), never during a game, never before Pixo has settled.
+/// few seconds after), never during a game, never before Pixo has settled.
 fn hub_consider(inner: &Arc<Inner>) {
     if inner.stop.load(Ordering::SeqCst) || !inner.hub_enabled.load(Ordering::SeqCst) || inner.busy.load(Ordering::SeqCst) || !hub::hub_available() {
-        return; // (enabling it, the game ending or the notch opening comes back here)
+        return; // enabling it or the game ending comes back here
     }
     let now = Instant::now();
     let wait = {
@@ -289,18 +285,16 @@ fn hub_consider(inner: &Arc<Inner>) {
         let every = Duration::from_secs(if s.hub.is_empty() { 30 * 60 } else { 5 * 60 });
         let settle = s.not_before.map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
         let arrival = s.arrival_at.map(|t| t.saturating_duration_since(now).max(left(Duration::from_secs(8))));
-        let asked = inner.refresh_hub.load(Ordering::SeqCst).then(|| left(Duration::from_secs(30)));
-        let due = settle.is_zero() && (arrival.is_some_and(|d| d.is_zero()) || at_least(every) || asked.is_some_and(|d| d.is_zero()));
+        let due = settle.is_zero() && (arrival.is_some_and(|d| d.is_zero()) || at_least(every));
         if due {
             s.hub_running = true;
             s.hub_at = Some(now);
             s.arrival_at = None;
             s.hub_timer += 1;
-            inner.refresh_hub.store(false, Ordering::SeqCst);
             None
         } else {
             s.hub_timer += 1;
-            let next = [Some(left(every)), arrival, asked].into_iter().flatten().min().unwrap_or(every).max(settle);
+            let next = [Some(left(every)), arrival].into_iter().flatten().min().unwrap_or(every).max(settle);
             Some((next, s.hub_timer))
         }
     };
@@ -445,7 +439,30 @@ fn query_headset(target: &hid::Interface) -> Option<(u8, bool)> {
     Some((level, charging))
 }
 
+// A mouse retry or unrelated USB device change must not restart headset polling.
+#[derive(Default)]
+struct HeadsetPoll {
+    path: Option<String>,
+    next: Option<Instant>,
+}
+
+impl HeadsetPoll {
+    fn reconcile(&mut self, receiver: Option<&str>) {
+        if self.path.as_deref() != receiver {
+            self.path = receiver.map(str::to_owned);
+            self.next = None;
+        }
+    }
+
+    // Freeze the deadline at read time. Otherwise the first mouse movement
+    // over Home after 30 seconds can make an idle poll immediately overdue.
+    fn completed(&mut self, now: Instant, active: bool) {
+        self.next = Some(now + Duration::from_secs(if active { 30 } else { 120 }));
+    }
+}
+
 fn hid_thread(inner: Arc<Inner>) {
+    let mut poll = HeadsetPoll::default();
     let wake = inner.hid_wake.0;
     let stopping = || inner.stop.load(Ordering::SeqCst);
     while !stopping() {
@@ -470,7 +487,7 @@ fn hid_thread(inner: Arc<Inner>) {
         }
         // (a mouse interface Windows wouldn't open: tried again in a few seconds)
         let retry_at = (mouse.is_some() && reader.is_none()).then(|| Instant::now() + Duration::from_secs(4));
-        let mut headset_at: Option<Instant> = None;
+        poll.reconcile(headset.as_ref().map(|h| h.path.as_str()));
         loop {
             if stopping() {
                 return;
@@ -478,15 +495,14 @@ fn hid_thread(inner: Arc<Inner>) {
             let now = Instant::now();
             let mut deadline = retry_at;
             if let Some(h) = &headset {
-                let every = Duration::from_secs(if inner.active.load(Ordering::SeqCst) { 30 } else { 120 });
-                let due = headset_at.map(|t| t + every);
-                if inner.refresh_headset.swap(false, Ordering::SeqCst) || due.is_none_or(|t| t <= now) {
+                let due = poll.next;
+                if due.is_none_or(|t| t <= now) {
                     let next = match query_headset(h) {
                         Some((level, charging)) => DeviceBattery { kind: DeviceKind::Headset, name: HEADSET_NAME.into(), level: Some(level), charging, state: BatteryState::Live, at: Some(SystemTime::now()) },
                         None => DeviceBattery { kind: DeviceKind::Headset, name: HEADSET_NAME.into(), level: inner.lock().headset.as_ref().and_then(|h| h.level), charging: false, state: BatteryState::Off, at: Some(SystemTime::now()) },
                     };
                     inner.set_headset(Some(next));
-                    headset_at = Some(Instant::now());
+                    poll.completed(Instant::now(), inner.active.load(Ordering::SeqCst));
                     continue;
                 }
                 deadline = Some(deadline.map_or(due.unwrap_or(now), |d| d.min(due.unwrap_or(now))));
@@ -567,6 +583,25 @@ mod tests {
     }
 
     #[test]
+    fn headset_deadline_survives_reopening_and_unrelated_usb_changes() {
+        let now = Instant::now();
+        let mut poll = HeadsetPoll::default();
+        poll.reconcile(Some("receiver"));
+        assert_eq!(poll.next, None);
+        poll.completed(now, false);
+        poll.reconcile(Some("receiver"));
+        assert_eq!(poll.next, Some(now + Duration::from_secs(120)));
+        poll.completed(now, true);
+        assert_eq!(poll.next, Some(now + Duration::from_secs(30)));
+        poll.reconcile(None);
+        poll.reconcile(Some("receiver"));
+        assert_eq!(poll.next, None);
+        poll.completed(now, true);
+        poll.reconcile(Some("new receiver"));
+        assert_eq!(poll.next, None);
+    }
+
+    #[test]
     fn headset_answers() {
         assert_eq!(parse_headset(&[0x66, 0x89, 0x10, 0, 74]), Some((74, true, false)));
         assert_eq!(parse_headset(&[0x66, 0x89, 0x1F, 0, 30]), Some((30, false, true)));
@@ -575,6 +610,15 @@ mod tests {
         assert_eq!(parse_headset(&[0x66, 0x89, 0x1F, 0, 0]), Some((0, false, true)));
         assert_eq!(parse_headset(&[0x66, 0x88, 0x00, 0, 50]), None);
         assert_eq!(parse_headset(&[0x66, 0x89, 0x00]), None);
+    }
+
+    #[test]
+    fn identical_pads_keep_distinct_levels_and_replace_stale_receiver() {
+        let receiver = DeviceBattery { name: "Gamepad".into(), level: Some(90), state: BatteryState::Stale, ..Default::default() };
+        let pad = |id: &str, level| BtDevice { id: id.into(), name: "Gamepad".into(), connected: true, battery: Some(level), ..Default::default() };
+        let list = all_batteries(&[receiver], &[pad("a", 67), pad("b", 0), pad("c", 255)]);
+        assert_eq!(list.iter().map(|d| d.level).collect::<Vec<_>>(), [Some(67), Some(0)]);
+        assert!(list.iter().all(|d| d.state == BatteryState::Live && d.kind == DeviceKind::Controller));
     }
 
     #[test]

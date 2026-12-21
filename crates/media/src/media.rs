@@ -976,21 +976,33 @@ impl Worker {
             let pictures = format!("{}|{}", t.art.as_deref().unwrap_or(""), t.icon.as_deref().unwrap_or(""));
             if pictures != p.art_from {
                 p.art_from = pictures.clone();
+                // a few covers load at a time: tabs that change pictures in a loop can't start threads without end
+                static LOADING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if LOADING.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 4 {
+                    LOADING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    p.art_from.clear(); // tried again with the tab's next news
+                    p.web = Some(t);
+                    continue;
+                }
                 let (tx, id, urls) = (self.tx.clone(), p.id, [t.art.clone(), t.icon.clone()]);
-                let _ = std::thread::Builder::new().name("pixo-media-art".into()).spawn(move || {
+                let spawned = std::thread::Builder::new().name("pixo-media-art".into()).spawn(move || {
                     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
                     let art = urls.iter().flatten().find_map(|url| download(url, 6000).and_then(|b| art::analyze(&b).map(|info| (b, info))));
                     let _ = tx.send(Msg::WebArt { id, from: pictures, art });
                     if com {
                         unsafe { windows::Win32::System::Com::CoUninitialize() };
                     }
+                    LOADING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 });
+                if spawned.is_err() {
+                    LOADING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                }
             }
             p.web = Some(t);
         }
         if changed {
-            let sites: Vec<&str> = self.players.iter().filter_map(|p| p.web.as_ref().map(|t| t.site.as_str())).collect();
-            pixo_core::log!("browser tabs: {} ({})", sites.len(), sites.join(", "));
+            // (how many, never which sites: the log isn't a browsing history)
+            pixo_core::log!("browser tabs: {}", self.players.iter().filter(|p| p.web.is_some()).count());
             self.dirty = true;
         }
         for (id, started) in events {

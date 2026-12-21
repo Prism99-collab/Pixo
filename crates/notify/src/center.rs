@@ -459,6 +459,15 @@ pub(crate) fn apps_match(name: &str, id: &str, exe_stem: &str, exe_name: &str) -
     a == b && ["discord", "slack", "teams", "whatsapp", "telegram", "signal", "messenger", "zoom", "skype"].contains(&a.as_str())
 }
 
+fn update_action(words: &str) -> bool {
+    // Require a concrete action or state. A percentage or a bare mention of
+    // "update" is not enough to promote a progress notification.
+    if crate::rx::rx!(r"\b(?:لا (?:يوجد|توجد) تحديث(?:ات)?|التحديث غير (?:متاح|مطلوب|جاهز)|no (?:new |more |further |pending |software |app |security )*updates?|not (?:yet )?(?:available|required|ready)|up to date|aucune (?:nouvelle )?mise à jour|pas de (?:nouvelle )?mise à jour|pas (?:disponible|requise)|no (?:hay |se requiere )?(?:una )?(?:nueva )?actualizaci[oó]n|ninguna actualizaci[oó]n|kein(?:e)? (?:neues? )?updates?|nicht (?:verfügbar|erforderlich))\b").is_match(words) {
+        return false;
+    }
+    crate::rx::rx!(r"\b(?:(?:ال)?تحديث (?:جديد )?(?:متاح|جاهز|مطلوب)|(?:software |app |security )?updates? (?:is |are )?(?:now )?(?:available|ready|required)|restart (?:now )?(?:to )?(?:finish|complete|install|apply) (?:the |an |this )?updates?|mise à jour (?:disponible|prête|requise)|actualizaci[oó]n (?:disponible|lista|necesaria)|update (?:verfügbar|erforderlich))\b").is_match(words)
+}
+
 /// The notification's title and the rest of its words, as Pixo 2 read them: the first non-empty text, then the others.
 pub(crate) fn title_body(t: &Toast) -> (String, String) {
     let mut said = t.texts.iter().filter(|t| !t.trim().is_empty());
@@ -735,6 +744,12 @@ impl NotificationCenter {
         AppMode::Show
     }
 
+    /// Local app launch cues share the user's app and focus preferences.
+    pub fn launch_allowed(&mut self, exe: &str, mono: u64) -> bool {
+        self.rules.alerts && self.gated(false).is_none() && self.gate.call_app.is_none()
+            && self.mode_of(exe, exe) == AppMode::Show && !self.muted_now(exe, exe, mono)
+    }
+
     fn muted_now(&mut self, name: &str, exe_stem: &str, mono: u64) -> bool {
         self.muted_until.retain(|_, until| *until > mono);
         let key = name.trim().to_lowercase();
@@ -895,25 +910,29 @@ impl NotificationCenter {
         }
 
         // ── rewritten, or really new words?
+        let actionable = !person && !promo && !call && !text::browser_name(&t.app) && update_action(&words);
+        let new_action = actionable && rewritten_from.as_deref().is_none_or(|old| !update_action(old));
         let mut shown_body = if person { sense.text.clone() } else { c_body.clone() };
         if let Some(old) = &rewritten_from {
             if kind != Kind::Message && digits_only_change(old, &words) {
                 return Drop(Reason::Progress);
             }
-            if let Some(added) = words.strip_prefix(old.as_str()) {
+            // A progress notification that now requires user action is news.
+            if let Some(added) = words.strip_prefix(old.as_str()).filter(|_| !new_action) {
                 // the same text, longer: a chat's next message (the new part is the news), else just a rewrite
                 let added = text::clean(added);
                 if kind != Kind::Message || added.is_empty() {
                     return HistoryOnly(Reason::Rewrite);
                 }
                 shown_body = added;
-            } else if old.starts_with(words.as_str()) {
+            } else if !new_action && old.starts_with(words.as_str()) {
                 return Drop(Reason::Rewrite);
             }
         } else if kind != Kind::Message && kind != Kind::Call {
             // an app that replaces its notification by a longer one (a new id each time): the same news
             if let Some(r) = self.recent.get_mut(&tag) {
-                if at.mono_ms.saturating_sub(r.pop_ms) <= 60_000 && !r.pop_text.is_empty() && r.pop_text != words && (words.starts_with(&r.pop_text) || r.pop_text.starts_with(&words)) {
+                if at.mono_ms.saturating_sub(r.pop_ms) <= 60_000 && !r.pop_text.is_empty() && r.pop_text != words && (words.starts_with(&r.pop_text) || r.pop_text.starts_with(&words))
+                    && !(actionable && !update_action(&r.pop_text)) {
                     r.pop_text = words;
                     return HistoryOnly(Reason::Rewrite);
                 }
@@ -997,7 +1016,7 @@ impl NotificationCenter {
                     }
                 }
             }
-            let for_you = sense.urgent || sense.mention || code.is_some();
+            let for_you = sense.urgent || sense.mention || code.is_some() || new_action;
             if self.rules.calm && !for_you {
                 if promo {
                     return HistoryOnly(Reason::Promo);
@@ -1207,6 +1226,29 @@ mod tests {
 
     fn flash(hwnd: isize, exe: &str, app: &str) -> What {
         What::Flash(Flash { hwnd, exe: exe.into(), app: app.into(), title: "A window".into(), foreground: false, own: false })
+    }
+
+    #[test]
+    fn update_transition_is_news_once_and_respects_quiet() {
+        let mut c = started();
+        let _ = one(&mut c, 1, toast(1, "Editor", 1, "Installation", "Checking"));
+        let ready = toast(1, "Editor", 1, "Installation", "Checking · Update ready");
+        assert!(one(&mut c, 2, ready.clone()).is_pop());
+        assert!(!one(&mut c, 3, ready).is_pop());
+        assert!(!update_action("Downloading update 15%"));
+        for negative in ["No updates available", "No update required", "No new software updates available",
+            "Aucune mise à jour disponible", "No hay actualización disponible", "Kein Update verfügbar"] {
+            assert!(!update_action(negative), "{negative}");
+        }
+        assert!(update_action("Update is now available"));
+        assert!(update_action("Mise à jour disponible"));
+        assert!(update_action("تحديث جاهز للتثبيت"));
+        assert!(!update_action("لا يوجد تحديث متاح"));
+        assert!(update_action("Restart to finish the update"));
+        assert!(c.launch_allowed("Editor", at(3).mono_ms));
+        c.set_app_mode("Editor", AppMode::Quiet);
+        assert!(!c.launch_allowed("Editor", at(4).mono_ms));
+        assert!(!one(&mut c, 4, toast(2, "Editor", 4, "Update required", "Restart now")).is_pop());
     }
 
     // (a) everything waiting in the Action Center at start is "already there"
