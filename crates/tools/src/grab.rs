@@ -111,7 +111,7 @@ impl Kind {
 /// What a saved file or folder is, by its name. Instant (one look at the disk).
 pub fn kind_of(path: &Path, mode: Mode) -> Kind {
     if path.is_dir() {
-        return Kind::Images;
+        return if mode == Mode::Audio { Kind::Audio } else { Kind::Images };
     }
     if mode == Mode::Page {
         return Kind::Page;
@@ -131,9 +131,11 @@ pub enum Stage {
     #[default]
     None,
     /// Fetching yt-dlp / ffmpeg for the first time ("Getting the download tools…"); `done`/`total` are that fetch's.
-    Tools,
+    Tools(Tool, heavy::Step),
     /// "Reading the page…"
     Read,
+    FindSong,
+    TagSong,
     /// "Drawing the page…"
     Page,
     /// "Joining picture and sound…"
@@ -1299,17 +1301,36 @@ pub fn tools_ready() -> bool {
 /// yt-dlp and ffmpeg, fetched when missing (the job shows "Getting the download tools…"); QuickJS too, but a
 /// download goes on without it.
 fn ensure_tools(st: &mut State, report: Report, cancel: &Cancel) -> Result<(), GrabError> {
-    for tool in [Tool::YtDlp, Tool::Ffmpeg, Tool::QuickJs] {
+    prepare_tools(&[Tool::YtDlp, Tool::Ffmpeg, Tool::QuickJs], st, report, cancel)
+}
+
+fn prepare_tools(tools: &[Tool], st: &mut State, report: Report, cancel: &Cancel) -> Result<(), GrabError> {
+    for &tool in tools {
+        if is_cancelled(cancel) { return Err(stopped()); }
         if heavy::is_ready(tool) {
             continue;
         }
-        st.stage = Stage::Tools;
+        st.stage = Stage::Tools(tool, heavy::Step::Checking);
         (st.done, st.total, st.speed, st.eta) = (-1, -1, -1.0, -1.0);
         report(st);
+        let mut sample = None::<(Instant, u64)>;
         let got = heavy::ensure_tool(
             tool,
             &mut |p| {
-                (st.done, st.total) = (p.done as i64, p.total.map_or(-1, |t| t as i64));
+                st.stage = Stage::Tools(tool, p.step);
+                if p.step == heavy::Step::Downloading {
+                    (st.done, st.total) = (p.done as i64, p.total.map_or(-1, |t| t as i64));
+                    if let Some((since, bytes)) = sample {
+                        let dt = since.elapsed().as_secs_f64();
+                        if dt >= 0.5 {
+                            st.speed = p.done.saturating_sub(bytes) as f64 / dt;
+                            sample = None;
+                        }
+                    }
+                    sample.get_or_insert_with(|| (Instant::now(), p.done));
+                } else {
+                    st.speed = -1.;
+                }
                 report(st);
             },
             cancel,
@@ -1325,7 +1346,7 @@ fn ensure_tools(st: &mut State, report: Report, cancel: &Cancel) -> Result<(), G
         }
     }
     st.stage = Stage::None;
-    (st.done, st.total) = (-1, -1);
+    (st.done, st.total, st.speed) = (-1, -1, -1.);
     Ok(())
 }
 
@@ -1440,6 +1461,12 @@ fn media_result(exit_ok: bool, playlist: bool, out: &MediaOut) -> Result<(), Gra
 
 fn media(url: &str, o: &Options, audio: bool, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
     ensure_tools(st, report, cancel)?;
+    media_prepared(url, o, audio, st, report, cancel)
+}
+
+fn media_prepared(url: &str, o: &Options, audio: bool, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+    if is_cancelled(cancel) { return Err(stopped()); }
+    report(st);
     let quickjs = heavy::is_ready(Tool::QuickJs).then(|| heavy::tool_path(Tool::QuickJs));
     let mut cmd = Command::new(heavy::tool_path(Tool::YtDlp));
     cmd.args(media_args(url, o, audio, &heavy::ffmpeg_dir(), quickjs.as_deref())).env("PYTHONIOENCODING", "utf-8");
@@ -1796,7 +1823,7 @@ pub struct Job {
     pub id: u64,
     pub url: String,
     pub title: String,
-    /// What was saved (a file, or a folder of pictures).
+    /// What was saved (a file, a picture folder or a music collection).
     pub file: String,
     /// Why it failed, in the user's language.
     pub error: String,
@@ -1804,7 +1831,7 @@ pub struct Job {
     pub mode: Mode,
     pub status: Status,
     pub size: u64,
-    /// Pictures in the folder (0 for a file).
+    /// Pictures or songs saved by this job (0 for a single file).
     pub count: u32,
     /// A small picture of it (a file path), or empty.
     pub thumb: String,
@@ -1869,20 +1896,23 @@ impl Saved {
         }
         // (a picture kept by Pixo 2 is used where it is; one that's gone is made again)
         let thumb = Some(crate::remap_legacy(&self.thumb)).filter(|t| !self.thumb.is_empty() && t.is_file()).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+        // Older versions wrote every folder as Images, even music albums.
+        let mode = Mode::from_key(&self.mode);
+        let album = self.count > 0 && mode == Mode::Audio && Kind::from_key(&self.kind) == Kind::Images;
         Some(Job {
             id: 0,
             url: self.url,
             title: self.title,
             file: self.file,
             error: self.error,
-            kind: Kind::from_key(&self.kind),
-            mode: Mode::from_key(&self.mode),
+            kind: if album { Kind::Audio } else { Kind::from_key(&self.kind) },
+            mode,
             status,
             size: self.size,
             count: self.count,
             thumb,
-            duration: self.duration,
-            height: self.height,
+            duration: if album { -1. } else { self.duration },
+            height: if album { -1 } else { self.height },
             at: pixo_core::time::parse_iso(&self.at).unwrap_or(0),
             state: State::default(),
         })
@@ -1910,12 +1940,51 @@ struct Entry {
     thumb_asked: bool,
 }
 
+#[derive(Default)]
 struct Queue {
+    save_pending: bool,
+    save_worker: bool,
+    clear_before_load: bool,
     jobs: Vec<Entry>,
     next_id: u64,
     at_once: usize,
     loaded: bool,
     finished: Vec<Job>,
+}
+
+impl Queue {
+    fn finish_load(&mut self, old: Vec<Job>) -> bool {
+        if !self.clear_before_load {
+            self.jobs.reserve(old.len());
+            for mut job in old {
+                job.id = self.next_id;
+                self.next_id += 1;
+                let options = Options { mode: job.mode, ..Default::default() };
+                self.jobs.push(Entry { job, options, cancel: None, thumb_asked: false });
+            }
+        }
+        self.loaded = true;
+        self.save_pending
+    }
+
+    /// Repeated clicks on Remove or Clear share one writer. If a write is
+    /// already in flight it will check again before giving up ownership.
+    fn request_save(&mut self) -> bool {
+        self.save_pending = true;
+        if !self.loaded || self.save_worker {
+            return false;
+        }
+        self.save_worker = true;
+        true
+    }
+
+    fn next_save(&mut self) -> bool {
+        if std::mem::take(&mut self.save_pending) {
+            return true;
+        }
+        self.save_worker = false;
+        false
+    }
 }
 
 struct Inner {
@@ -1934,19 +2003,17 @@ pub struct Grab(Arc<Inner>);
 impl Grab {
     /// Returns at once; downloads.json is read on a short-lived thread, then `wake` is called.
     pub fn new(wake: Wake) -> Grab {
-        let inner = Arc::new(Inner { wake, queue: Mutex::new(Queue { jobs: Vec::new(), next_id: 1, at_once: 2, loaded: false, finished: Vec::new() }), saving: Mutex::new(()) });
+        let inner = Arc::new(Inner { wake, queue: Mutex::new(Queue { next_id: 1, at_once: 2, ..Queue::default() }), saving: Mutex::new(()) });
         let loader = inner.clone();
         let spawned = std::thread::Builder::new().name("pixo-grab-load".into()).spawn(move || {
             let kept: Vec<Saved> = pixo_core::store::load(STORE).unwrap_or_default();
-            let mut q = lock(&loader.queue);
-            for mut job in kept.into_iter().filter_map(Saved::into_job).take(KEPT) {
-                job.id = q.next_id;
-                q.next_id += 1;
-                let options = Options { mode: job.mode, ..Default::default() };
-                q.jobs.push(Entry { job, options, cancel: None, thumb_asked: false });
+            // Thumb remapping touches the filesystem. Do it before taking
+            // the mutex shared with the UI and running downloads.
+            let old = kept.into_iter().filter_map(Saved::into_job).take(KEPT).collect();
+            let pending = lock(&loader.queue).finish_load(old);
+            if pending {
+                save_soon(&loader);
             }
-            q.loaded = true;
-            drop(q);
             (loader.wake)();
         });
         if spawned.is_err() {
@@ -1983,7 +2050,7 @@ impl Grab {
                 out.running += 1;
                 out.share = out.share.or_else(|| j.state.fraction());
                 out.speed += j.state.speed.max(0.);
-                if j.state.stage != Stage::Tools && j.mode != Mode::Images {
+                if j.mode != Mode::Images {
                     out.bytes += j.state.done.max(0) as f64;
                 }
             }
@@ -2059,7 +2126,10 @@ impl Grab {
 
     /// Empties the list of everything that has ended (the files stay where they are). Instant.
     pub fn clear(&self) {
-        lock(&self.0.queue).jobs.retain(|e| matches!(e.job.status, Status::Waiting | Status::Running));
+        let mut q = lock(&self.0.queue);
+        q.clear_before_load = !q.loaded;
+        q.jobs.retain(|e| matches!(e.job.status, Status::Waiting | Status::Running));
+        drop(q);
         save_soon(&self.0);
         (self.0.wake)();
     }
@@ -2094,7 +2164,7 @@ impl Grab {
         let (file, need_info, need_thumb) = {
             let q = lock(&self.0.queue);
             let Some(e) = q.jobs.iter().find(|e| e.job.id == id && e.job.status == Status::Done && !e.thumb_asked) else { return };
-            let media = matches!(e.job.kind, Kind::Video | Kind::Audio);
+            let media = e.job.count == 0 && matches!(e.job.kind, Kind::Video | Kind::Audio);
             (e.job.file.clone(), media && e.job.duration <= 0.0, e.job.thumb.is_empty())
         };
         if !(need_info || need_thumb) || !Path::new(&file).exists() || is_cancelled(cancel) { return; }
@@ -2135,9 +2205,10 @@ impl Grab {
 
 fn save_now(inner: &Inner) {
     let _one = lock(&inner.saving);
-    let q = lock(&inner.queue);
+    let mut q = lock(&inner.queue);
     if !q.loaded {
-        return; // (not read yet: nothing of the old list may be written over)
+        q.save_pending = true;
+        return; // The loader will merge old history with any early completions.
     }
     let kept: Vec<Saved> = q.jobs.iter().map(|e| &e.job).filter(|j| matches!(j.status, Status::Done | Status::Failed | Status::Stopped)).take(KEPT).map(Saved::of).collect();
     drop(q);
@@ -2147,8 +2218,22 @@ fn save_now(inner: &Inner) {
 }
 
 fn save_soon(inner: &Arc<Inner>) {
-    let inner = inner.clone();
-    let _ = std::thread::Builder::new().name("pixo-grab-save".into()).spawn(move || save_now(&inner));
+    if !lock(&inner.queue).request_save() {
+        return;
+    }
+    let worker = inner.clone();
+    let result = std::thread::Builder::new().name("pixo-grab-save".into()).spawn(move || {
+        loop {
+            if !lock(&worker.queue).next_save() {
+                break;
+            }
+            save_now(&worker);
+        }
+    });
+    if result.is_err() {
+        lock(&inner.queue).save_worker = false;
+        log_err!("downloads: could not start list writer");
+    }
 }
 
 /// The waiting ones that may start now, oldest first.
@@ -2227,13 +2312,18 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
     let facts = result.as_ref().ok().map(|path| {
         let (state, had_thumb) = said.clone().unwrap_or_default();
         let kind = kind_of(path, options.mode);
-        let (count, size) = if path.is_dir() {
+        // Music folders can already contain files from an earlier download.
+        // Use this job's totals and avoid probing a folder as an audio file.
+        let album = kind == Kind::Audio && state.files > 0 && path.is_dir();
+        let (count, size) = if album {
+            (state.files, state.done.max(0) as u64)
+        } else if path.is_dir() {
             fs::read_dir(path).map(|d| d.flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).fold((0u32, 0u64), |(n, s), m| (n + 1, s + m.len()))).unwrap_or_default()
         } else {
             (0, fs::metadata(path).map_or(0, |m| m.len()))
         };
         let (mut duration, mut height) = (state.duration, state.height);
-        if matches!(kind, Kind::Video | Kind::Audio) && (duration <= 0.0 || (kind == Kind::Video && height <= 0)) {
+        if !album && matches!(kind, Kind::Video | Kind::Audio) && (duration <= 0.0 || (kind == Kind::Video && height <= 0)) {
             let (d, h) = media_info(path, cancel);
             if duration <= 0.0 {
                 duration = d;
@@ -2255,7 +2345,11 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
             (Ok(path), Some((kind, count, size, duration, height, pic))) => {
                 job.status = Status::Done;
                 job.file = path.to_string_lossy().into_owned();
-                job.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                job.title = if kind == Kind::Audio && count > 0 && !job.state.title.is_empty() {
+                    job.state.title.clone()
+                } else {
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                };
                 (job.kind, job.count, job.size, job.duration, job.height) = (kind, count, size, duration, height);
                 if let Some(p) = pic {
                     job.thumb = p;
@@ -2302,6 +2396,26 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn history_load_merges_early_changes_and_uses_one_writer() {
+        let mut q = Queue { next_id: 2, ..Queue::default() };
+        assert!(!q.request_save());
+        assert!(q.finish_load(vec![Job::default()]));
+        assert_eq!(q.jobs[0].job.id, 2);
+        assert!(q.request_save());
+        assert!(q.next_save());
+        assert!(!q.request_save());
+        assert!(!q.request_save());
+        assert!(q.next_save());
+        assert!(!q.next_save());
+        assert!(q.request_save());
+
+        let mut cleared = Queue { clear_before_load: true, ..Queue::default() };
+        assert!(!cleared.request_save());
+        assert!(cleared.finish_load(vec![Job::default()]));
+        assert!(cleared.jobs.is_empty());
+    }
 
     fn link(s: &str) -> Link {
         Link::parse(s).unwrap_or_else(|| panic!("{s}"))
@@ -2670,7 +2784,7 @@ mod tests {
     type Answer = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
     /// Serves `route(path, range)` on 127.0.0.1; the address to reach it comes back.
-    fn serve(route: impl Fn(&str, Option<(usize, usize)>) -> Answer + Send + Sync + 'static) -> String {
+    pub(super) fn serve(route: impl Fn(&str, Option<(usize, usize)>) -> Answer + Send + Sync + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let route = Arc::new(route);

@@ -26,7 +26,12 @@ fn detail(j: &Job, s: &Settings) -> String {
         Status::Done => {
             let mut parts = Vec::new();
             if j.count > 0 {
-                parts.push(format!("{} {}", j.count, t("Images")));
+                let unit = match (j.kind, j.count) {
+                    (Kind::Audio, 1) => "Song",
+                    (Kind::Audio, _) => "Songs",
+                    _ => "Images",
+                };
+                parts.push(format!("{} {}", j.count, t(unit)));
             }
             if j.height > 0 {
                 parts.push(format!("{}p", j.height));
@@ -46,12 +51,34 @@ fn detail(j: &Job, s: &Settings) -> String {
             let st = &j.state;
             match st.stage {
                 Stage::Read => return t("Reading the page…"),
+                Stage::FindSong => return t("Finding a recording…"),
+                Stage::TagSong => return t("Saving song details…"),
                 Stage::Page => return t("Drawing the page…"),
                 Stage::Join => return t("Joining picture and sound…"),
                 Stage::Audio => {
                     return t("Making the {0}…").replace("{0}", &s.dl_audio.to_uppercase())
                 }
-                Stage::Tools => return t("Getting the download tools…"),
+                Stage::Tools(tool, step) => {
+                    use pixo_tools::heavy::{Step, Tool};
+                    let name = match tool {
+                        Tool::YtDlp => "yt-dlp",
+                        Tool::Ffmpeg => "FFmpeg",
+                        Tool::QuickJs => "QuickJS",
+                    };
+                    let status = match step {
+                        Step::Waiting => t("Waiting its turn"),
+                        Step::Checking | Step::Verifying => t("Checking…"),
+                        Step::Unpacking => t("Installing…"),
+                        Step::Downloading => {
+                            let done = grab::size_text(st.done.max(0) as f64);
+                            match st.fraction() {
+                                Some(f) => format!("{:.0}% · {done} / {}", f * 100., grab::size_text(st.total as f64)),
+                                None => done,
+                            }
+                        }
+                    };
+                    return format!("{name} · {status}");
+                }
                 Stage::None => {}
             }
             let mut parts = Vec::new();
@@ -96,6 +123,7 @@ enum Action {
     Open,
     Reveal,
     Retry,
+    Versions,
     Remove,
 }
 impl Action {
@@ -105,6 +133,7 @@ impl Action {
             Action::Open => ("\u{E8A7}", "Open"),
             Action::Reveal => ("\u{E838}", "Show in its folder"),
             Action::Retry => ("\u{E72C}", "Try again"),
+            Action::Versions => ("\u{E8F1}", "Choose a matching recording"),
             Action::Remove => ("\u{E711}", "Remove from the list (the file stays)"),
         }
     }
@@ -242,8 +271,12 @@ impl DownloadsPage {
         let (glyph, color) = style(j.kind, th);
         let active = j.status == Status::Running;
         let gone = j.status == Status::Done && self.missing.contains(&j.id);
-        let buttons = if gone {
+        let buttons: &[Action] = if gone {
             actions(Status::Stopped)
+        } else if j.status == Status::Failed && j.mode == Mode::Audio
+            && grab::spotify::track_url(&j.url).is_some()
+        {
+            &[Action::Versions, Action::Retry, Action::Remove]
         } else {
             actions(j.status)
         };
@@ -256,7 +289,7 @@ impl DownloadsPage {
         fill_shape(ui, th, r, th.radius(11.), th.ink.a(0.048 + hot * 0.045));
         let pic = rect(r.x + 8., r.cy() - 17., 36., 34.);
         if self.visible && !gone && j.status == Status::Done
-            && (j.thumb.is_empty() || (matches!(j.kind, Kind::Video | Kind::Audio) && j.duration <= 0.))
+            && (j.thumb.is_empty() || (j.count == 0 && matches!(j.kind, Kind::Video | Kind::Audio) && j.duration <= 0.))
             && !self.asked.contains(&j.id)
             && self.grab.as_ref().is_some_and(|g| self.thumbs.backfill(g, j.id, &self.wake))
         {
@@ -376,7 +409,7 @@ impl DownloadsPage {
             let b = rect(end + 3. + i as f32 * 26., r.cy() - 13., 26., 26.);
             let tint = match action {
                 Action::Stop => th.c(rgb(0xF0B24A)),
-                Action::Retry | Action::Open => color,
+                Action::Retry | Action::Open | Action::Versions => color,
                 _ => th.dim,
             };
             let button = circle_button_in(ui, th, mix(key, 10 + i as u64), b, icon, 11., tint);
@@ -397,6 +430,11 @@ impl DownloadsPage {
                         }
                     }
                     Action::Retry => g.retry(j.id, cx.settings),
+                    Action::Versions => {
+                        self.keyboard(ui, cx, false);
+                        self.sources = Some(sources::Picker::start(&j.url, self.wake.clone()));
+                        return;
+                    }
                     Action::Remove => {
                         g.dismiss(j.id);
                         self.clipboard = None;
@@ -409,6 +447,21 @@ impl DownloadsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setup_reports_the_tool_and_its_actual_progress() {
+        use pixo_tools::heavy::{Step, Tool};
+        let mut page = DownloadsPage::sample();
+        let job = &mut page.snap.jobs[0];
+        job.status = Status::Running;
+        job.state.stage = Stage::Tools(Tool::Ffmpeg, Step::Downloading);
+        job.state.done = 32 * 1024 * 1024;
+        job.state.total = 64 * 1024 * 1024;
+        let s = Settings::default();
+        let line = detail(job, &s);
+        assert!(line.contains("FFmpeg") && line.contains("50%") && line.contains("32"));
+        job.state.total = -1;
+        assert!(detail(job, &s).contains("32"));
+    }
     #[test]
     fn modes_cycle_both_ways() {
         let mut settings = Settings::default();
@@ -428,6 +481,24 @@ mod tests {
         assert_eq!(settings.dl_kind, "audio");
         assert_eq!(settings.dl_audio, "m4a");
     }
+    #[test]
+    fn music_jobs_show_the_active_step_and_song_count() {
+        let mut page = DownloadsPage::sample();
+        let job = &mut page.snap.jobs[0];
+        let settings = Settings::default();
+        job.kind = Kind::Audio;
+        job.status = Status::Running;
+        job.state.stage = Stage::FindSong;
+        assert_eq!(detail(job, &settings), t("Finding a recording…"));
+        job.state.stage = Stage::TagSong;
+        assert_eq!(detail(job, &settings), t("Saving song details…"));
+        job.status = Status::Done;
+        job.count = 3;
+        assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Songs"))));
+        job.kind = Kind::Images;
+        assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Images"))));
+    }
+
     #[test]
     fn isolated_preview_and_progress() {
         let page = DownloadsPage::sample();

@@ -4,7 +4,7 @@
 //! `ensure_tool` when the user asks for something that needs the tool.
 
 use crate::hash::{hex, sha256_file};
-use crate::{lock, Cancel};
+use crate::Cancel;
 use pixo_core::http::{self, Request};
 use pixo_core::{log, log_err};
 use std::fs;
@@ -25,6 +25,7 @@ pub enum Tool {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Step {
+    Waiting,
     #[default]
     Checking,
     Downloading,
@@ -100,7 +101,8 @@ pub fn ffmpeg_dir() -> PathBuf {
 
 /// True when the tool is there. Instant (one look at the disk).
 pub fn is_ready(tool: Tool) -> bool {
-    fs::metadata(tool_path(tool)).is_ok_and(|m| m.is_file() && m.len() > 0)
+    let present = |p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
+    present(tool_path(tool)) && (tool != Tool::Ffmpeg || present(ffmpeg_dir().join("ffprobe.exe")))
 }
 
 /// The tool's path, fetched first when it's missing. BLOCKS (seconds to minutes: yt-dlp is about 20 MB, ffmpeg
@@ -114,7 +116,25 @@ pub fn ensure_tool(tool: Tool, progress: &mut dyn FnMut(&ToolProgress), cancel: 
 /// and then, as sites change). The one in place stays until the new one is whole and checked. BLOCKS.
 pub fn fetch_tool(tool: Tool, force: bool, progress: &mut dyn FnMut(&ToolProgress), cancel: &Cancel) -> Result<PathBuf, ToolError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _guard = lock(&ONE_AT_A_TIME);
+    // The staging directory is shared. A second job must be able to stop
+    // without waiting for a large archive to finish on another thread.
+    let mut notified = false;
+    let _guard = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ToolError::Cancelled);
+        }
+        match ONE_AT_A_TIME.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if !notified {
+                    progress(&ToolProgress { tool, step: Step::Waiting, ..Default::default() });
+                    notified = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    };
     let path = tool_path(tool);
     if !force && is_ready(tool) {
         return Ok(path);
@@ -188,11 +208,11 @@ fn quickjs_asset(release_json: &str) -> Option<(String, String)> {
 
 fn download_checked(tool: Tool, url: &str, sum: &str, dest: &Path, progress: &mut dyn FnMut(&ToolProgress), cancel: &Cancel) -> Result<(), ToolError> {
     let stopped = || cancel.load(Ordering::Relaxed);
-    let mut last = 0u64;
+    let mut last = None::<std::time::Instant>;
     http::download(url, dest, &mut |done, total| {
-        // (a report every 256 KB is plenty)
-        if done - last >= 256 * 1024 || Some(done) == total {
-            last = done;
+        // Show the first bytes even on slow links, then at most five updates/second.
+        if last.is_none_or(|at| at.elapsed().as_millis() >= 200) || Some(done) == total {
+            last = Some(std::time::Instant::now());
             progress(&ToolProgress { tool, step: Step::Downloading, done, total });
         }
         !stopped()
@@ -248,8 +268,8 @@ fn fetch(tool: Tool, staging: &Path, progress: &mut dyn FnMut(&ToolProgress), ca
         reader.extract(e, &mut out, &stopped).map_err(unzip_error)?;
     }
     drop(reader);
-    if !fresh.join("ffmpeg.exe").is_file() {
-        return Err(ToolError::Failed("The ffmpeg download has no ffmpeg in it".into()));
+    if !fresh.join("ffmpeg.exe").is_file() || !fresh.join("ffprobe.exe").is_file() {
+        return Err(ToolError::Failed("The FFmpeg download is incomplete".into()));
     }
     let dir = ffmpeg_dir();
     let old = staging.join("ffmpeg.old");

@@ -13,6 +13,80 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
 
+/// One receiver per recognition result. Changing the song drops the old
+/// receiver, so a late response cannot replace the current cover.
+#[derive(Default)]
+pub struct CoverRequest {
+    url: String,
+    pending: Option<mpsc::Receiver<Vec<u8>>>,
+}
+
+pub enum CoverUpdate {
+    Unchanged,
+    Clear,
+    Ready(Vec<u8>),
+}
+
+impl CoverRequest {
+    pub fn poll(&mut self, url: Option<&str>, wake: &Wake) -> CoverUpdate {
+        let url = url.unwrap_or_default();
+        if url != self.url {
+            self.pending = None;
+            self.url = url.to_owned();
+            if !url.is_empty() {
+                let (tx, rx) = mpsc::channel();
+                let (url, wake) = (self.url.clone(), wake.clone());
+                let worker = std::thread::Builder::new().name("pixo-song-cover".into()).spawn(move || {
+                    let mut bytes = Vec::new();
+                    let mut too_large = false;
+                    let result = http::send_stream(&http::Request::get(&url).timeout(8000), &mut |chunk| {
+                        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                            too_large = true;
+                            return false;
+                        }
+                        bytes.extend_from_slice(chunk);
+                        true
+                    });
+                    if !too_large && result.is_ok_and(|r| r.ok()) && !bytes.is_empty() && tx.send(bytes).is_ok() {
+                        wake();
+                    }
+                });
+                if worker.is_ok() {
+                    self.pending = Some(rx);
+                }
+            }
+            return CoverUpdate::Clear;
+        }
+        let Some(rx) = &self.pending else { return CoverUpdate::Unchanged };
+        match rx.try_recv() {
+            Ok(bytes) => {
+                self.pending = None;
+                CoverUpdate::Ready(bytes)
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                CoverUpdate::Clear
+            }
+            Err(mpsc::TryRecvError::Empty) => CoverUpdate::Unchanged,
+        }
+    }
+}
+
+#[test]
+fn cover_is_consumed_once_and_late_results_cannot_return() {
+    let wake: Wake = Arc::new(|| {});
+    let (tx, rx) = mpsc::channel();
+    let mut cover = CoverRequest { url: "first".into(), pending: Some(rx) };
+    assert!(matches!(cover.poll(None, &wake), CoverUpdate::Clear));
+    assert!(tx.send(vec![1, 2]).is_err());
+    let (tx, rx) = mpsc::channel();
+    cover = CoverRequest { url: "second".into(), pending: Some(rx) };
+    tx.send(vec![3, 4]).unwrap();
+    assert!(matches!(cover.poll(Some("second"), &wake), CoverUpdate::Ready(v) if v == [3, 4]));
+    assert!(matches!(cover.poll(Some("second"), &wake), CoverUpdate::Unchanged));
+    assert!(matches!(cover.poll(None, &wake), CoverUpdate::Clear));
+}
+
 /// Where the sound comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Source {

@@ -169,7 +169,7 @@ struct Shared {
 }
 
 struct Front {
-    snap: Snapshot,
+    snap: Arc<Snapshot>,
     /// Buttons pressed that the worker hasn't got to yet: until it has, what the UI showed at the press (playing
     /// or not, the position sought) stands.
     pending: u32,
@@ -184,7 +184,7 @@ impl Media {
     /// changed in a way worth drawing. With `link`, the extension's browser tabs join the players. Instant.
     pub fn start(wake: Wake, link: Option<WebLink>) -> Media {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { front: Mutex::new(Front { snap: Snapshot::default(), pending: 0 }), cover_lookup: AtomicBool::new(true) });
+        let shared = Arc::new(Shared { front: Mutex::new(Front { snap: Arc::default(), pending: 0 }), cover_lookup: AtomicBool::new(true) });
         if let Some(link) = &link {
             let tx = tx.clone();
             link.hook(Arc::new(move || {
@@ -199,8 +199,8 @@ impl Media {
         Media(Arc::new(Handle { shared, tx }))
     }
 
-    /// Everything about what's playing. Instant (a copy made under a short lock; the covers are shared, not copied).
-    pub fn snapshot(&self) -> Snapshot {
+    /// Readers share one immutable player list until the worker publishes a change.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
         lock(&self.0.shared.front).snap.clone()
     }
 
@@ -225,9 +225,10 @@ impl Media {
             if f.snap.current.is_none() {
                 return false;
             }
-            f.snap.position = f.snap.position_now();
-            f.snap.position_at = f.snap.position_at.map(|_| Instant::now());
-            f.snap.playing = playing;
+            let snap = Arc::make_mut(&mut f.snap);
+            snap.position = snap.position_now();
+            snap.position_at = snap.position_at.map(|_| Instant::now());
+            snap.playing = playing;
             f.pending += 1;
         }
         self.send(Msg::Play(playing))
@@ -258,8 +259,9 @@ impl Media {
                 return false;
             }
             let to = if f.snap.duration.is_zero() { to } else { to.min(f.snap.duration) };
-            f.snap.position = to;
-            f.snap.position_at = Some(Instant::now());
+            let snap = Arc::make_mut(&mut f.snap);
+            snap.position = to;
+            snap.position_at = Some(Instant::now());
             f.pending += 1;
         }
         self.send(Msg::Seek(to))
@@ -536,6 +538,45 @@ fn choose(all: &[Candidate], chosen: Option<u32>, front: Option<u32>, hold: bool
     playing.or(front).or(open(system)).or_else(|| all.iter().find(|c| !c.web)).or(all.first()).map(|c| c.id)
 }
 
+type SharedArt = (Arc<Vec<u8>>, ArtInfo);
+
+/// Album lookups vary in size. Count the retained allocation, including spare
+/// capacity, and evict the least recently used covers one at a time.
+#[derive(Default)]
+struct CoverCache {
+    entries: HashMap<String, (Option<SharedArt>, Instant)>,
+}
+
+impl CoverCache {
+    fn get(&mut self, key: &str) -> Option<Option<SharedArt>> {
+        let (art, used) = self.entries.get_mut(key)?;
+        *used = Instant::now();
+        Some(art.clone())
+    }
+
+    fn insert(&mut self, key: String, art: Option<Art>, budget: usize) {
+        let size = |art: &Option<SharedArt>| art.as_ref().map_or(0, |(bytes, _)| bytes.capacity());
+        let art = art.map(|(mut bytes, info)| {
+            if bytes.capacity() > budget {
+                bytes.shrink_to_fit();
+            }
+            (Arc::new(bytes), info)
+        });
+        if size(&art) > budget {
+            return;
+        }
+        self.entries.remove(&key);
+        let mut bytes = size(&art) + self.entries.values().map(|(a, _)| size(a)).sum::<usize>();
+        while self.entries.len() >= 200 || bytes > budget {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone()) else { break };
+            if let Some((old, _)) = self.entries.remove(&oldest) {
+                bytes -= size(&old);
+            }
+        }
+        self.entries.insert(key, (art, Instant::now()));
+    }
+}
+
 struct Worker {
     shared: Arc<Shared>,
     wake: Wake,
@@ -556,7 +597,7 @@ struct Worker {
     shown: (String, String),
     track_serial: u64,
     /// Covers looked up by name this session (a miss too), and the lookups under way.
-    covers: HashMap<String, Option<(Arc<Vec<u8>>, ArtInfo)>>,
+    covers: CoverCache,
     asking: HashSet<String>,
     /// The latest place asked for, and how many asks it stands for.
     seek: Option<Duration>,
@@ -586,7 +627,7 @@ impl Worker {
             quiet_until: Instant::now() + Duration::from_secs(3600),
             shown: Default::default(),
             track_serial: 0,
-            covers: HashMap::new(),
+            covers: CoverCache::default(),
             asking: HashSet::new(),
             seek: None,
             seeks: 0,
@@ -886,14 +927,16 @@ impl Worker {
         let (a, t) = (tidy::key(&p.artist), tidy::key(&p.title));
         let wanted = self.shared.cover_lookup.load(Ordering::Relaxed) && a.chars().count() >= 2 && t.chars().count() >= 2;
         let key = if wanted { format!("{a}|{t}") } else { String::new() };
-        let found = self.covers.get(&key).cloned().flatten();
+        let cached = self.covers.get(&key);
+        let lookup = wanted && cached.is_none();
+        let found = cached.flatten();
         if p.art_from != key || p.art.is_some() != found.is_some() {
             let p = &mut self.players[i];
             p.art_from = key.clone();
             p.set_art(found, &mut self.art_serial);
             self.dirty = true;
         }
-        if wanted && !self.covers.contains_key(&key) && self.asking.insert(key.clone()) {
+        if lookup && self.asking.insert(key.clone()) {
             let (tx, title, artist) = (self.tx.clone(), self.players[i].title.clone(), self.players[i].artist.clone());
             let asked = std::thread::Builder::new().name("pixo-media-cover".into()).spawn(move || {
                 let art = look_up_cover(&title, &artist);
@@ -1174,10 +1217,7 @@ impl Worker {
                 self.asking.remove(&key);
                 // (no answer: not kept, so it's asked again the next time this song is in front)
                 if let Ok(found) = art {
-                    if self.covers.len() >= 200 {
-                        self.covers.clear();
-                    }
-                    self.covers.insert(key, found.map(|(b, info)| (Arc::new(b), info)));
+                    self.covers.insert(key, found, 8 << 20);
                     self.cover_for_front();
                 }
             }
@@ -1263,7 +1303,7 @@ impl Worker {
             if f.pending > 0 && f.snap.current == snap.current {
                 (snap.playing, snap.position, snap.position_at) = (f.snap.playing, f.snap.position, f.snap.position_at);
             }
-            f.snap = snap;
+            f.snap = Arc::new(snap);
         }
         if wake {
             (self.wake)();
@@ -1356,9 +1396,12 @@ fn thumbnail(props: &Props) -> Option<Vec<u8>> {
         let want = size - bytes.len() as u32;
         let got = wait!(Buffer::Create(want).and_then(|b| stream.ReadAsync(&b, want, InputStreamOptions::None)), 3000)?;
         let n = got.Length().ok().filter(|n| *n > 0)? as usize;
-        let mut piece = vec![0u8; n];
-        DataReader::FromBuffer(&got).and_then(|r| r.ReadBytes(&mut piece)).ok()?;
-        bytes.extend_from_slice(&piece);
+        if n > want as usize {
+            return None;
+        }
+        let start = bytes.len();
+        bytes.resize(start + n, 0);
+        DataReader::FromBuffer(&got).and_then(|r| r.ReadBytes(&mut bytes[start..])).ok()?;
     }
     Some(bytes)
 }
@@ -1400,6 +1443,43 @@ fn look_up_cover(title: &str, artist: &str) -> Result<Option<Art>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_cache_limits_retained_bytes_and_keeps_recent_hits_and_misses() {
+        let mut cache = CoverCache::default();
+        let cover = || Some((Vec::with_capacity(16), ArtInfo::default()));
+        cache.insert("first".into(), cover(), 32);
+        cache.insert("second".into(), cover(), 32);
+        cache.insert("absent".into(), None, 32);
+        cache.entries.get_mut("second").unwrap().1 -= Duration::from_secs(1);
+        assert!(cache.get("first").unwrap().is_some());
+        cache.insert("third".into(), cover(), 32);
+        cache.insert("oversize".into(), Some((vec![0; 33], ArtInfo::default())), 32);
+        assert!(cache.get("oversize").is_none());
+        assert!(cache.get("second").is_none());
+        assert!(cache.get("absent").unwrap().is_none());
+        assert!(cache.get("third").unwrap().is_some());
+        assert!(cache.get("first").unwrap().is_some());
+    }
+
+    #[test]
+    fn frames_share_media_until_playback_changes() {
+        let (tx, _rx) = mpsc::channel();
+        let snap = Arc::new(Snapshot { current: Some(7), title: "Track".into(), ..Snapshot::default() });
+        let shared = Arc::new(Shared {
+            front: Mutex::new(Front { snap, pending: 0 }),
+            cover_lookup: AtomicBool::new(false),
+        });
+        let media = Media(Arc::new(Handle { shared, tx }));
+        let paused = media.snapshot();
+        assert!(Arc::ptr_eq(&paused, &media.snapshot()));
+        assert!(media.set_playing(true));
+        let playing = media.snapshot();
+        assert!(!paused.playing && playing.playing);
+        assert!(media.seek(Duration::from_secs(9)));
+        assert_eq!(playing.position, Duration::ZERO);
+        assert_eq!(media.snapshot().position, Duration::from_secs(9));
+    }
 
     const SEC: i64 = 10_000_000;
 

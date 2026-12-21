@@ -1,13 +1,13 @@
 //! Home's top row: what's playing (the cover as a record, title, progress, the buttons), the call card that takes
 //! its place while you're on a call, the dots that say there's another card, and the "what's this song?" card.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use pixo_core::loc::t;
 use pixo_kit::theme::{NEON_CYAN, NEON_YELLOW};
 use pixo_kit::{accent_fill, circle_button, press_scale, slider, sys, Cmd, Cx, SliderLook, Theme};
-use pixo_media::songid::{FindState, SongMatch, Source};
+use pixo_media::songid::{CoverRequest, CoverUpdate, FindState, SongMatch, Source};
 use pixo_ui::{argb, id, mix, pt, rect, rgb, stop, Color, Cursor, Ease, Fit, Id, Image, Paint, Rect, Response, Stroke, TextStyle, Ui};
 
 use crate::looks::{level_slider, Look};
@@ -46,9 +46,8 @@ pub(crate) struct Song {
     pub shown: bool,
     /// A state to show without a finder (screenshots).
     pub sample: Option<FindState>,
-    /// The found song's cover, fetched in the background: (its address, the bytes once they're in).
-    pub cover: Arc<Mutex<(String, Option<Vec<u8>>)>>,
-    pub pic: Pic,
+    pub cover: CoverRequest,
+    pub pic: Option<Image>,
     last_source: Source,
     last_state: u8,
 }
@@ -139,7 +138,7 @@ impl HomePage {
                 if let Some(s) = &self.svc {
                     s.media.select(pid);
                 }
-                self.s.media.current = Some(pid);
+                Arc::make_mut(&mut self.s.media).current = Some(pid);
             }
         }
         self.flip = (now, dir as f32);
@@ -292,9 +291,10 @@ impl HomePage {
         let next = path_button(ui, th, id("home.next"), r_next, NEXT, 17.0, ink, has && m.can_next, false);
         ui.tip(&next, r_next, &t("Next track"));
         if play.clicked {
-            self.s.media.playing = !m.playing;
             if let Some(s) = &self.svc {
                 s.media.toggle_play_pause();
+            } else {
+                Arc::make_mut(&mut self.s.media).playing = !m.playing;
             }
         }
         if let Some(s) = &self.svc {
@@ -558,33 +558,8 @@ impl HomePage {
         }
         self.song.shown = false;
         self.song.sample = None;
-    }
-
-    fn fetch_cover(&mut self, url: &str) {
-        let slot = self.song.cover.clone();
-        {
-            let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
-            if g.0 == url {
-                return;
-            }
-            *g = (url.to_string(), None);
-        }
-        let (url, wake) = (url.to_string(), self.wake.clone());
-        let spawned = std::thread::Builder::new().name("pixo-home-cover".into()).spawn(move || {
-            if let Ok(res) = pixo_core::http::get(&url) {
-                if res.ok() {
-                    let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.0 == url {
-                        g.1 = Some(res.body.clone());
-                        drop(g);
-                        wake();
-                    }
-                }
-            }
-        });
-        if spawned.is_err() {
-            pixo_core::log!("home: no thread for the cover");
-        }
+        self.song.cover = CoverRequest::default();
+        self.song.pic = None;
     }
 
     fn draw_song(&mut self, ui: &mut Ui, cx: &mut Cx, row: Rect) {
@@ -637,17 +612,17 @@ impl HomePage {
             }
             FindState::Found(m) => {
                 let m: &SongMatch = m;
-                if let Some(u) = &m.cover_url {
-                    if self.svc.is_some() {
-                        self.fetch_cover(u);
+                if self.svc.is_some() {
+                    match self.song.cover.poll(m.cover_url.as_deref(), &self.wake) {
+                        CoverUpdate::Clear => self.song.pic = None,
+                        CoverUpdate::Ready(bytes) => self.song.pic = ui.cv.g.image_from_bytes(&bytes, 256),
+                        CoverUpdate::Unchanged => {}
                     }
                 }
-                let bytes = self.song.cover.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
-                let serial = bytes.as_ref().map(|b| b.len() as u64 + 1).unwrap_or(0);
                 let rad = th.radius(14.0);
                 ui.cv.fill_rrect(art, rad, th.c(rgb(0x1E1E21)));
-                match self.song.pic.get(ui, serial, bytes.as_deref()).cloned() {
-                    Some(img) => ui.cv.image(&img, art, rad, 1.0, Fit::Cover),
+                match self.song.pic.as_ref() {
+                    Some(img) => ui.cv.image(img, art, rad, 1.0, Fit::Cover),
                     None => {
                         ui.cv.text("\u{E8D6}", art, &TextStyle::icon(22.0, th.faint));
                     }

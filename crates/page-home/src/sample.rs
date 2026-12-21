@@ -60,7 +60,7 @@ fn laptop() -> State {
     let pad = BtDevice { id: "bt2".into(), name: "Xbox Wireless Controller".into(), connected: false, category: "Input.Gaming".into(), ..Default::default() };
     let keys = BtDevice { id: "bt3".into(), name: "MX Keys Mini".into(), connected: true, category: "Input.Keyboard".into(), battery: Some(12), ..Default::default() };
     State {
-        media: playing(),
+        media: Arc::new(playing()),
         audio: Arc::new(audio()),
         power: PowerSnapshot { has_battery: true, percent: 78, on_battery: true, status: "On battery", mode: PowerMode::Balanced, time_left_secs: Some(4 * 3600 + 1200), watts: Some(9.4), ..Default::default() },
         brightness: BrightnessSnapshot { supported: true, level: 70 },
@@ -87,7 +87,7 @@ pub(crate) fn page(kind: Sample) -> HomePage {
     let origin = pt(60.0, 100.0);
     match kind {
         Sample::Idle => {
-            s.media = pixo_media::Snapshot { ready: true, ..Default::default() };
+            s.media = Arc::new(pixo_media::Snapshot { ready: true, ..Default::default() });
             s.app_volume = None;
             s.power = PowerSnapshot { status: "No battery", ..Default::default() };
             s.brightness = BrightnessSnapshot::default();
@@ -106,7 +106,7 @@ pub(crate) fn page(kind: Sample) -> HomePage {
             a.mic_muted = true;
             a.output_is_headphones = true;
             s.audio = Arc::new(a);
-            s.media.playing = false;
+            Arc::make_mut(&mut s.media).playing = false;
         }
         _ => {}
     }

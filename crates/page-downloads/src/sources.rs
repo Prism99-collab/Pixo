@@ -45,6 +45,7 @@ impl Hint {
 
 type Results = Result<Vec<Source>, &'static str>;
 pub(super) struct Picker {
+    original: String,
     cancel: Cancel,
     rx: Receiver<Results>,
     results: Option<Results>,
@@ -76,6 +77,7 @@ impl Picker {
             }
         };
         Self {
+            original: text.to_owned(),
             cancel,
             rx,
             results,
@@ -167,10 +169,14 @@ impl DownloadsPage {
                 .and_then(|g| g.start(&url, &settings))
                 .is_some()
             {
+                // Versions can also be opened from a failed history row.
+                // Don't discard a different link the user is still editing.
+                if self.draft == picker.original {
+                    self.draft.clear();
+                    self.hint = Hint::default();
+                }
                 self.sources = None;
                 self.offer = None;
-                self.draft.clear();
-                self.hint = Hint::default();
                 ui.st.scroll(id("dl.history")).jump(0.);
                 pixo_sound::play("Tap");
             } else {

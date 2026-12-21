@@ -27,6 +27,7 @@ pub struct Songs {
 struct Hit {
     url: String,
     title: String,
+    credit: String,
     seconds: f64,
 }
 
@@ -120,21 +121,26 @@ fn spotify_target(link: &Link, cancel: &Cancel) -> Result<(String, String), Stri
 }
 
 /// The songs of a Spotify page, from the public player Spotify gives every site (no account).
-fn spotify(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
+pub(super) fn spotify(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
     let (kind, id) = spotify_target(link, cancel)?;
     let html = get(&format!("https://open.spotify.com/embed/{kind}/{id}"), cancel)?;
     spotify_songs(&html, &kind)
 }
 
 fn spotify_songs(html: &str, kind: &str) -> Result<Songs, String> {
-    const START: &str = "<script id=\"__NEXT_DATA__\" type=\"application/json\">";
-    let data = html.split_once(START).and_then(|(_, rest)| rest.split_once("</script>")).map(|(json, _)| json).ok_or("Spotify's page has changed: the songs couldn't be read")?;
+    let data = tags(html, &["script"]).find_map(|(at, tag)| {
+        if attr(tag, "id")? != "__NEXT_DATA__" { return None; }
+        html[at + tag.len()..].split_once("</script>").map(|(json, _)| json)
+    }).ok_or("Spotify's page has changed: the songs couldn't be read")?;
     let data: serde_json::Value = serde_json::from_str(data).map_err(|_| "Spotify's page couldn't be read")?;
     let e = &data["props"]["pageProps"]["state"]["data"]["entity"];
     let text = |v: &serde_json::Value| tidy_text(v.as_str().unwrap_or(""));
     let name = [&e["name"], &e["title"]].into_iter().map(text).find(|s| !s.is_empty()).unwrap_or_default();
     if kind == "track" {
-        let artist = e["artists"].as_array().into_iter().flatten().map(|a| text(&a["name"])).filter(|a| !a.is_empty()).collect::<Vec<_>>().join(", ");
+        let mut artist = e["artists"].as_array().into_iter().flatten().map(|a| text(&a["name"])).filter(|a| !a.is_empty()).collect::<Vec<_>>().join(", ");
+        if artist.is_empty() {
+            artist = text(&e["subtitle"]);
+        }
         if name.is_empty() {
             return Err("Spotify didn't say which song this is".into());
         }
@@ -264,77 +270,162 @@ fn words_of(title: &str) -> Vec<String> {
         Some((name, version)) if ["remaster", "version", "edit", "mix", "mono", "stereo", "from ", "demo", "bonus", "single"].iter().any(|w| version.contains(w)) => name.to_string(),
         _ => t,
     };
-    t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "feat" | "ft" | "the" | "a")).map(str::to_string).collect()
+    let words: Vec<_> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "feat" | "ft" | "the" | "a")).map(str::to_string).collect();
+    if words.is_empty() {
+        // Some tracks are entirely parenthesized, e.g. "(Intro)".
+        title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+    } else {
+        words
+    }
 }
 
-/// Whether a found title is the song wanted: most of its words are there.
+/// A typed search may contain artist and title in either order. Require each
+/// requested word, including repeats, before auto-selecting a recording.
 fn same_song(want: &str, got: &str) -> bool {
-    let (want, got) = (words_of(want), words_of(got));
+    let (want, mut remaining) = (words_of(want), words_of(got));
     if want.is_empty() {
         return false;
     }
-    let shared = want.iter().filter(|w| got.contains(w)).count();
-    shared * 10 >= want.len() * 7
+    for word in &want {
+        let Some(i) = remaining.iter().position(|w| w == word) else { return false };
+        remaining.swap_remove(i);
+    }
+    true
 }
 
 /// A different recording than the one wanted (live, a cover, a remix, sped up…), unless the wanted title says so.
 fn other_version(want: &str, got: &str) -> bool {
-    let (want, got) = (want.to_lowercase(), got.to_lowercase());
+    // Mark whole words only. An artist like Oliver is not a live performance.
+    let normalized = |s: &str| format!(" {} ", s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
+    let (want, got) = (normalized(want), normalized(got));
     ["live", "cover", "karaoke", "instrumental", "remix", "sped up", "speed up", "slowed", "reverb", "8d", "nightcore", "reaction", "acoustic", "mashup", "1 hour", "loop"]
         .iter()
-        .any(|w| got.contains(w) && !want.contains(w))
+        .any(|w| {
+            let marker = format!(" {w} ");
+            got.contains(&marker) != want.contains(&marker)
+        })
 }
 
-fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Vec<Hit> {
+fn check_stop(cancel: &Cancel) -> Result<(), GrabError> {
+    if is_cancelled(cancel) { Err(stopped()) } else { Ok(()) }
+}
+
+fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Result<Vec<Hit>, GrabError> {
+    check_stop(cancel)?;
     let mut cmd = Command::new(exe);
+    cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.args(["--ignore-config", "--flat-playlist", "--playlist-end", "6", "--dump-json", "--no-warnings", "--skip-download", "--socket-timeout", "10", "--retries", "2", "--", what]);
     let mut found = Vec::new();
-    let _ = run_program(&mut cmd, Some(Duration::from_secs(40)), cancel, &mut |line| {
+    let result = run_program(&mut cmd, Some(Duration::from_secs(40)), cancel, &mut |line| {
         let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else { return };
         let id = row["id"].as_str().unwrap_or("");
         let live = matches!(row["live_status"].as_str(), Some("is_live" | "is_upcoming"));
         if id.len() == 11 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) && !live {
             let title = tidy_text(row["title"].as_str().unwrap_or(""));
             if !title.is_empty() && found.len() < 6 {
-                found.push(Hit { url: format!("https://www.youtube.com/watch?v={id}"), title, seconds: row["duration"].as_f64().unwrap_or(0.) });
+                let credit = ["artist", "channel", "uploader"].iter()
+                    .filter_map(|key| row[*key].as_str()).find(|s| !s.trim().is_empty())
+                    .or_else(|| row["artists"].as_array()?.first()?.as_str()).unwrap_or("");
+                found.push(Hit { url: format!("https://www.youtube.com/watch?v={id}"), title, credit: tidy_text(credit), seconds: row["duration"].as_f64().unwrap_or(0.) });
             }
         }
     });
-    found
+    check_stop(cancel)?;
+    match result {
+        Ok(Ended::Cancelled) => Err(stopped()),
+        Ok(Ended::Exit(true)) => Ok(found),
+        _ if !found.is_empty() => Ok(found),
+        _ => Err(fail("YouTube search failed. Try again.")),
+    }
 }
 
-/// The best YouTube recording of a song: YouTube Music's own first, else the YouTube video closest in title and
-/// length. `None`: nothing like it.
-fn find(song: &Song, exe: &Path, cancel: &Cancel) -> Option<Hit> {
+/// Both search providers must pass the same checks. A search ranking alone
+/// is never enough to label a recording with another service's metadata.
+fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
+    let artist = song.artist.split(',').next().unwrap_or("").trim();
+    let artist_words = words_of(artist);
+    let title_words = words_of(&song.title);
+    let rank = |hit: &Hit| -> Option<(bool, u64)> {
+        let bare_title = hit.title.split_once(" - ")
+            .filter(|(prefix, _)| !artist_words.is_empty() &&
+                (words_of(prefix) == artist_words || words_of(prefix) == words_of(&song.artist)))
+            .map_or(hit.title.as_str(), |(_, title)| title);
+        if other_version(&song.title, bare_title) {
+            return None;
+        }
+        let title = words_of(bare_title);
+        let mut credit = words_of(&hit.credit);
+        if let Some(last) = credit.last_mut() {
+            *last = last.trim_end_matches("vevo").to_owned();
+        }
+        if artist_words.is_empty() {
+            // A typed query can include the artist even when the title doesn't.
+            if !same_song(&song.title, &hit.title) && !(title.iter().any(|w| title_words.contains(w))
+                && same_song(&song.title, &format!("{} {}", hit.credit.trim_end_matches(" - Topic"), hit.title))) {
+                return None;
+            }
+        } else {
+            let credited = |words: &[String]| words.windows(artist_words.len()).any(|w| w == artist_words);
+            if !credited(&credit) && bare_title == hit.title && (title == title_words || !credited(&title)) {
+                return None;
+            }
+            if title_words.is_empty() || title.is_empty() {
+                return None;
+            }
+            let start = title.windows(title_words.len()).position(|w| w == title_words)?;
+            // "Home" must not silently become "Coming Home" by the same artist.
+            let extras = title[..start].iter().chain(&title[start + title_words.len()..]);
+            for w in extras {
+                if !artist_words.contains(w) && !matches!(w.as_str(), "official" | "audio" | "video" | "music" | "lyric" | "lyrics" | "visualizer" | "hd" | "4k") {
+                    return None;
+                }
+            }
+        }
+        let distance = if song.seconds > 0. && hit.seconds > 0. {
+            let delta = (hit.seconds - song.seconds).abs();
+            if delta > (song.seconds * 0.15).clamp(6., 45.) {
+                return None;
+            }
+            (delta * 1000.) as u64
+        } else {
+            u64::MAX
+        };
+        Some((title != title_words, distance))
+    };
+    results.into_iter().filter_map(|hit| rank(&hit).map(|key| (key, hit))).min_by_key(|(key, _)| *key).map(|(_, hit)| hit)
+}
+
+fn find(song: &Song, exe: &Path, cancel: &Cancel) -> Result<Option<Hit>, GrabError> {
     let artist = song.artist.split(',').next().unwrap_or("").trim();
     let words = if artist.is_empty() { song.title.clone() } else { format!("{artist} {}", song.title) };
-    let music = hits(exe, &format!("https://music.youtube.com/search?q={}#songs", http::url_encode(&words)), cancel);
-    if let Some(hit) = music.iter().find(|h| same_song(&song.title, &h.title) && !other_version(&song.title, &h.title)) {
-        return Some(hit.clone());
+    // The flat Music results often omit both artist and duration. For a
+    // catalog track try ordinary results with verifiable credits first.
+    let videos = format!("ytsearch6:{words} audio");
+    let music = format!("https://music.youtube.com/search?q={}#songs", http::url_encode(&words));
+    let (first, second) = if artist.is_empty() { (music, videos) } else { (videos, music) };
+    match hits(exe, &first, cancel) {
+        Err(e) if e.cancelled => return Err(e),
+        Ok(candidates) => {
+            if let Some(hit) = best_hit(song, candidates) {
+                return Ok(Some(hit));
+            }
+        }
+        Err(_) => {}
     }
-    if is_cancelled(cancel) {
-        return None;
-    }
-    let videos = hits(exe, &format!("ytsearch6:{words} audio"), cancel);
-    let off_by = |h: &Hit| if song.seconds > 0. && h.seconds > 0. { (h.seconds - song.seconds).abs() } else { 20. };
-    videos
-        .iter()
-        .filter(|h| same_song(&song.title, &h.title) && !other_version(&song.title, &h.title) && off_by(h) <= 45.)
-        .min_by(|a, b| off_by(a).total_cmp(&off_by(b)))
-        .or_else(|| music.first())
-        .cloned()
+    Ok(best_hit(song, hits(exe, &second, cancel)?))
 }
 
 // ───────────────────────────── saving ─────────────────────────────
 
 /// The saved file renamed "Artist - Title" and tagged with the song's own names (what YouTube called it is no
 /// song's name). Gives where it ends up.
-fn tag(path: &Path, song: &Song) -> PathBuf {
-    let (Some(dir), ext) = (path.parent(), extension(&path.to_string_lossy()).to_string()) else { return path.to_path_buf() };
+fn tag(path: &Path, song: &Song, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+    check_stop(cancel)?;
+    let Some(dir) = path.parent() else { return Ok(path.to_path_buf()) };
+    let ext = extension(&path.to_string_lossy()).to_string();
     let artist = song.artist.trim();
     let name = if artist.is_empty() { song.title.clone() } else { format!("{artist} - {}", song.title) };
     let want = safe_name(&name) + &ext;
-    let tagged = free(dir, &format!("{}.tagging{ext}", safe_name(&name)));
     let ffmpeg = heavy::ffmpeg_dir().join("ffmpeg.exe");
     let mut cmd = Command::new(&ffmpeg);
     cmd.args(["-v", "error", "-y", "-i"]).arg(path).args(["-map", "0", "-c", "copy", "-id3v2_version", "3"]);
@@ -343,22 +434,62 @@ fn tag(path: &Path, song: &Song) -> PathBuf {
             cmd.arg("-metadata").arg(format!("{key}={value}"));
         }
     }
-    cmd.arg(&tagged);
-    let ok = !song.title.is_empty() && matches!(run_program(&mut cmd, Some(Duration::from_secs(60)), &new_cancel(), &mut |_| {}), Ok(Ended::Exit(true))) && tagged.is_file();
-    let from = if ok && fs::remove_file(path).is_ok() { tagged } else {
-        let _ = fs::remove_file(&tagged);
-        path.to_path_buf()
+    if !song.title.is_empty() {
+        write_tags(path, &ext, cancel, |tmp, flag| {
+            cmd.arg(tmp);
+            run_program(&mut cmd, Some(Duration::from_secs(60)), flag, &mut |_| {})
+        })?;
+    }
+    check_stop(cancel)?;
+    if path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&want)) {
+        return Ok(path.to_path_buf());
+    }
+    let to = free(dir, &want);
+    // Another job can finish the same song between free() and the move.
+    // MoveFileW fails if that name was just claimed.
+    let moved = unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileW(
+            &windows_core::HSTRING::from(path.as_os_str()),
+            &windows_core::HSTRING::from(to.as_os_str()),
+        )
     };
-    let to = if from.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&want)) { from.clone() } else { free(dir, &want) };
-    if from != to && fs::rename(&from, &to).is_ok() { to } else { from }
+    Ok(if moved.is_ok() { to } else { path.to_path_buf() })
+}
+
+/// Only replace the complete download after FFmpeg has finished successfully.
+/// A Stop, timeout or failed write must leave the playable original intact.
+fn write_tags(
+    path: &Path,
+    ext: &str,
+    cancel: &Cancel,
+    run: impl FnOnce(&Path, &Cancel) -> std::io::Result<Ended>,
+) -> Result<(), GrabError> {
+    check_stop(cancel)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(".pixo-tag-{}-{}{ext}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    if File::create_new(&tmp).is_err() {
+        return Ok(());
+    }
+    let result = run(&tmp, cancel);
+    let cancelled = is_cancelled(cancel) || matches!(result, Ok(Ended::Cancelled));
+    let ready = !cancelled && matches!(result, Ok(Ended::Exit(true))) && tmp.metadata().is_ok_and(|m| m.len() > 0);
+    if !ready || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    if cancelled { Err(stopped()) } else { Ok(()) }
 }
 
 /// Finds, saves and tags every song a music service's link holds (a list goes into a folder named after it).
 pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
-    ensure_tools(st, report, cancel)?;
+    check_stop(cancel)?;
     st.stage = Stage::Read;
     report(st);
     let songs = songs_of(link, cancel).map_err(|e| if is_cancelled(cancel) { stopped() } else { fail(e) })?;
+    check_stop(cancel)?;
+    // Resolve the link first. Invalid/private links must not start a large
+    // tool installation, and the user should see the song during setup.
+    st.title = songs.name.clone();
+    prepare_tools(&[Tool::YtDlp], st, report, cancel)?;
     let exe = heavy::tool_path(Tool::YtDlp);
     let mut o = o.clone();
     o.playlist = false;
@@ -368,31 +499,57 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
     }
     let total = songs.list.len();
     let (mut saved, mut missed, mut last) = (0, 0, None);
+    let mut saved_bytes = 0i64;
+    let mut prepared = false;
     for (i, song) in songs.list.iter().enumerate() {
-        if is_cancelled(cancel) {
-            return Err(stopped());
-        }
+        check_stop(cancel)?;
         let label = if song.artist.is_empty() { song.title.clone() } else { format!("{} – {}", song.artist, song.title) };
         let label = if songs.single { label } else { format!("{} · {}/{total} · {label}", songs.name, i + 1) };
-        (st.stage, st.title, st.done, st.total) = (Stage::Read, label.clone(), -1, -1);
+        *st = State { stage: Stage::FindSong, title: label.clone(), files: saved, ..State::default() };
         report(st);
-        let Some(hit) = find(song, &exe, cancel) else {
-            missed += 1;
-            log!("grab: no recording found for a song ({}/{total})", i + 1);
-            continue;
+        let search = find(song, &exe, cancel);
+        check_stop(cancel)?;
+        let hit = match search {
+            Ok(Some(hit)) => hit,
+            Err(e) if e.cancelled || songs.single => return Err(e),
+            Ok(None) if songs.single => return Err(fail("No matching recording found. Try another title or a direct audio link.")),
+            _ => {
+                missed += 1;
+                log!("grab: no recording found for a song ({}/{total})", i + 1);
+                continue;
+            }
         };
         // a song typed in words is named after what was found
         let song = if song.artist.is_empty() && song.album.is_empty() { Song { title: clean_title(&hit.title), ..song.clone() } } else { song.clone() };
+        if !prepared {
+            prepare_tools(&[Tool::Ffmpeg, Tool::QuickJs], st, report, cancel)?;
+            prepared = true;
+        }
         st.stage = Stage::None;
-        match media(&hit.url, &o, true, st, &mut *report, cancel) {
+        match media_prepared(&hit.url, &o, true, st, &mut *report, cancel) {
             Ok(path) => {
-                let path = if songs.single && song.artist.is_empty() { path } else { tag(&path, &song) };
+                check_stop(cancel)?;
+                if !path.is_file() || path.parent() != Some(o.folder.as_path()) {
+                    return Err(fail("The download didn't finish"));
+                }
+                let path = if songs.single && song.artist.is_empty() {
+                    path
+                } else {
+                    st.stage = Stage::TagSong;
+                    st.title.clone_from(&label);
+                    report(st);
+                    tag(&path, &song, cancel)?
+                };
+                if !songs.single {
+                    saved_bytes = saved_bytes.saturating_add(path.metadata().map_or(0, |m| m.len() as i64));
+                }
                 st.file = path.to_string_lossy().into_owned();
                 st.title = label;
                 saved += 1;
+                st.files = saved;
                 last = Some(path);
             }
-            Err(e) if is_cancelled(cancel) => return Err(e),
+            Err(e) if e.cancelled || is_cancelled(cancel) => return Err(stopped()),
             Err(e) => {
                 missed += 1;
                 log!("grab: a song wasn't saved ({}/{total}): {}", i + 1, e.message);
@@ -403,6 +560,7 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
         }
         report(st);
     }
+    check_stop(cancel)?;
     st.stage = Stage::None;
     if songs.single {
         return last.ok_or_else(|| fail("This song wasn't found on YouTube"));
@@ -410,8 +568,12 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
     if saved == 0 {
         return Err(fail("None of these songs were found on YouTube"));
     }
-    st.files = saved;
-    st.title = if missed == 0 { format!("{} · {saved} songs", songs.name) } else { format!("{} · {saved} songs ({missed} not found)", songs.name) };
+    let mut title = songs.name;
+    if missed > 0 {
+        title.push_str(" · ");
+        title.push_str(&pixo_core::loc::fmt("{0} skipped", &[&missed]));
+    }
+    *st = State { title, files: saved, done: saved_bytes, total: saved_bytes, file: o.folder.to_string_lossy().into_owned(), ..State::default() };
     report(st);
     Ok(o.folder)
 }
@@ -436,6 +598,158 @@ mod tests {
         assert!(!same_song("Never Gonna Give You Up", "Together Forever"));
         assert!(other_version("Housewife", "Housewife (Live at Wembley)") && !other_version("Housewife (Live)", "Housewife (Live)"));
         assert!(other_version("Song", "Song (sped up)") && !other_version("Song", "Song (Official Audio)"));
+    }
+
+    #[test]
+    fn automatic_matches_require_a_recording_not_just_a_search_result() {
+        let song = Song { title: "Home".into(), artist: "Oliver Lane".into(), seconds: 205., ..Song::default() };
+        let hit = |title: &str, credit: &str, seconds| Hit { title: title.into(), credit: credit.into(), seconds, url: String::new() };
+        let wrong = vec![
+            hit("Unrelated", "Oliver Lane", 205.),
+            hit("Home", "Another artist", 205.),
+            hit("Home", "", 205.),
+            hit("Coming Home", "Oliver Lane", 205.),
+            hit("Home (Live)", "Oliver Lane", 205.),
+            hit("Home (Remix)", "Oliver Lane", 205.),
+            hit("Home", "Oliver Lane", 420.),
+        ];
+        assert!(best_hit(&song, wrong).is_none());
+        let exact = hit("Oliver Lane - Home (Official Audio)", "Label", 205.);
+        let loose = hit("Home", "Oliver Lane - Topic", 213.);
+        assert_eq!(best_hit(&song, vec![loose, exact.clone()]), Some(exact));
+        let live = Song { title: "Home (Live)".into(), ..song };
+        assert!(best_hit(&live, vec![hit("Home", "Oliver Lane", 205.)]).is_none());
+        assert!(best_hit(&live, vec![hit("Home (Live)", "Oliver Lane", 205.)]).is_some());
+        let typed = Song { title: "Oliver Lane Home".into(), ..Song::default() };
+        assert!(best_hit(&typed, vec![hit("Home", "Oliver Lane - Topic", 0.)]).is_some());
+        assert!(best_hit(&typed, vec![hit("Other Song", "Oliver Lane", 0.)]).is_none());
+        assert!(!same_song("Go Go Go", "Go"));
+    }
+
+    #[test]
+    fn stop_before_search_and_during_tagging_preserves_original() {
+        let dir = crate::test_dir("music-stop");
+        let path = dir.join("song.mp3");
+        fs::write(&path, b"original").unwrap();
+        let cancel = new_cancel();
+        let result = write_tags(&path, ".mp3", &cancel, |tmp, flag| {
+            assert!(Arc::ptr_eq(flag, &cancel));
+            fs::write(tmp, b"partial")?;
+            cancel.store(true, Ordering::Relaxed);
+            Ok(Ended::Exit(true)) // Stop races with FFmpeg's successful exit.
+        });
+        assert!(result.unwrap_err().cancelled);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(find(&Song::default(), Path::new("no-such.exe"), &cancel).unwrap_err().cancelled);
+        assert!(tag(&path, &Song::default(), &cancel).unwrap_err().cancelled);
+    }
+
+    #[test]
+    fn failed_tags_never_replace_the_audio() {
+        let dir = crate::test_dir("music-tag");
+        let path = dir.join("song.flac");
+        fs::write(&path, b"original").unwrap();
+        for outcome in [Ended::TimedOut, Ended::Exit(false), Ended::Exit(true)] {
+            write_tags(&path, ".flac", &new_cancel(), |tmp, _| {
+                if !matches!(outcome, Ended::Exit(true)) {
+                    fs::write(tmp, b"partial")?;
+                }
+                Ok(outcome)
+            }).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+        }
+        write_tags(&path, ".flac", &new_cancel(), |tmp, _| {
+            fs::write(tmp, b"complete")?;
+            Ok(Ended::Exit(true))
+        }).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg on PATH, generates local silent audio only"]
+    fn cancel_active_ffmpeg_write() {
+        let dir = crate::test_dir("music-ffmpeg-stop");
+        let path = dir.join("song.wav");
+        fs::write(&path, b"original").unwrap();
+        let cancel = new_cancel();
+        let started = Instant::now();
+        let result = write_tags(&path, ".wav", &cancel, |tmp, flag| {
+            let mut cmd = Command::new("ffmpeg.exe");
+            cmd.args(["-v", "error", "-y", "-re", "-f", "lavfi", "-i", "anullsrc", "-t", "30", "-progress", "pipe:1"]).arg(tmp);
+            run_program(&mut cmd, Some(Duration::from_secs(8)), flag, &mut |line| {
+                if line.starts_with("progress=") {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+        });
+        assert!(result.unwrap_err().cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn music_folders_stay_audio_after_restarting() {
+        let dir = crate::test_dir("music-album");
+        assert_eq!(kind_of(&dir, Mode::Audio), Kind::Audio);
+        assert_eq!(kind_of(&dir, Mode::Images), Kind::Images);
+        let old = Saved { kind: "images".into(), mode: "audio".into(), url: "https://example.org/album".into(),
+            status: "done".into(), count: 5, duration: 121., ..Saved::default() };
+        let job = old.into_job().unwrap();
+        assert_eq!((job.kind, job.count, job.duration), (Kind::Audio, 5, -1.));
+        assert_eq!(Saved::of(&job).into_job().unwrap().kind, Kind::Audio);
+    }
+
+    #[test]
+    fn playlist_search_credit_and_flexible_track_embed() {
+        let html = r#"<script type="application/json" nonce="abc" id='__NEXT_DATA__'>
+            {"props":{"pageProps":{"state":{"data":{"entity":{"title":"Night Drive","subtitle":"Lumen Coast, Lex","duration":198000}}}}}}
+        </script>"#;
+        let song = spotify_songs(html, "track").unwrap().list.remove(0);
+        assert_eq!(song.artist, "Lumen Coast, Lex");
+        let hit = |title: &str| Hit { title: title.into(), credit: "Label".into(), seconds: 198., url: "test".into() };
+        assert!(best_hit(&song, vec![hit("Lumen Coast & Lex - Night Drive (Official Audio)")]).is_some());
+        assert!(best_hit(&song, vec![hit("Lumen Coast & Lex - Night Drive (Karaoke)")]).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires isolated yt-dlp and ffmpeg, uses generated audio on localhost"]
+    fn local_recording_saves_and_tags() {
+        assert!(pixo_core::paths::is_test_copy() && tools_ready());
+        let folder = pixo_core::paths::data("music-export");
+        fs::create_dir_all(&folder).unwrap();
+        let silent = Command::new(heavy::tool_path(Tool::Ffmpeg))
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", "-f", "wav", "pipe:1"])
+            .output().unwrap();
+        assert!(silent.status.success());
+        let host = crate::grab::tests::serve(move |_, _| (200, vec![("Content-Type", "audio/wav".into())], silent.stdout.clone()));
+        let song = Song { title: "Night Drive".into(), artist: "Lumen Coast".into(), ..Song::default() };
+        let cancel = new_cancel();
+        for ext in ["mp3", "m4a"] {
+            let o = Options { folder: folder.clone(), mode: Mode::Audio, audio_format: ext.into(), ..Options::default() };
+            let path = media_prepared(&format!("{host}/sample.wav"), &o, true, &mut State::default(), &mut |_| {}, &cancel).unwrap();
+            let file = tag(&path, &song, &cancel).unwrap();
+            assert!(file.ends_with(format!("Lumen Coast - Night Drive.{ext}")));
+            let probe = Command::new(heavy::ffmpeg_dir().join("ffprobe.exe"))
+                .args(["-v", "error", "-show_entries", "format_tags=title,artist"]).arg(&file).output().unwrap();
+            let tags = String::from_utf8_lossy(&probe.stdout);
+            assert!(probe.status.success() && tags.contains("Night Drive") && tags.contains("Lumen Coast"), "{tags}");
+            fs::remove_file(&file).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "reads public Spotify and YouTube metadata with a preinstalled, isolated yt-dlp"]
+    fn public_spotify_recording_and_versions() {
+        assert!(pixo_core::paths::is_test_copy() && heavy::is_ready(Tool::YtDlp));
+        let url = "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT";
+        let cancel = new_cancel();
+        let songs = spotify(&Link::parse(url).unwrap(), &cancel).unwrap();
+        let hit = find(&songs.list[0], &heavy::tool_path(Tool::YtDlp), &cancel).unwrap().unwrap();
+        assert!(hit.title.contains("Never Gonna Give You Up"));
+        assert!(!spotify::matches_for(url, &cancel).unwrap().is_empty());
     }
 
     #[test]

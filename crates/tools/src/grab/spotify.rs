@@ -135,13 +135,28 @@ fn preview(link: &Link, cancel: &Cancel) -> Option<String> {
         .then(|| String::from_utf8_lossy(&body).into_owned())
 }
 
+/// Spotify's public track page can be an empty app shell. Use the same
+/// embedded player metadata as automatic downloads, then try Open Graph.
+fn track_query(link: &Link, cancel: &Cancel) -> Result<String, &'static str> {
+    if let Ok(songs) = music::spotify(link, cancel) {
+        if !songs.single {
+            return Err("Paste a single Spotify track link.");
+        }
+        if let Some(song) = songs.list.first().filter(|s| !s.artist.is_empty()) {
+            return Ok(format!("{} {}", song.artist, song.title));
+        }
+    }
+    if is_cancelled(cancel) { return Err("Cancelled"); }
+    let html = preview(link, cancel).ok_or("Could not reach Spotify. Try again.")?;
+    terms(&html, link.host() != "open.spotify.com")
+        .ok_or("Could not identify the song. Try a full track link.")
+}
+
 /// Blocking, run only on explicit request and off the UI thread.
 pub fn matches_for(text: &str, cancel: &Cancel) -> Result<Vec<Source>, &'static str> {
     let url = track_url(text).ok_or("Paste a single Spotify track link")?;
     let link = Link::parse(&url).ok_or("Invalid Spotify link")?;
-    let html = preview(&link, cancel).ok_or("Could not reach Spotify. Try again.")?;
-    let query = terms(&html, link.host() != "open.spotify.com")
-        .ok_or("Could not identify the song. Try a full track link.")?;
+    let query = track_query(&link, cancel)?;
     if is_cancelled(cancel) {
         return Err("Cancelled");
     }
@@ -151,6 +166,7 @@ pub fn matches_for(text: &str, cancel: &Cancel) -> Result<Vec<Source>, &'static 
         return Err("Cancelled");
     }
     let mut cmd = Command::new(exe);
+    cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.args([
         "--ignore-config",
         "--flat-playlist",
@@ -198,8 +214,7 @@ mod tests {
     #[ignore = "reads public track metadata from Spotify"]
     fn public_track_metadata() {
         let link = Link::parse("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT").unwrap();
-        let page = preview(&link, &new_cancel()).expect("Spotify track response");
-        let query = terms(&page, false).unwrap();
+        let query = track_query(&link, &new_cancel()).expect("Spotify track response");
         assert!(query.contains("Rick Astley") && query.contains("Never Gonna Give You Up"));
     }
     #[test]

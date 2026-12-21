@@ -322,11 +322,13 @@ impl DownloadsPage {
             });
         }
         if self.snap.running > 0 {
-            let summary = format!(
-                "{}  ·  {}/s",
-                grab::size_text(self.snap.bytes),
-                grab::size_text(self.snap.speed)
-            );
+            let summary = if self.snap.bytes <= 0. && self.snap.speed <= 0. {
+                pixo_core::loc::fmt("{0} downloading", &[&self.snap.running])
+            } else if self.snap.speed <= 0. {
+                grab::size_text(self.snap.bytes)
+            } else {
+                format!("{}  ·  {}/s", grab::size_text(self.snap.bytes), grab::size_text(self.snap.speed))
+            };
             ui.cv.text(
                 &summary,
                 rect(folder.right(), folder.y, r.w - folder.w, 23.),

@@ -161,8 +161,7 @@ pub struct MusicPage {
     pub(crate) find_open: bool,
     pub(crate) find_seen: u8,
     pub(crate) find_since: f64,
-    pub(crate) find_cover_url: String,
-    pub(crate) find_cover: Arc<Mutex<Option<(String, Vec<u8>)>>>,
+    pub(crate) find_cover: pixo_media::songid::CoverRequest,
     pub(crate) find_img: Option<Image>,
 
     // the record and the visualizer
@@ -240,8 +239,7 @@ impl MusicPage {
             find_open: false,
             find_seen: 0,
             find_since: 0.0,
-            find_cover_url: String::new(),
-            find_cover: Arc::default(),
+            find_cover: Default::default(),
             find_img: None,
             meter: Meter::default(),
             phase: 0.0,
@@ -343,11 +341,11 @@ impl MusicPage {
 
     // ───────────────────────────── what's playing ─────────────────────────────
 
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self) -> Arc<Snapshot> {
         match (&self.demo, &self.media) {
-            (Some(d), _) => d.snap.clone(),
+            (Some(d), _) => Arc::new(d.snap.clone()),
             (None, Some(m)) => m.snapshot(),
-            _ => Snapshot::default(),
+            _ => Arc::default(),
         }
     }
 
@@ -408,18 +406,27 @@ impl MusicPage {
             self.art_px = None;
             if let Some(bytes) = snap.art.as_ref().filter(|_| snap.has_session()) {
                 self.art = ui.cv.g.image_from_bytes(bytes, 512);
-                self.art_px = ui.cv.g.pixels_from_bytes(bytes, 192).map(|p| (p.width as usize, p.height as usize, p.bgra));
             } else if let Some(px) = self.demo.as_ref().and_then(|d| d.cover.as_ref()) {
                 self.art = ui.cv.g.image_from_bgra(240, 240, px);
-                self.art_px = Some((240, 240, px.clone()));
             }
-            self.soft_key = None;
+            // Keep the previous key until the comparison below so losing
+            // a cover also clears its old backdrop.
             if self.art.is_some() {
                 ui.tween_restart(id("music.cover.in"), 0.2);
             }
         }
-        // the soft background made from it: once per cover (or per change in Settings)
-        let want = (settings.music_cover_bg && self.art_px.is_some()).then_some((serial, settings.music_bg_blur));
+        // Decode the blur source only if the user wants a backdrop. Disabling
+        // it must drop both the bitmap and its CPU copy, even mid-track.
+        let want = (settings.music_cover_bg && self.art.is_some()).then_some((serial, settings.music_bg_blur));
+        if want.is_none() {
+            self.art_px = None;
+        } else if self.art_px.is_none() && self.soft_key != want {
+            self.art_px = if let Some(bytes) = snap.art.as_ref().filter(|_| snap.has_session()) {
+                ui.cv.g.pixels_from_bytes(bytes, 192).map(|p| (p.width as usize, p.height as usize, p.bgra))
+            } else {
+                self.demo.as_ref().and_then(|d| d.cover.as_ref()).map(|px| (240, 240, px.clone()))
+            };
+        }
         if want != self.soft_key {
             let fresh = self.soft_key.map(|k| k.0) != want.map(|k| k.0);
             self.soft_key = want;
@@ -1397,11 +1404,12 @@ impl Page for MusicPage {
     fn release_graphics(&mut self) {
         self.art_serial = None;
         self.art = None;
+        self.art_px = None;
         self.soft = None;
         self.soft_key = None;
         self.icons.clear();
         self.find_img = None;
-        self.find_cover_url.clear();
+        self.find_cover = Default::default();
     }
 
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {

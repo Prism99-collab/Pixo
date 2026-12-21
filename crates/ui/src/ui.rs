@@ -173,7 +173,7 @@ impl Default for Scroll {
 impl Scroll {
     // Wheel events add distance, not a fixed number of animation frames. A
     // reversal should begin at the visible position, not the end of the queue.
-    fn advance(&mut self, wheel: f32, dt: f32, reduced: bool) -> bool {
+    pub(crate) fn advance(&mut self, wheel: f32, dt: f32, reduced: bool) -> bool {
         let max = self.max();
         if self.y > max { self.jump(max); }
         let delta = -wheel * 48.;

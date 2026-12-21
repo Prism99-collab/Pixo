@@ -98,7 +98,10 @@ pub fn waker() -> Wake {
         let hwnd = WINDOW.load(Ordering::Relaxed);
         if hwnd != 0 && !WAKE_SENT.swap(true, Ordering::AcqRel) {
             unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0));
+                if PostMessageW(Some(HWND(hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0)).is_err() {
+                    // A full Windows queue must not suppress every later service update.
+                    WAKE_SENT.store(false, Ordering::Release);
+                }
             }
         }
     })

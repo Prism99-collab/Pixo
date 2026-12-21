@@ -10,7 +10,7 @@ use pixo_ui::anim::{ease_in_cubic, ease_out_cubic};
 use pixo_ui::{id, mix, rect, Ease, Fit, Rect, Stroke, TextStyle, Ui};
 
 use crate::sheet::chip;
-use crate::{lock, logic, sys, MusicPage};
+use crate::{logic, sys, MusicPage};
 
 /// The state's kind, to notice when it changes.
 pub(crate) fn kind(s: &FindState) -> u8 {
@@ -36,7 +36,7 @@ impl MusicPage {
         self.find_open = true;
         self.find_seen = 1;
         self.find_img = None;
-        self.find_cover_url.clear();
+        self.find_cover = Default::default();
         if let Some(f) = &self.finder {
             f.start(true);
         } else if let Some(d) = &mut self.demo {
@@ -47,6 +47,8 @@ impl MusicPage {
 
     pub(crate) fn find_close(&mut self) {
         self.find_open = false;
+        self.find_img = None;
+        self.find_cover = Default::default();
         self.find_seen = 0;
         if let Some(f) = &self.finder {
             f.cancel();
@@ -57,25 +59,15 @@ impl MusicPage {
 
     /// The found song's cover, fetched on a thread of its own.
     fn find_cover(&mut self, ui: &mut Ui, url: Option<&str>) {
-        let arrived = lock(&self.find_cover).take();
-        if let Some((from, bytes)) = arrived {
-            if from == self.find_cover_url {
+        use pixo_media::songid::CoverUpdate;
+        match self.find_cover.poll(url, &self.wake) {
+            CoverUpdate::Clear => self.find_img = None,
+            CoverUpdate::Ready(bytes) => {
                 self.find_img = ui.cv.g.image_from_bytes(&bytes, 256);
                 ui.tween_restart(id("music.find.cover"), 0.0);
             }
+            CoverUpdate::Unchanged => {}
         }
-        let Some(url) = url.filter(|u| !u.is_empty() && *u != self.find_cover_url) else { return };
-        self.find_cover_url = url.to_string();
-        self.find_img = None;
-        let (url, inbox, wake) = (url.to_string(), self.find_cover.clone(), self.wake.clone());
-        let _ = std::thread::Builder::new().name("pixo-music-cover".into()).spawn(move || {
-            if let Ok(resp) = pixo_core::http::send(&pixo_core::http::Request::get(&url).timeout(8000)) {
-                if resp.ok() && !resp.body.is_empty() {
-                    *lock(&inbox) = Some((url, resp.body));
-                    wake();
-                }
-            }
-        });
     }
 
     pub(crate) fn draw_finder(&mut self, ui: &mut Ui, cx: &mut Cx, content: Rect) {

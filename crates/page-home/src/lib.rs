@@ -65,7 +65,7 @@ impl Services {
 /// Everything Home shows, as the services last reported it.
 #[derive(Clone, Default)]
 pub struct State {
-    pub media: pixo_media::Snapshot,
+    pub media: Arc<pixo_media::Snapshot>,
     pub audio: Arc<pixo_audio::Snapshot>,
     pub power: PowerSnapshot,
     pub brightness: BrightnessSnapshot,
@@ -156,6 +156,8 @@ pub struct HomePage {
     feed: HomeFeed,
     events: Vec<HomeEvent>,
     shown: bool,
+    devices_dirty: bool,
+    devices_at: f64,
 
     // ── under the hand: what you set stands for a moment, whatever a late reading says
     vol_touch: Option<(f32, f64)>,
@@ -227,6 +229,8 @@ impl HomePage {
             feed: HomeFeed::default(),
             events: Vec::new(),
             shown: false,
+            devices_dirty: true,
+            devices_at: -1.,
             vol_touch: None,
             bri_touch: None,
             ext_touch: None,
@@ -302,18 +306,36 @@ impl HomePage {
         self.sheet.open || self.dev_open
     }
 
-    fn pull(&mut self) {
+    fn pull(&mut self, now: f64) {
         let Some(svc) = &self.svc else { return };
-        self.s.media = svc.media.snapshot();
-        self.s.audio = svc.audio.snapshot();
+        let media = svc.media.snapshot();
+        let audio = svc.audio.snapshot();
+        // Matching a session scans mixer paths. A changing playhead doesn't
+        // invalidate that mapping, but a new player or mixer snapshot does.
+        if self.s.media.source_app != media.source_app || self.s.media.current != media.current
+            || !Arc::ptr_eq(&self.s.audio, &audio)
+        {
+            self.s.app_volume = if media.has_session() {
+                svc.audio.find_app(&media.source_app).map(|a| (a.key, a.volume))
+            } else {
+                None
+            };
+        }
+        self.s.media = media;
+        self.s.audio = audio;
         self.s.power = svc.power.snapshot();
         self.s.brightness = svc.brightness.snapshot();
         self.s.monitor = svc.monitor.snapshot();
         self.s.radio = svc.radio.snapshot();
-        self.s.bt = svc.bluetooth.snapshot();
         self.s.focus = svc.focus.snapshot();
-        self.s.batteries = all_batteries(&svc.devices.snapshot(), &self.s.bt.connected);
-        self.s.app_volume = if self.s.media.has_session() { svc.audio.find_app(&self.s.media.source_app).map(|a| (a.key, a.volume)) } else { None };
+        // Rebuild the merged Bluetooth and receiver list on service updates,
+        // not for every frame of a playing record. No extra timer is required.
+        if self.devices_dirty || now - self.devices_at >= 1.0 {
+            self.devices_dirty = false;
+            self.devices_at = now;
+            self.s.bt = svc.bluetooth.snapshot();
+            self.s.batteries = all_batteries(&svc.devices.snapshot(), &self.s.bt.connected);
+        }
     }
 
     fn app_vol_now(&self, now: f64) -> Option<f32> {
@@ -625,10 +647,13 @@ impl Page for HomePage {
 
     fn release_graphics(&mut self) {
         self.art = Default::default();
+        self.call_pic = Default::default();
+        self.song.cover = Default::default();
+        self.song.pic = None;
     }
 
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
-        self.pull();
+        self.pull(ui.st.time);
         if std::mem::take(&mut self.release_keyboard) {
             cx.cmds.push(Cmd::WantKeyboard(false));
             cx.cmds.push(Cmd::HoldOpen(false));
@@ -672,6 +697,7 @@ impl Page for HomePage {
 
     fn shown(&mut self, _cx: &mut Cx) {
         self.shown = true;
+        self.devices_dirty = true;
         if let Some(start) = self.start.take() {
             self.svc = Some(start());
             self.finder = Some(Finder::new(self.wake.clone()));
@@ -685,6 +711,10 @@ impl Page for HomePage {
             svc.radio.refresh();
             svc.monitor.refresh(0, false);
         }
+    }
+
+    fn background(&mut self, _: &mut pixo_core::settings::Settings) {
+        self.devices_dirty = true;
     }
 
     fn hidden(&mut self) {

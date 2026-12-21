@@ -13,6 +13,8 @@ pub struct EditState {
     pub caret: usize,
     pub anchor: usize,
     scroll: f32,
+    vertical: crate::ui::Scroll,
+    last_caret: Option<usize>,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
     blink_from: f64,
@@ -23,10 +25,14 @@ pub struct EditState {
 
 impl EditState {
     pub fn select_all(&mut self, text: &str) {
+        self.last_caret = None;
+        self.typing_run = false;
         self.anchor = 0;
         self.caret = text.len();
     }
     pub fn to_end(&mut self, text: &str) {
+        self.last_caret = None;
+        self.typing_run = false;
         self.caret = text.len();
         self.anchor = self.caret;
     }
@@ -232,13 +238,8 @@ impl Ui<'_, '_> {
         }
 
         let secret = style.secret;
-        let shown = display_text(text, secret);
-        let display = shown.as_ref();
-
         let max_w = if style.multiline { r.w } else { f32::INFINITY };
-        let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
-        let line_h = self.cv.g.line_height(&style.text);
-        let mouse = self.mouse();
+        let line_h = if style.multiline { 0. } else { self.cv.g.line_height(&style.text) };
         let time = self.st.time;
         let mut st = std::mem::take(self.st.edits.entry(id).or_default());
         if secret {
@@ -248,27 +249,31 @@ impl Ui<'_, '_> {
         }
         st.clamp(text);
 
-        let text_h = layout.as_ref().map(|l| l.size.h).unwrap_or(line_h);
-        out.content_h = text_h;
-        let origin = if style.multiline { pt(r.x, r.y - st.scroll) } else { pt(r.x - st.scroll, r.y + (r.h - line_h) / 2.0) };
-
-        // ── pointer: place the caret, drag to select, double-click a word
-        if let Some(l) = &layout {
-            let hit = |p| from_disp(text, secret, byte_pos(display, l.hit(pt(p - origin.x, mouse.y - origin.y)))).min(text.len());
-            if resp.double_clicked {
-                let (a, b) = word_at(text, hit(mouse.x));
-                st.anchor = a;
-                st.caret = b;
-                st.selecting = false;
-            } else if resp.pressed {
-                st.caret = hit(mouse.x);
-                if !self.input.shift {
-                    st.anchor = st.caret;
+        // Only pointer hit testing needs a layout before editing. Ordinary
+        // redraws and keyboard input shape the final value just once.
+        if resp.double_clicked || resp.pressed || (resp.held && st.selecting) {
+            let shown = display_text(text, secret);
+            let display = shown.as_ref();
+            let mouse = self.mouse();
+            let origin = if style.multiline { pt(r.x, r.y - st.vertical.y) } else { pt(r.x - st.scroll, r.y + (r.h - line_h) / 2.0) };
+            st.typing_run = false;
+            if let Some(l) = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY) {
+                let hit = |p| from_disp(text, secret, byte_pos(display, l.hit(pt(p - origin.x, mouse.y - origin.y)))).min(text.len());
+                if resp.double_clicked {
+                    let (a, b) = word_at(text, hit(mouse.x));
+                    st.anchor = a;
+                    st.caret = b;
+                    st.selecting = false;
+                } else if resp.pressed {
+                    st.caret = hit(mouse.x);
+                    if !self.input.shift {
+                        st.anchor = st.caret;
+                    }
+                    st.selecting = true;
+                    st.blink_from = time;
+                } else if resp.held && st.selecting {
+                    st.caret = hit(mouse.x);
                 }
-                st.selecting = true;
-                st.blink_from = time;
-            } else if resp.held && st.selecting {
-                st.caret = hit(mouse.x);
             }
         }
         if resp.released {
@@ -276,8 +281,9 @@ impl Ui<'_, '_> {
         }
 
         // ── keyboard
-        if out.focused {
-            let before = text.clone();
+        if out.focused && (!self.input.keys.is_empty() || !self.input.text.is_empty()) {
+            // Pointer motion, blinking and navigation must not copy a whole note.
+            let mut before: Option<String> = None;
             let before_caret = st.caret;
             let mut edited = false;
             let mut typed_now = false;
@@ -312,6 +318,9 @@ impl Ui<'_, '_> {
             let keys = std::mem::take(&mut self.input.keys);
             let mut left_over = Vec::new();
             for k in keys {
+                if matches!((k.vk, k.ctrl), (vk::X | vk::V, true) | (vk::BACK | vk::DELETE | vk::ENTER, _)) {
+                    before.get_or_insert_with(|| text.clone());
+                }
                 let extend = k.shift;
                 let mut moved = true;
                 match (k.vk, k.ctrl) {
@@ -340,8 +349,7 @@ impl Ui<'_, '_> {
                         st.caret = from_disp(text, secret, byte_pos(display, l.hit(pt(c.x, y)))).min(text.len());
                     }
                     (vk::A, true) => {
-                        st.anchor = 0;
-                        st.caret = text.len();
+                        st.select_all(text);
                         continue;
                     }
                     (vk::C, true) | (vk::X, true) => {
@@ -441,6 +449,7 @@ impl Ui<'_, '_> {
                 if !typed.is_empty() {
                     self.st.edit_cue = Some(if typed.ends_with(' ') { "space" } else { "letter" });
                     out.typed = typed.chars().count() as u32;
+                    before.get_or_insert_with(|| text.clone());
                     insert(&mut st, text, &typed);
                     edited = true;
                     typed_now = true;
@@ -448,7 +457,7 @@ impl Ui<'_, '_> {
                 self.input.text.clear();
             }
 
-            if edited && *text != before {
+            if let Some(before) = before.filter(|value| edited && text != value) {
                 if !typed_now && !self.input.ctrl && text.len() < before.len() { self.st.edit_cue = Some("back"); }
                 // a run of typed letters is one undo step
                 if !secret && !(typed_now && st.typing_run) {
@@ -473,19 +482,27 @@ impl Ui<'_, '_> {
         let layout = self.cv.g.layout(if display.is_empty() { " " } else { display }, &style.text, max_w, f32::INFINITY);
         if let Some(l) = &layout {
             out.content_h = l.size.h;
-            let caret_box = l.caret(utf16_pos(display, to_disp(text, secret, st.caret)));
-            // keep the caret in view
+            let caret_box = if out.focused {
+                l.caret(utf16_pos(display, to_disp(text, secret, st.caret)))
+            } else {
+                Rect::default()
+            };
             if style.multiline {
-                let max = (l.size.h - r.h).max(0.0);
-                if out.focused {
-                    if caret_box.y < st.scroll {
-                        st.scroll = caret_box.y;
-                    } else if caret_box.bottom() > st.scroll + r.h {
-                        st.scroll = caret_box.bottom() - r.h;
-                    }
+                let sc = &mut st.vertical;
+                sc.content = l.size.h;
+                sc.viewport = r.h;
+                // Reveal on input, not on every paint. Users can read earlier
+                // lines without losing either their scroll position or caret.
+                if out.focused && (out.changed || resp.pressed || st.last_caret != Some(st.caret)) {
+                    let y = sc.y.min(caret_box.y).max(caret_box.bottom() - r.h);
+                    sc.jump(y);
                 }
+                st.last_caret = out.focused.then_some(st.caret);
                 let wheel = self.wheel_over(r);
-                st.scroll = (st.scroll - wheel * 40.0).clamp(0.0, max);
+                if !sc.advance(wheel * (40. / 48.), self.st.dt, self.st.reduce_motion) {
+                    self.animate();
+                }
+                st.scroll = sc.y;
             } else {
                 let max = (l.size.w + 2.0 - r.w).max(0.0);
                 if out.focused {
@@ -534,6 +551,48 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_a_focused_note_keeps_scroll_until_editing_resumes() {
+        use crate::{Gfx, Input, KeyPress, UiState};
+        crate::win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(200, 80, 1.).unwrap();
+        let mut state = UiState::default();
+        let mut input = Input { mouse_in: true, focused: true, mouse: pt(30., 30.), ..Input::default() };
+        let style = EditStyle::new(TextStyle::new(12., crate::white(1.))).multiline(false);
+        let mut text = "A long note\n".repeat(20);
+        let original = text.clone();
+        let mut previous = 0.;
+        let mut bottom = 0.;
+        for i in 0..39 {
+            if i == 1 { input.wheel = 2.; }
+            if i == 36 { input.text.push('é'); }
+            if i == 37 || i == 38 {
+                input.keys.push(KeyPress { vk: if i == 37 { vk::Z } else { vk::Y }, ctrl: true, shift: false, alt: false, repeat: false });
+            }
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, i as f64 / 60.);
+            if i == 0 {
+                ui.set_focus(1);
+                ui.edit_state(1).to_end(&text);
+            }
+            let result = ui.edit(1, rect(0., 0., 190., 70.), &mut text, &style);
+            let y = ui.edit_state(1).scroll;
+            match i {
+                0 => { bottom = y; assert!(bottom > 100.); }
+                1..=35 => {
+                    assert!(y <= previous && !result.changed);
+                    if i == 35 { assert!(bottom - y > 75.); }
+                }
+                36 => assert!(result.changed && y >= bottom - 1. && text.ends_with('é')),
+                37 => assert_eq!(text, original),
+                _ => assert!(text.ends_with('é')),
+            }
+            previous = y;
+            surface.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+        }
+    }
 
     #[test]
     fn crash_guard_vertical_navigation_after_unicode_edit() {
