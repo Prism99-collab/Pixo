@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.0.4] — 2026-12-22
+
+### What’s new
+
+- **Desks** saves up to 20 window layouts. Pick a monitor, bring back a workspace or clear the screen. Pixo can reopen missing apps when it knows how to launch them.
+- **Alt + Space** opens a dedicated launcher. Apps show up sooner, and a preview helps you tell files with similar names apart.
+- **Page shortcuts** let you jump straight to a favorite page. Right-click the tray icon and go to **Preferences → Shortcuts**.
+
+Flow has a simpler overview of recent work and projects. Hardware keeps five minutes of readings. We also fixed a problem that could block clicks and drags near the notch.
+
+### Updating from 3.0.3 or earlier
+
+Run the installer once over your existing copy. You can keep your settings. Choose **x64** for Intel or AMD, or **ARM64** for a Windows on Arm PC.
+
+### Next time
+
+Pixo checks for a new release when it starts. Choose **Install and restart** to download and verify the update inside Pixo. It reopens with a short summary of what changed. Select **All caught up** to get back to work.
+
+You can choose **Later**, check manually or turn off automatic checks in **Preferences → Updates**.
+
 ## [3.0.3] — 2026-12-21
 
 Saving your first song used to look like it was stuck at **0 B** while Pixo downloaded FFmpeg. You’ll now see the tool’s name, the bytes downloaded and a percentage when the file size is available.

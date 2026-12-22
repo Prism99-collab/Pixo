@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/Pixo-Setup-3.0.3-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/Pixo-Setup-3.0.3-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.4/Pixo-Setup-3.0.4-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.4/Pixo-Setup-3.0.4-arm64.exe)**
 
-[What’s new in 3.0.3](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.3) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.0.4](https://github.com/Prism99-collab/Pixo/releases/tag/v3.0.4) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -22,11 +22,13 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 2. Pick a page along the bottom of the notch. You can also swipe sideways with two fingers on a touchpad.
 3. Right-click Pixo in the system tray and open **Preferences**. Under **Pages**, put your favorites first. Under **Appearance**, try the notch, island or line.
 
-**Already using Pixo 3?** Run the new installer over your current copy. To check for updates later, open **Preferences → Updates → Check now**. Pixo can let you know when an update is available. You decide when to install it.
+**Updating from Pixo 3.0.3 or earlier?** Run this installer once over your existing copy. Your settings stay in place.
+
+**On 3.0.4 or later?** Pixo checks for updates at startup and tries again if you’re offline. Choose **Install and restart** and Pixo will download the installer, check its SHA-256 against GitHub’s release information and reopen with a short list of changes. Choose **Later** if you’re busy. To check manually or turn off startup checks, go to **Preferences → Updates**.
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.3/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.0.4/SHA256SUMS.txt).
 
 ## Inside the notch
 
@@ -40,7 +42,9 @@ The installers are unsigned. You can compare your download with the [SHA-256 che
 
 *Select a screenshot to see it at full size. The examples use sample data.*
 
-- **Search** finds apps, files and folders. Switch to **Notes** to save an idea or **Ask AI** to ask about a document. AI chat needs a provider.
+- **Desks** saves up to 20 window layouts. Choose a monitor, restore a layout or clear the screen. Pixo can reopen missing apps when it knows how to launch them.
+- **Shortcuts** in Preferences lets you assign a keyboard shortcut to a page.
+- **Search** finds apps, files and folders. Press **Alt + Space** for the full launcher with previews. Switch to **Notes** to save an idea or **Ask AI** to ask about a document. AI chat needs a provider.
 - **Flow** keeps recent work, projects and messages together. Which messages appear and whether you can reply depend on the app and your Windows permissions.
 - **Phone** sends files and text both ways over your local network. Scan the QR code with your phone and keep the link private.
 - **Hardware** shows recent activity and the readings your PC makes available.
