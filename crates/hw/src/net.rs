@@ -24,6 +24,8 @@ pub struct Adapter {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Net {
+    /// Offline has been confirmed, or two counters from the same interface are available.
+    pub ready: bool,
     /// A route to the internet exists (not yet proof the internet answers: see `Ping::ms`).
     pub online: bool,
     pub adapter: Option<Adapter>,
@@ -48,6 +50,7 @@ pub struct Ping {
 /// the count again instead of showing a burst.
 #[derive(Default)]
 pub(crate) struct Traffic {
+    ready: bool,
     rx: u64,
     tx: u64,
     at: Option<u64>,
@@ -63,8 +66,12 @@ impl Traffic {
                     return self.last; // too close to the last reading to divide by
                 }
                 self.last = ((rx - self.rx) as f64 * 1000.0 / e as f64, (tx - self.tx) as f64 * 1000.0 / e as f64);
+                self.ready = true;
             }
-            _ => self.last = (0.0, 0.0),
+            _ => {
+                self.last = (0.0, 0.0);
+                self.ready = false;
+            }
         }
         (self.rx, self.tx, self.at) = (rx, tx, valid.then_some(now_ms));
         self.last
@@ -160,7 +167,7 @@ impl NetReader {
         if !live {
             self.traffic.step(0, 0, now_ms, false);
             (self.adapter, self.ip, self.index_at) = (None, None, None); // (look for a route again at the next reading)
-            return Net::default();
+            return Net { ready: true, ..Net::default() };
         }
         if self.adapter.is_none() {
             let mbps = row.TransmitLinkSpeed.min(row.ReceiveLinkSpeed) / 1_000_000;
@@ -176,7 +183,7 @@ impl NetReader {
             self.ip_at = Some(Instant::now());
         }
         let (down, up) = self.traffic.step(row.InOctets, row.OutOctets, now_ms, true);
-        Net { online: true, adapter: self.adapter.clone(), down_bps: down, up_bps: up, local_ip: self.ip.clone() }
+        Net { ready: self.traffic.ready, online: true, adapter: self.adapter.clone(), down_bps: down, up_bps: up, local_ip: self.ip.clone() }
     }
 }
 
@@ -303,7 +310,9 @@ mod tests {
     fn speed_is_bytes_over_time() {
         let mut t = Traffic::default();
         assert_eq!(t.step(1000, 500, 10_000, true), (0.0, 0.0)); // the first reading only starts the count
+        assert!(!t.ready);
         assert_eq!(t.step(3000, 1500, 11_000, true), (2000.0, 1000.0));
+        assert!(t.ready);
         assert_eq!(t.step(3500, 1500, 11_500, true), (1000.0, 0.0));
         assert_eq!(t.step(3600, 1500, 11_550, true), (1000.0, 0.0)); // 50 ms later: too soon, the last value
         assert_eq!(t.step(4500, 2500, 12_500, true), (1000.0, 1000.0)); // (counted from 11.5 s: nothing lost)
@@ -314,6 +323,7 @@ mod tests {
         let mut t = Traffic::default();
         t.step(1000, 1000, 1000, true);
         assert_eq!(t.step(9_000_000, 1000, 60_000, true), (0.0, 0.0)); // the PC slept
+        assert!(!t.ready);
         assert_eq!(t.step(9_001_000, 2000, 61_000, true), (1000.0, 1000.0));
         assert_eq!(t.step(500, 100, 62_000, true), (0.0, 0.0)); // counters went back (driver restart)
         assert_eq!(t.step(1500, 100, 63_000, true), (1000.0, 0.0));

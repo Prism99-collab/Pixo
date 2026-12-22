@@ -1,15 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/ui", "crates/core", "crates/kit", "crates/osd", "crates/page-hardware", "crates/page-settings", "crates/page-home", "crates/page-music", "crates/audio", "crates/media", "crates/sound", "crates/hw", "crates/power", "crates/notify", "crates/search", "crates/tools", "crates/ai", "crates/docs", "crates/page-terminal", "crates/page-converter", "crates/page-weather", "crates/page-clipboard", "crates/page-toolbox", "crates/page-downloads", "crates/page-calls", "crates/page-flow", "crates/page-usage", "crates/app"]
+members = ["crates/ui", "crates/core", "crates/kit", "crates/osd", "crates/page-hardware", "crates/page-settings", "crates/page-home", "crates/page-music", "crates/audio", "crates/media", "crates/sound", "crates/hw", "crates/power", "crates/notify", "crates/search", "crates/tools", "crates/ai", "crates/docs", "crates/page-terminal", "crates/page-converter", "crates/page-weather", "crates/page-clipboard", "crates/page-toolbox", "crates/page-downloads", "crates/page-calls", "crates/page-flow", "crates/page-desks", "crates/page-usage", "crates/app"]
 
 [workspace.package]
-version = "3.0.3"
+version = "3.0.4"
 edition = "2021"
 authors = ["Prism"]
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 
 [workspace.dependencies]
 pixo-page-usage = { path = "crates/page-usage" }
+pixo-page-desks = { path = "crates/page-desks" }
 pixo-page-flow = { path = "crates/page-flow" }
 pixo-page-calls = { path = "crates/page-calls" }
 pixo-page-downloads = { path = "crates/page-downloads" }

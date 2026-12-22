@@ -10,7 +10,7 @@ mod sections;
 pub mod shape_prefs;
 pub mod wheel;
 
-pub use sections::check as check_release;
+pub use sections::{request_update, take_update_request};
 pub use colors::{ColorsPage, PAINT_HINTS, PAINT_NAMES, PRESETS};
 pub use picker::{change_pin, bar_pages, page_hidden, PagePicker};
 pub use settings_page::{AskError, Asker, SettingsPage};

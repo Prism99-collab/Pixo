@@ -3,13 +3,13 @@
 use std::cell::Cell;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::{pt, Point, Rect};
@@ -163,7 +163,9 @@ pub fn feed(input: &mut Input, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             input.released[b] = was;
             if !input.down.iter().any(|d| *d) {
                 unsafe {
-                    let _ = ReleaseCapture();
+                    // Another window may own capture by the time a queued up
+                    // event is processed. Never release that window's drag.
+                    if GetCapture() == hwnd { let _ = ReleaseCapture(); }
                 }
             }
         }
@@ -325,6 +327,22 @@ pub fn set_cursor(c: Cursor) {
     }
 }
 
+// A clipboard owner may supply less than the requested limit or omit the
+// terminator. Scan only complete UTF-16 units within its actual allocation.
+fn clipboard_units(units: &[u16]) -> Option<String> {
+    const MAX: usize = 2_000_000;
+    let len = units.iter().position(|&u| u == 0).or_else(|| (units.len() > MAX).then_some(MAX))?;
+    Some(String::from_utf16_lossy(&units[..len]))
+}
+
+#[test]
+fn clipboard_reads_stay_in_bounds() {
+    assert_eq!(clipboard_units(&[]), None);
+    assert_eq!(clipboard_units(&[65, 66]), None);
+    assert_eq!(clipboard_units(&[65, 0, 66]).as_deref(), Some("A"));
+    assert_eq!(clipboard_units(&wide("日本語🎶")).as_deref(), Some("日本語🎶"));
+}
+
 /// The text on the clipboard, if there is any.
 pub fn clipboard_text() -> Option<String> {
     unsafe {
@@ -333,14 +351,11 @@ pub fn clipboard_text() -> Option<String> {
         let mut out = None;
         if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
             let g = HGLOBAL(h.0);
+            let available = GlobalSize(g) / std::mem::size_of::<u16>();
             let p = GlobalLock(g) as *const u16;
             if !p.is_null() {
-                let mut n = 0;
-                // shortcut: a clipboard text is capped at 4 MB here, far past anything typed into a box
-                while n < 2_000_000 && *p.add(n) != 0 {
-                    n += 1;
-                }
-                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                // Keep the 4 MB paste limit without scanning past a short block.
+                out = clipboard_units(std::slice::from_raw_parts(p, available.min(2_000_001)));
                 let _ = GlobalUnlock(g);
             }
         }
@@ -353,21 +368,24 @@ pub fn clipboard_text() -> Option<String> {
 pub fn set_clipboard_text(text: &str) -> bool {
     let data = wide(text);
     unsafe {
-        if OpenClipboard(None).is_err() {
+        // Prepare the replacement first. Leave the existing copy intact on
+        // allocation, lock or open failures. Windows owns only successful puts.
+        let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) else { return false };
+        let p = GlobalLock(g) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(g));
             return false;
         }
-        let _ = EmptyClipboard();
-        let mut ok = false;
-        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) {
-            let p = GlobalLock(g) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-                let _ = GlobalUnlock(g);
-                // the clipboard owns the memory once this succeeds
-                ok = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0))).is_ok();
-            }
-        }
-        let _ = CloseClipboard();
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        let _ = GlobalUnlock(g);
+        let ok = if OpenClipboard(None).is_ok() {
+            let ok = EmptyClipboard().is_ok() && SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0))).is_ok();
+            let _ = CloseClipboard();
+            ok
+        } else {
+            false
+        };
+        if !ok { let _ = GlobalFree(Some(g)); }
         ok
     }
 }

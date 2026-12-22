@@ -2,6 +2,7 @@ mod catalog;
 mod clocks;
 mod overlay;
 mod sounds;
+mod shortcuts;
 mod diagnostics;
 mod style;
 mod providers;
@@ -57,14 +58,15 @@ const SECTIONS: [(&str, &str, &str); 20] = [
 
 #[derive(Default)]
 pub(super) struct Panel {
+    pub(super) desk_conflicts: u8,
+    pub(super) page_conflicts: u32,
+    shortcuts: shortcuts::Editor,
     page: usize,
     filter: String,
     overlay_colors: [Option<String>; 13],
     menu: Menu,
     providers: [providers::KeyField; 3],
     saved_until: f64,
-    update: Option<std::sync::mpsc::Receiver<Option<[u32; 3]>>>,
-    version: String,
     reset: bool,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -97,6 +99,7 @@ impl Panel {
         self.filter.clear();
         self.menu.close();
         self.reset = false;
+        self.shortcuts = Default::default();
     }
     pub fn draw(&mut self, ui: &mut Ui, s: &mut Settings, w: f32, h: f32, taken: bool) -> bool {
         let th = &Theme::from_settings(s, pixo_core::time::local_now().hour);
@@ -256,40 +259,12 @@ impl Panel {
             changed: false,
         };
         form.settings(s, taken, &mut self.providers);
+        form.shortcuts(s, &mut self.shortcuts, self.page_conflicts, self.desk_conflicts);
         if query.is_empty() {
             match self.page {
                 1 => {
-                    if let Some(rx) = &self.update {
-                        let result = rx.try_recv();
-                        if !matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
-                            self.version = match result.ok().flatten() {
-                                Some([a, b, c]) => format!("Latest release   {a}.{b}.{c}"),
-                                None => t("Could not check for updates"),
-                            };
-                            self.update = None;
-                        } else {
-                            form.ui.wake_in(0.2);
-                        }
-                    }
-                    if form.action(
-                        "Installed version",
-                        env!("CARGO_PKG_VERSION"),
-                        if self.update.is_some() {
-                            "Checking…"
-                        } else {
-                            "Check now"
-                        },
-                    ) && self.update.is_none()
-                    {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        self.update = Some(rx);
-                        std::thread::spawn(move || {
-                            let _ = tx.send(pixo_page_settings::check_release());
-                        });
-                        form.ui.wake_in(0.2);
-                    }
-                    if !self.version.is_empty() {
-                        form.info("Release status", &self.version);
+                    if form.action("Installed version", env!("CARGO_PKG_VERSION"), "Check now") {
+                        pixo_page_settings::request_update();
                     }
                     if form.action("Release notes and installers", "Choose x64 or ARM64 on GitHub", "View release") {
                         crate::search_page::launch(crate::updates::RELEASE);
@@ -307,20 +282,6 @@ impl Panel {
                     }
                 }
                 13 => form.pages(s),
-                14 => {
-                    for (name, key) in [
-                        ("Open or close the notch", "Win + Alt + N"),
-                        ("Search", s.search_hotkey.as_str()),
-                        ("Ask AI", "Tab in empty search"),
-                        ("Switch search tabs", "Ctrl + Tab"),
-                        ("New chat or note", "Ctrl + N"),
-                        ("Find a preference", "Ctrl + F"),
-                        ("Change page", "Shift + wheel"),
-                        ("Return or close", "Esc"),
-                    ] {
-                        form.info(name, key);
-                    }
-                }
                 15 => {
                     self.diagnostics.draw(&mut form, s, taken);
                 }

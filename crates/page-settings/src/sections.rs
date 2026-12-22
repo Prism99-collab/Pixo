@@ -1,12 +1,11 @@
 //! In-notch destinations for the tray, Settings header and Calls shortcuts.
 use pixo_core::{
-    http,
     loc::{fmt, t},
     Wake,
 };
 use pixo_kit::{capsule, fill_shape, switch_row, Cmd, Cx, Tone};
 use pixo_ui::{id, rect, EditStyle, Rect, Ui};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Section {
@@ -43,80 +42,21 @@ fn header(ui: &mut Ui, cx: &Cx, r: Rect, title: &str) -> bool {
     .clicked
 }
 
-fn version(s: &str) -> Option<[u32; 3]> {
-    let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
-    let value = [
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ];
-    parts.next().is_none().then_some(value)
-}
-
-fn release(bytes: &[u8]) -> Option<[u32; 3]> {
-    let data: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    if data["draft"] != false || data["prerelease"] != false {
-        return None;
-    }
-    version(data["tag_name"].as_str()?)
-}
-
-pub fn check() -> Option<[u32; 3]> {
-    let req =
-        http::Request::get("https://api.github.com/repos/Prism99-collab/Pixo/releases/latest")
-            .timeout(15000);
-    let mut body = Vec::new();
-    let res = http::send_stream(&req, &mut |chunk| {
-        if body.len() + chunk.len() > 4 * 1024 * 1024 {
-            return false;
-        }
-        body.extend_from_slice(chunk);
-        true
-    })
-    .ok()?;
-    if res.ok() {
-        release(&body)
-    } else {
-        None
-    }
-}
+// Both settings surfaces ask the shell to open the same update sheet.
+static REQUEST: AtomicBool = AtomicBool::new(false);
+pub fn request_update() { REQUEST.store(true, Ordering::Release); }
+pub fn take_update_request() -> bool { REQUEST.swap(false, Ordering::AcqRel) }
 
 #[derive(Default)]
-pub(super) struct Updates {
-    pending: Option<Receiver<Option<[u32; 3]>>>,
-    status: Option<String>,
-}
-
+pub(super) struct Updates;
 impl Updates {
-    pub(super) fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, wake: &Wake) -> bool {
+    pub(super) fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, _wake: &Wake) -> bool {
         let back = header(ui, cx, r, "Updates");
         let th = cx.th;
         const INSTALLED: &str = env!("CARGO_PKG_VERSION");
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                result => {
-                    self.pending = None;
-                    self.status = Some(match result.ok().flatten() {
-                        None => t("Couldn't reach GitHub. Please try again."),
-                        Some(v) if Some(v) > version(INSTALLED) => fmt(
-                            "Pixo {0} is available",
-                            &[&format!("{}.{}.{}", v[0], v[1], v[2])],
-                        ),
-                        Some(_) => t("Pixo is up to date"),
-                    });
-                }
-            }
-        }
         let panel = rect(r.x, r.y + 36., r.w, 100.);
         fill_shape(ui, th, panel, th.radius(12.), th.surface(0.1));
-        let status = if self.pending.is_some() {
-            t("Checking for updates…")
-        } else {
-            self.status
-                .clone()
-                .unwrap_or_else(|| t("Check for a new version"))
-        };
+        let status = t("Check for a new version");
         ui.cv.text(
             &status,
             rect(panel.x + 12., panel.y + 7., panel.w - 24., 22.),
@@ -133,7 +73,6 @@ impl Updates {
             (panel.w - 32.) / 2.,
             28.,
         );
-        ui.push_disabled(self.pending.is_some());
         let clicked = capsule(
             ui,
             th,
@@ -143,19 +82,7 @@ impl Updates {
             Tone::Accent,
         )
         .clicked;
-        ui.pop();
-        if clicked && self.pending.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
-            let wake = wake.clone();
-            let _ = std::thread::Builder::new()
-                .name("pixo-release".into())
-                .spawn(move || {
-                    let _ = tx.send(check());
-                    wake();
-                });
-            ui.animate();
-        }
+        if clicked { request_update(); }
         if capsule(
             ui,
             th,
@@ -316,16 +243,6 @@ pub(super) fn calls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_stable_numeric_releases_are_compared() {
-        assert_eq!(
-            release(br#"{"tag_name":"v3.10.0","draft":false,"prerelease":false}"#),
-            Some([3, 10, 0])
-        );
-        assert!(version("3.10.0") > version("3.9.1"));
-        assert!(version("v3.0.0-rc").is_none());
-        assert!(release(br#"{"tag_name":"v4.0.0","draft":false,"prerelease":true}"#).is_none());
-    }
     #[test]
     fn replies_trim_and_obey_the_original_limit() {
         assert_eq!(replies(" Yes \r\n\n No "), ["Yes", "No"]);

@@ -14,6 +14,7 @@ pixo-docs.workspace = true
 pixo-search.workspace = true
 pixo-page-usage.workspace = true
 pixo-page-flow.workspace = true
+pixo-page-desks.workspace = true
 pixo-page-calls.workspace = true
 pixo-tools.workspace = true
 pixo-page-downloads.workspace = true

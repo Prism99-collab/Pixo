@@ -109,7 +109,7 @@ impl SearchPage {
                 self.focus_next = true;
                 ui.edit_state(id("search.query")).to_end(&self.query);
                 if let Some(index) = &mut self.index {
-                    index.gen = index.engine.query(&self.query);
+                    index.request(&self.query, self.launcher, self.scope);
                 }
                 ui.animate();
                 return;

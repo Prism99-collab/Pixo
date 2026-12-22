@@ -32,11 +32,12 @@ pub mod pages {
     pub const TOOLBOX: usize = 16;
     pub const SALAT: usize = 17;
     pub const CLEANUP: usize = 18;
-    pub const COUNT: usize = 19;
+    pub const DESKS: usize = 19;
+    pub const COUNT: usize = 20;
 
-    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup"];
-    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}"];
-    pub const DEFAULT_ORDER: [usize; COUNT] = [0, 13, 7, 8, 15, 6, 1, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
+    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup", "Desks"];
+    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}", "\u{E8A9}"];
+    pub const DEFAULT_ORDER: [usize; COUNT] = [0, 13, 7, DESKS, 8, 15, 6, 1, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
 
     /// The saved order made whole: every page once, unknown numbers dropped, new pages in their default place.
     pub fn order(saved: &[i32]) -> Vec<usize> {
@@ -128,6 +129,8 @@ pub struct Cx<'a> {
 pub trait Page {
     /// Draws the page in `r` (PAGE_W × its height). Called only while the notch is open and the page is in view.
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect);
+    /// A nested horizontal scroller gets first use of swipes inside its bounds.
+    fn horizontal_region(&self, _page: Rect) -> Option<Rect> { None }
 
     /// Focus a reply only for this exact, still available history record.
     fn open_reply(&mut self, _entry_id: &str) -> bool { false }
@@ -152,6 +155,8 @@ pub trait Page {
     /// Jump to a named subpage, including when the page is already visible.
     fn open_section(&mut self, _name: &str, _settings: &pixo_core::settings::Settings) {}
     fn hidden(&mut self) {}
+    /// An in-place restart would interrupt a transfer or a conversion.
+    fn restart_blocked(&self) -> bool { false }
 
     /// Discard bitmaps belonging to the previous Direct2D device.
     fn release_graphics(&mut self) {}

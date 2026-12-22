@@ -3,9 +3,14 @@ use super::*;
 
 // Keep equal spacing and hit targets as the available width changes.
 fn slot(r: Rect, index: usize, count: usize) -> Rect {
-    let gap = 4.;
+    let gap = 8.;
     let width = (r.w - gap * (count - 1) as f32) / count as f32;
-    rect(r.x + (width + gap) * index as f32, r.bottom() - 44., width, 43.)
+    rect(
+        r.x + (width + gap) * index as f32,
+        r.bottom() - 44.,
+        width,
+        43.,
+    )
 }
 
 #[test]
@@ -26,23 +31,52 @@ pub(super) fn link(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, text: &str) ->
     let title = t(text);
     ui.tip(&resp, r, &title);
     let compact = r.w < 175. || r.h >= 40.;
-    let c = visual::hue(th, if glyph == "\u{E8B7}" { 2 } else { 0 });
+    let primary = matches!(
+        text,
+        "Show recent work" | "Create a project" | "Resume tracking" | "Clear search"
+    );
+    let c = if primary || resp.hovered {
+        visual::accent(th)
+    } else {
+        th.dim
+    };
     if compact {
-        pixo_kit::faded_surface(ui, r, c, 0.15, true);
+        ui.cv.fill_rrect(
+            r.inset_xy(0., if r.w < 140. { 0. } else { 3. }),
+            8.,
+            if primary { c.a(0.17) } else { th.ink.a(0.045) },
+        );
     }
     if r.w < 140. && r.h >= 40. {
-        visual::mark(ui, rect(r.x, r.y, r.w, 18.), glyph, c, 13.);
-        let area = rect(r.x + 3., r.y + 18., r.w - 6., r.h - 19.);
+        visual::mark(ui, rect(r.x, r.y + 5., r.w, 16.), glyph, c, 12.);
+        let area = rect(r.x + 3., r.y + 20., r.w - 6., r.h - 21.);
         ui.cv.text(
-            &title, area,
-            &th.text(10.).line_height(12.).wrap().max_lines(2).middle().trim().center(),
+            &title,
+            area,
+            &th.text(10.)
+                .line_height(12.)
+                .wrap()
+                .max_lines(2)
+                .middle()
+                .trim()
+                .center(),
         );
         return resp.clicked;
     }
     visual::mark(ui, rect(r.x + 1., r.y, 25., r.h), glyph, c, 14.);
     let area = rect(r.x + 28., r.y, r.w - if compact { 33. } else { 55. }, r.h);
-    let style = th.text(if compact { 11. } else { 12. })
-        .wrap().max_lines(2).line_height(14.).middle().trim();
+    let style = th
+        .text(if compact { 11.5 } else { 12. })
+        .wrap()
+        .max_lines(2)
+        .line_height(14.)
+        .middle()
+        .trim();
+    let style = if primary {
+        style.semibold()
+    } else {
+        style.color(th.dim.mix(th.ink, 0.55))
+    };
     ui.cv.text(&title, area, &style);
     if !compact {
         ui.cv.text(
@@ -58,21 +92,25 @@ pub(super) fn link(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, text: &str) ->
 }
 
 fn intro(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, title: &str, text: &str) {
-    let tab = match glyph {
-        "\u{E8B7}" => 2,
-        "\u{E8BD}" | "\u{ED1A}" => 1,
-        "\u{E7F4}" => 3,
-        _ => 0,
-    };
-    visual::illustration(ui, th, rect(r.x, r.y + 26., r.w, 46.), glyph, tab);
+    let center = rect(r.cx() - 16., r.y + 32., 32., 32.);
+    let c = visual::accent(th);
+    ui.cv.fill_oval(center, c.a(0.10));
+    visual::mark(ui, center, glyph, c, 17.);
     ui.cv.text(
         &t(title),
-        rect(r.x, r.y + 72., r.w, 22.),
+        rect(r.x, r.y + 68., r.w, 23.),
         &th.title(14.).middle().center().trim(),
     );
     let description = t(text);
-    let body = rect(r.x + 6., r.y + 96., r.w - 12., 45.);
-    let style = th.text_dim(11.5).wrap().line_height(14.).max_lines(3).trim().center();
+    let body = rect(r.x + 10., r.y + 94., r.w - 20., 46.);
+    let style = th
+        .text(11.5)
+        .color(th.dim.mix(th.ink, 0.3))
+        .wrap()
+        .line_height(15.)
+        .max_lines(3)
+        .trim()
+        .center();
     ui.cv.text(&description, body, &style);
 }
 impl FlowPage {
@@ -98,7 +136,7 @@ impl FlowPage {
             (
                 "\u{E8B7}",
                 "Group related work",
-                "Drop files here or choose items from Now. Reopen the set with one click.",
+                "Drop files here or choose recent items. Reopen the set with one click.",
             )
         } else if hidden {
             (
@@ -126,7 +164,7 @@ impl FlowPage {
                 self.create_project(ui);
                 return;
             }
-            if link(ui, th, row(1), "\u{E916}", "Browse recent work") {
+            if link(ui, th, row(1), "\u{E9D2}", "Browse recent work") {
                 self.switch(0);
                 ui.animate();
             }
@@ -136,7 +174,7 @@ impl FlowPage {
                     ui,
                     th,
                     row(0),
-                    "\u{E768}",
+                    if hidden { "\u{E890}" } else { "\u{E768}" },
                     if hidden {
                         "Show recent work"
                     } else {

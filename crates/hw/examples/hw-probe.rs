@@ -1,6 +1,7 @@
 //! Prints everything pixo-hw reads, once a second, to compare with Windows' own tools.
 //!
 //!   probe [seconds]          every number at Full, each second (default 10 s)
+//!   probe latency            time to first Overview readings, without printing personal data
 //!   probe quiet [seconds]    Full with nobody printing: only the sampler's own CPU cost
 //!   probe overview [seconds]  Full with the overview subpage active
 //!   probe light [seconds]    the same at Light
@@ -99,11 +100,51 @@ fn print(s: &Snapshot) {
     }
 }
 
+/// Measure delivery to the page, including the first usable counter deltas.
+/// Do not pre-warm drivers or query hardware outside the normal monitor path.
+fn latency() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let monitor = Monitor::new(std::sync::Arc::new(move || {
+        let _ = tx.try_send(());
+    }));
+    monitor.set_app_view(pixo_hw::monitor::AppView::Overview);
+    for pass in ["Cold", "Reopen"] {
+        let mut seq = monitor.snapshot().seq;
+        let mut times = [None; 7];
+        let start = Instant::now();
+        monitor.set_level(Level::Full);
+        while let Some(left) = Duration::from_millis(3500).checked_sub(start.elapsed()) {
+            if rx.recv_timeout(left).is_err() { break; }
+            let Some(s) = monitor.snapshot_after(seq) else { continue };
+            seq = s.seq;
+            if s.level != Level::Full { continue; }
+            let elapsed = start.elapsed().as_millis();
+            let available = [
+                s.memory.total > 0, s.cpu.is_some(), s.net.adapter.is_some(),
+                !s.apps.is_empty(), !s.drives.is_empty(), s.gpu_load().is_some(), s.net.ready && s.net.online,
+            ];
+            for (time, ready) in times.iter_mut().zip(available) {
+                if ready { time.get_or_insert(elapsed); }
+            }
+        }
+        println!("{pass}  (time to first available value, including cached readings)");
+        for (name, ms) in ["RAM", "CPU", "Adapter", "Apps", "Drives", "GPU", "Network rates"].into_iter().zip(times) {
+            let value = ms.map_or_else(|| "unavailable".into(), |n| format!("{n} ms"));
+            println!("  {name:<14} {value}");
+        }
+        if pass == "Cold" {
+            monitor.set_level(Level::Light);
+            std::thread::sleep(Duration::from_millis(750));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("");
     let number = |i: usize| args.get(i).and_then(|a| a.parse::<u64>().ok());
 
+    if mode == "latency" { return latency(); }
     if mode == "fps" {
         let pid = number(1).unwrap_or(0) as u32;
         println!("this account can count frames itself: {}", fps::account_can_trace());

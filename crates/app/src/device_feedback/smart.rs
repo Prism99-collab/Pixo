@@ -197,7 +197,7 @@ impl DeviceFeedback {
             state.next = now + 30.;
             let (tx, rx) = mpsc::channel();
             state.probe = Some(rx);
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().name("pixo-network-check".into()).spawn(move || {
                 let _ = tx.send(pixo_hw::connection_sample());
             });
         }
@@ -233,7 +233,11 @@ impl DeviceFeedback {
             state.check_dir = now + 21600.;
             let (tx, rx) = mpsc::channel();
             state.scan = Some(rx);
-            std::thread::spawn(move || {
+            let _ = std::thread::Builder::new().name("pixo-folder-size".into()).spawn(move || {
+                // A large Downloads tree can compete with foreground disk I/O.
+                // Apply background priority only to this short-lived worker.
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+                unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
                 if let Some(path) = downloads() {
                     let _ = tx.send(size(&path));
                 }

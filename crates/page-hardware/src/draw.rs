@@ -1,4 +1,4 @@
-//! The page's own instruments: a trace of the last minute, a thin scale with its limit mark, a big readout with
+//! The page's own instruments: up to five minutes of history, a thin scale with its limit mark, a big readout with
 //! its unit. Drawn the same in every theme, with the theme's ink; Neon gets cut plates and cyan traces.
 
 use pixo_kit::theme::{NEON_CYAN, NEON_YELLOW};
@@ -7,76 +7,105 @@ use pixo_ui::{pt, rect, stop, Color, Id, Paint, PathBuilder, Point, Rect, Stroke
 
 use crate::fmt::Level;
 
-/// One minute even at the sampler's minimum 250 ms spacing, plus edge points.
-pub const SPAN: usize = 256;
-/// Allow three background sensor intervals for late or unavailable readings.
+use pixo_hw::monitor::CHART_MS;
+use std::collections::VecDeque;
+
+/// Two extrema per 2.5 s bucket keep short spikes visible without building
+/// thousands of Béziers on every frame. Keep the two live samples untouched.
+const BUCKET_MS: u64 = 2500;
+const BUCKETS: usize = (CHART_MS / BUCKET_MS) as usize + 3;
+const SPAN: usize = BUCKETS * 2 + 2;
 pub const GAP_MS: u64 = 15_000;
 
-/// The last readings of one value, oldest first.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    ms: u64,
+    value: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Bucket {
+    lo: Reading,
+    hi: Reading,
+}
+
+impl Bucket {
+    fn points(&self) -> impl Iterator<Item = Reading> {
+        let (a, b) = if self.lo.ms <= self.hi.ms { (self.lo, self.hi) } else { (self.hi, self.lo) };
+        std::iter::once(a).chain((a.ms != b.ms).then_some(b))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Series {
-    v: Vec<f32>,
-    ms: Vec<u64>,
-    /// The scale's top for values without a natural one (speeds, watts): up fast for a peak, slowly back down.
+    past: VecDeque<Bucket>,
+    previous: Option<Reading>,
+    latest: Option<Reading>,
+    first_ms: u64,
     top: f32,
 }
 
 impl Series {
-    #[cfg(test)]
-    pub fn push(&mut self, x: f32) {
-        self.push_at(self.ms.last().copied().unwrap_or_default() + 200, x);
-    }
-
     pub fn push_at(&mut self, ms: u64, x: f32) {
-        if self.ms.last().is_some_and(|t| ms.saturating_sub(*t) > GAP_MS) {
+        if self.latest.is_some_and(|t| ms.saturating_sub(t.ms) > GAP_MS) {
             self.clear();
         }
-        while self.v.len() == SPAN || self.ms.get(1).is_some_and(|t| ms.saturating_sub(*t) > 61000) {
-            self.v.remove(0);
-            self.ms.remove(0);
+        if self.latest.is_none() {
+            self.first_ms = ms;
         }
-        self.ms.push(ms);
-        self.v.push(x.max(0.0));
+        if let Some(old) = self.previous {
+            match self.past.back_mut() {
+                Some(b) if b.lo.ms / BUCKET_MS == old.ms / BUCKET_MS => {
+                    if old.value < b.lo.value { b.lo = old; }
+                    if old.value >= b.hi.value { b.hi = old; }
+                }
+                _ => self.past.push_back(Bucket { lo: old, hi: old }),
+            }
+        }
+        // Keep the bucket just outside the viewport for the left-edge segment.
+        while self.past.len() > BUCKETS
+            || self.past.get(1).is_some_and(|b| ms.saturating_sub(b.hi.ms.max(b.lo.ms)) > CHART_MS)
+        {
+            self.past.pop_front();
+        }
+        self.previous = self.latest.replace(Reading { ms, value: x.max(0.) });
         let want = self.peak() * 1.15;
         self.top = if self.top <= 0.0 { want } else { self.top + (want - self.top) * if want > self.top { 0.6 } else { 0.2 } };
     }
 
     pub fn clear(&mut self) {
-        self.ms.clear();
-        self.v.clear();
+        self.past.clear();
+        self.previous = None;
+        self.latest = None;
         self.top = 0.0;
     }
 
-    pub fn len(&self) -> usize {
-        self.v.len()
+    fn points(&self) -> impl Iterator<Item = Reading> + '_ {
+        self.past.iter().flat_map(Bucket::points).chain(self.previous).chain(self.latest)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.latest.is_none()
     }
 
     /// Interpolate only the display. Warnings and thresholds always use raw data.
     pub fn display(&self, value: f32, glide: f32) -> f32 {
-        if glide <= 0. || self.v.len() < 2 { return value; }
-        let prev = self.v[self.v.len() - 2];
-        value + (prev - value) * glide * glide * (3. - 2. * glide)
+        let Some(prev) = self.previous else { return value };
+        value + (prev.value - value) * glide * glide * (3. - 2. * glide)
     }
 
-    #[cfg(test)]
-    pub fn values(&self) -> &[f32] {
-        &self.v
+    fn peak(&self) -> f32 {
+        let recent = self.latest.into_iter().chain(self.previous).map(|r| r.value).fold(0., f32::max);
+        self.past.iter().map(|b| b.hi.value).fold(recent, f32::max)
     }
 
-    pub fn peak(&self) -> f32 {
-        self.v.iter().copied().fold(0.0, f32::max)
-    }
-
-    /// The scale's top, at least `floor` (a trickle stays low instead of filling the chart).
     pub fn top(&self, floor: f32) -> f32 {
         self.top.max(floor)
     }
 
-    /// Nothing moved lately: a new reading needn't glide in.
     pub fn still(&self) -> bool {
-        let mut last = self.v.iter().rev();
-        let Some(a) = last.next() else { return true };
-        last.all(|b| (a - b).abs() < 0.05)
+        let Some(a) = self.latest else { return true };
+        self.points().all(|b| (a.value - b.value).abs() < 0.05)
     }
 }
 
@@ -160,19 +189,17 @@ pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
         let y = y_of(limit).round() + 0.5;
         ui.cv.line(pt(r.x + 4.0, y), pt(r.right() - 4.0, y), t.color.mix(Color::WHITE, 0.3).a(0.45), &Stroke::new(1.0).dash(&[2.0, 3.0], 0.0));
     }
-    let n = t.data.len();
-    if n == 0 {
-        return;
-    }
-    let times = &t.data.ms;
-    let end = times[n - 1];
-    let step = end.saturating_sub(times[n.saturating_sub(2)]) as f32;
-    let slide = t.glide * step;
-
+    let Some(end) = t.data.latest else { return };
+    let step = t.data.previous.map_or(0, |prev| end.ms.saturating_sub(prev.ms));
+    let slide = t.glide * step as f32;
+    // Give a cold start a full minute of width, then grow continuously to five.
+    let window = (end.ms.saturating_sub(t.data.first_ms) as f32 - slide).clamp(60_000., CHART_MS as f32);
     let mut p = [pt(0., 0.); SPAN];
-    for (i, value) in t.data.v.iter().enumerate() {
-        let age = end.saturating_sub(times[i]) as f32 - slide;
-        p[i] = pt(r.right() - age * r.w / 60000., y_of(*value));
+    let mut n = 0;
+    for sample in t.data.points() {
+        let age = end.ms.saturating_sub(sample.ms) as f32 - slide;
+        p[n] = pt(r.right() - age * r.w / window, y_of(sample.value));
+        n += 1;
     }
     if n == 1 {
         ui.cv.fill_circle(pt(r.right() - 2.0, p[0].y), 1.5, t.color);
@@ -254,54 +281,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_series_keeps_a_minute() {
+    fn peak_and_dip_survive_five_minutes_at_the_fastest_cadence() {
         let mut s = Series::default();
-        assert!(s.still() && s.len() == 0 && s.top(1.0) == 1.0);
-        for i in 0..SPAN + 40 {
-            s.push(i as f32);
+        assert!(s.still() && s.is_empty() && s.top(1.) == 1.);
+        for i in 0..=1600 {
+            let value = match i { 602 => 99., 603 => -1., _ => 5. };
+            s.push_at(i * 250, value);
         }
-        assert_eq!(s.len(), SPAN);
-        assert_eq!(s.values()[0], 40.0);
-        assert_eq!(s.peak(), (SPAN + 39) as f32);
+        let points: Vec<_> = s.points().collect();
+        assert!(points.len() <= SPAN);
+        assert!(points[0].ms <= 100_000 && points[0].ms >= 95_000);
+        assert!(points.windows(2).all(|pair| pair[0].ms < pair[1].ms));
+        assert!(points.iter().any(|p| p.ms == 602 * 250 && p.value == 99.));
+        assert!(points.iter().any(|p| p.ms == 603 * 250 && p.value == 0.));
+        assert_eq!(s.peak(), 99.);
         assert!(!s.still());
-        s.push(-3.0); // never below zero
-        assert_eq!(s.values()[SPAN - 1], 0.0);
         s.clear();
-        assert_eq!(s.len(), 0);
+        assert!(s.is_empty());
     }
 
     #[test]
-    fn a_minute_survives_idle_then_live_sampling_but_not_sleep() {
+    fn history_survives_idle_then_live_sampling_but_not_sleep() {
         let mut s = Series::default();
-        for i in 0..=25 { s.push_at(i * 2500, 20.); }
-        s.push_at(70500, 20.); // delayed sensor update, retain previous readings
-        assert!(s.ms[0] <= 10_500);
-        for i in 1..=160 {
-            let now = 70500 + i * 400;
+        for i in 0..=121 { s.push_at(i * 2500, 20.); }
+        s.push_at(310_500, 20.);
+        for i in 1..=800 {
+            let now = 310_500 + i * 400;
             s.push_at(now, 80.);
-            assert!(s.ms[0] <= now - 60_000);
+            assert!(s.points().next().unwrap().ms <= now - CHART_MS);
             if i == 1 {
                 assert_eq!(s.display(80., 0.5), 50.);
                 assert_eq!(s.display(80., 0.), 80.);
             }
         }
-        s.push_at(160_000, 40.);
-        assert_eq!(s.values(), &[40.]);
+        s.push_at(660_000, 40.);
+        assert_eq!(s.points().count(), 1);
+        assert_eq!(s.latest.unwrap().value, 40.);
     }
 
     #[test]
     fn the_scale_rises_fast_and_falls_slowly() {
         let mut s = Series::default();
-        s.push(100.0);
-        let peak = s.top(0.0);
-        assert!((peak - 115.0).abs() < 0.01);
-        for _ in 0..SPAN {
-            s.push(1.0);
-        }
-        // the peak has left the window: the scale came down, but not in one step
-        s.push(1.0);
-        assert!(s.top(0.0) < peak && s.top(0.0) >= 1.15);
-        assert_eq!(s.top(500.0), 500.0);
+        s.push_at(0, 100.);
+        let peak = s.top(0.);
+        assert!((peak - 115.).abs() < 0.01);
+        for i in 1..=122 { s.push_at(i * 2500, 1.); }
+        assert!(s.top(0.) < peak && s.top(0.) > 1.15);
+        assert_eq!(s.top(500.), 500.);
         assert!(s.still());
     }
 }

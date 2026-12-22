@@ -70,6 +70,7 @@ impl Sources {
         plan: &SearchPlan,
         s: &Settings,
         ready: bool,
+        leading: usize,
     ) {
         let q = plan.terms.trim();
         if q.is_empty() || !plan.intents.is_empty() || plan.fact.is_some() {
@@ -79,7 +80,7 @@ impl Sources {
             let lower = q.to_lowercase();
             let words: Vec<_> = lower.split_whitespace().collect();
             if s.search_windows {
-                let pos = rows.len().min(1);
+                let pos = rows.len().min(1.max(leading));
                 let hits = self
                     .windows
                     .iter()
@@ -143,7 +144,7 @@ impl Sources {
                         self.cache = Some((q.into(), snapshot, hits));
                     }
                     if let Some((_, _, hits)) = &self.cache {
-                        let pos = rows.len().min(3);
+                        let pos = rows.len().min(3.max(leading));
                         rows.splice(pos..pos, hits.iter().cloned());
                     }
                 }
@@ -232,7 +233,7 @@ fn windows_match_title_or_executable_and_respect_the_switch() {
             ..Default::default()
         };
         let mut rows = vec![];
-        sources.append(&mut rows, &plan, &s, true);
+        sources.append(&mut rows, &plan, &s, true, 0);
         assert_eq!(rows.len(), expected);
     }
     let mut rows = vec![];
@@ -241,7 +242,7 @@ fn windows_match_title_or_executable_and_respect_the_switch() {
         ..Default::default()
     };
     s.search_windows = false;
-    sources.append(&mut rows, &plan, &s, true);
+    sources.append(&mut rows, &plan, &s, true, 0);
     assert!(rows.is_empty());
     sources.leave();
     assert!(sources.windows.is_empty());

@@ -7,9 +7,9 @@ use std::path::Path;
 
 type Row = (String, String, Action);
 
-fn extension(action: &Action) -> String {
+fn extension(action: &Action, launcher: bool) -> String {
     match action {
-        Action::Open(e) if e.kind == Kind::File => Path::new(&e.target)
+        Action::Open(e) if e.kind == Kind::File => Path::new(if launcher && e.detail.as_deref() == Some("Recent") { &e.name } else { &e.target })
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
@@ -61,24 +61,39 @@ impl SearchPage {
         let mut y = content.y;
         let heading = content.h >= 145.;
         if heading {
-            let label = if self.first == 0 {
+            let label = if self.first == 0 && !self.query.is_empty() {
                 t("Top hit")
             } else {
                 t("Results")
             };
             ui.cv.text(
                 &label,
-                rect(body.x + 6., y, width - 12., 15.),
-                &th.text_dim(10.).middle(),
+                rect(body.x + 6., y, width - 77., 15.),
+                &th.text_dim(10.).semibold().middle().trim(),
+            );
+            ui.cv.text(
+                &format!("{} / {}", self.selected + 1, rows.len()),
+                rect(body.x + width - 69., y, 58., 15.),
+                &th.text_dim(10.).tabular().middle().right().trim(),
             );
             y += 16.;
         }
         let stride = ((content.bottom() - y) / 4.).min(36.);
+        if self.launcher {
+            let row = self.selected.saturating_sub(self.first) as f32;
+            let high = ui.tween(id("launcher.selection"), row, 0.11, pixo_ui::Ease::OutCubic)
+                .clamp(0., rows.len().saturating_sub(self.first + 1).min(3) as f32);
+            let band = rect(body.x, y + high * stride, width - 4., stride - 1.);
+            let tint = th.pills.unwrap_or(th.accent);
+            fill_shape(ui, th, band, 8., pixo_ui::Paint::horizontal(&[
+                pixo_ui::stop(0., tint.a(0.22)), pixo_ui::stop(1., tint.a(0.09)),
+            ]));
+        }
         for (i, (label, kind, action)) in rows.iter().enumerate().skip(self.first).take(4) {
             let b = rect(body.x, y, width - 4., stride - 1.);
             y += stride;
             let selected = i == self.selected;
-            if selected {
+            if selected && !self.launcher {
                 fill_shape(
                     ui,
                     th,
@@ -104,7 +119,7 @@ impl SearchPage {
                     let ink = th.ink.mix(th.accent, amount);
                     pixo_kit::stroke_shape(ui, th, chip, 5., ink.a(0.26), 1.);
                     ui.cv.text(
-                        if hover { "\u{E712}" } else { "\u{E751}" },
+                        if hover || self.launcher { "\u{E712}" } else { "\u{E751}" },
                         chip,
                         &th.icon(10.).color(ink).middle().center(),
                     );
@@ -125,7 +140,7 @@ impl SearchPage {
             if let Action::Open(e) = action {
                 ui.tip(&response, hit, &e.target);
             }
-            let ext = extension(action);
+            let ext = extension(action, self.launcher);
             if !ext.is_empty() {
                 let tag = ext.chars().take(6).collect::<String>().to_uppercase();
                 let ink = accent(th, &ext);
@@ -145,11 +160,24 @@ impl SearchPage {
                 right -= w + 5.;
             }
             self.draw_icon(ui, th, action, rect(b.x + 6., b.cy() - 9., 18., 18.));
-            ui.cv.text(
-                label,
-                rect(b.x + 31., b.y, right - b.x - 31., b.h),
-                &th.text(12.).middle().trim(),
-            );
+            let mut title = rect(b.x + 31., b.y, right - b.x - 31., b.h);
+            if self.launcher {
+                if let Action::Open(e) = action {
+                    if matches!(e.kind, Kind::File | Kind::Folder) && Path::new(&e.target).is_absolute() {
+                        // Distinguish same-named files without opening the actions menu.
+                        let parent = if e.detail.as_deref() == Some("Recent") {
+                            t("Recent")
+                        } else {
+                            actions::compact(&actions::parent(&e.target), (title.w / 5.4) as usize)
+                        };
+                        ui.cv.text(&parent, rect(title.x, b.cy() + 1., title.w, 13.),
+                            &th.text_dim(9.5).middle().trim());
+                        title.y = b.cy() - 14.;
+                        title.h = 16.;
+                    }
+                }
+            }
+            ui.cv.text(label, title, &th.text(12.).middle().trim());
         }
         if rows.len() > 4 {
             let h = content.h * 4. / rows.len() as f32;
@@ -180,9 +208,17 @@ impl SearchPage {
     }
 
     fn pane(&mut self, ui: &mut Ui, th: &Theme, r: Rect, (name, kind, action): &Row) {
-        fill_shape(ui, th, r, 11., th.ink.a(0.048));
-        pixo_kit::stroke_shape(ui, th, r.inset(0.5), 11., th.ink.a(0.08), 1.);
-        let ext = extension(action);
+        let ext = extension(action, self.launcher);
+        if self.launcher {
+            let tint = accent(th, &ext).mix(th.accent, 0.25);
+            fill_shape(ui, th, r, 12., pixo_ui::Paint::vertical(&[
+                pixo_ui::stop(0., tint.a(0.16)), pixo_ui::stop(1., th.ink.a(0.04)),
+            ]));
+            pixo_kit::stroke_shape(ui, th, r.inset(0.5), 12., tint.a(0.15), 1.);
+        } else {
+            fill_shape(ui, th, r, 11., th.ink.a(0.048));
+            pixo_kit::stroke_shape(ui, th, r.inset(0.5), 11., th.ink.a(0.08), 1.);
+        }
         let format = preview::format(&ext);
         let mut label = match format {
             Format::Code => t("Code"),
@@ -198,13 +234,19 @@ impl SearchPage {
             if e.kind == Kind::File {
                 path = &e.target;
             }
-            if Path::new(&e.target).is_absolute() {
-                folder = actions::compact(&actions::parent(&e.target), 24);
-            }
-            if let Some(info) = self.facts.get(&e.target) {
-                facts = info.replace('\n', "  ·  ");
-            } else if let Some(detail) = &e.detail {
-                facts = detail.clone();
+            if self.launcher && e.detail.as_deref() == Some("Recent") {
+                // A shell link's parent and size describe the link, not the original.
+                path = "";
+                folder = t("Recent");
+            } else {
+                if Path::new(&e.target).is_absolute() {
+                    folder = actions::compact(&actions::parent(&e.target), 24);
+                }
+                if let Some(info) = self.facts.get(&e.target) {
+                    facts = info.replace('\n', "  ·  ");
+                } else if let Some(detail) = &e.detail {
+                    facts = detail.clone();
+                }
             }
         }
         if label == facts {
@@ -245,8 +287,10 @@ impl SearchPage {
                 .trim(),
         );
         let media = rect(card.x, r.y + 6., card.w, y - r.y - 10.);
-        fill_shape(ui, th, media, 7., th.ink.a(0.06));
-        self.preview.update(ui, path, format, self.wake.as_ref());
+        if !self.launcher {
+            fill_shape(ui, th, media, 7., th.ink.a(0.06));
+        }
+        self.preview.update(ui, path, if path.is_empty() { Format::Other } else { format }, self.wake.as_ref());
         if matches!(action, Action::Clip(_) | Action::Note(_)) {
             preview::snippet(ui, th, media, name);
         } else if !self.preview.draw(ui, th, media) {

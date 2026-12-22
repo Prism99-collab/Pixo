@@ -4,7 +4,7 @@
 //! - `Level::Light`: what the closed notch and the strain watch need. CPU and memory every 2.5 s; the graphics
 //!   cards (load, memory, temperature) and the thermal zone every 5 s (`sensors_seq` ticks then).
 //! - `Level::Full`: CPU and network every 400 ms, sensors every 1.2 s, battery every 3 s,
-//!   processes every 5 s when needed, drives every 15 s.
+//!   processes every 2 s when needed, drives every 15 s.
 //!
 //! Two extras work at any level but Off: `watch_process` (a game or a full-screen app in front: its GPU share, and
 //! the fast sensors once a second) and `track_apps` (the busiest apps even at Light, for the strain log).
@@ -69,6 +69,8 @@ pub struct Snapshot {
     pub apps_seq: u64,
     /// Full only.
     pub drives: Vec<Drive>,
+    /// Distinguish an outstanding request from an empty drive list.
+    pub drives_ready: bool,
     /// Seconds since Windows started.
     pub uptime_s: u64,
 }
@@ -120,6 +122,11 @@ struct Ctl {
     running: bool,
 }
 
+pub const CHART_MS: u64 = 5 * 60_000;
+const MIN_SAMPLE_MS: u64 = 250;
+// Extra space for the interpolated left edge at the fastest possible cadence.
+const MAX_TRENDS: usize = (CHART_MS / MIN_SAMPLE_MS) as usize + 3;
+
 /// A timestamped chart sample. Never retain process names, paths or full snapshots.
 pub struct Trend {
     pub ms: u64,
@@ -137,11 +144,21 @@ impl Trend {
             ms, seq: s.seq, cpu: s.cpu,
             ram: (s.memory.total > 0).then(|| s.memory.percent()),
             cards: s.gpus.iter().map(|g| (g.luid, g.load, g.temp_c)).collect(),
-            network: (s.level == Level::Full && s.net.adapter.is_some())
+            network: (s.level == Level::Full && s.net.ready && s.net.adapter.is_some())
                 .then_some((s.net.down_bps as f32, s.net.up_bps as f32)),
             watts: s.battery.as_ref().and_then(|b| b.rate_w).map(f32::abs),
         }
     }
+}
+
+fn record(history: &mut VecDeque<Trend>, point: Trend) {
+    // Keep two real samples for the left edge while the latest one slides in.
+    while history.len() >= MAX_TRENDS
+        || history.get(2).is_some_and(|p| point.ms.saturating_sub(p.ms) > CHART_MS)
+    {
+        history.pop_front();
+    }
+    history.push_back(point);
 }
 
 struct Shared {
@@ -276,7 +293,7 @@ fn run(shared: &Shared) {
             *c
         };
         // never two readings a blink apart (a level change wakes the thread early): the rates need some time to measure
-        if let Some(short) = Duration::from_millis(250).checked_sub(sampler.at.elapsed()) {
+        if let Some(short) = Duration::from_millis(MIN_SAMPLE_MS).checked_sub(sampler.at.elapsed()) {
             let (current, _) = shared.changed.wait_timeout_while(lock(&shared.ctl), short, |c| *c == ctl)
                 .unwrap_or_else(PoisonError::into_inner);
             if *current != ctl {
@@ -287,18 +304,11 @@ fn run(shared: &Shared) {
         let ms = pixo_core::time::tick_ms();
         sampler.snap.sampled_at = pixo_core::time::now_unix();
         let point = Trend::from_snapshot(&sampler.snap, ms);
-        {
-            let mut history = lock(&shared.history);
-            // Leave a left-edge point for clipping the first segment to one minute.
-            while history.len() >= 256 || history.front().is_some_and(|p| ms.saturating_sub(p.ms) > 76_000) {
-                history.pop_front();
-            }
-            history.push_back(point);
-        }
+        record(&mut lock(&shared.history), point);
         *lock(&shared.snapshot) = sampler.snap.clone();
         (shared.wake)();
         // Include time spent sampling in the period so expensive GPU queries
-        // don't stretch a one-minute graph. Always allow the worker to sleep.
+        // don't stretch a graph. Always allow the worker to sleep.
         let remaining = period.saturating_sub(sampler.at.elapsed()).max(Duration::from_millis(50));
         let _ = shared.changed.wait_timeout_while(lock(&shared.ctl), remaining, |c| *c == ctl);
     }
@@ -326,6 +336,31 @@ struct Probe<I, O> {
 }
 
 impl<I: Send + 'static, O: Send + 'static> Probe<I, O> {
+    /// During the first two reads only, let fast replies land in the current
+    /// frame. Every probe shares one deadline on the background sampler. A
+    /// slow driver never blocks the UI or delays the steady-state cadence.
+    fn warm_poll<F: FnMut(I) -> O + 'static>(
+        slot: &mut Option<Self>,
+        deadline: Option<Instant>,
+        workers: &Workers,
+        name: &'static str,
+        request: Option<I>,
+        ttl_ms: u64,
+        init: impl FnOnce() -> F + Send + 'static,
+    ) -> Option<O> {
+        let result = Self::poll(slot, workers, name, request, ttl_ms, init);
+        if result.is_some() {
+            return result;
+        }
+        let remaining = deadline?.saturating_duration_since(Instant::now());
+        let probe = slot.as_mut()?;
+        let started = probe.pending?;
+        let value = probe.rx.recv_timeout(remaining).ok()?;
+        probe.pending = None;
+        probe.last = (started.elapsed() <= Duration::from_millis(ttl_ms)).then_some(started);
+        probe.last.map(|_| value)
+    }
+
     // Construct thread-affine readers inside their worker. Never enqueue a
     // second request before retrieving the first, even after its deadline.
     fn poll<F: FnMut(I) -> O + 'static>(
@@ -404,6 +439,8 @@ struct Sampler {
     started: Instant,
     at: Instant,
     readings: u64,
+    warm_left: u8,
+    apps_visible: bool,
     fallback: Cpu,
     readers: Readers,
     by_pid: Arc<crate::gpu::ProcessEngines>,
@@ -424,6 +461,8 @@ impl Sampler {
             started: now,
             at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             readings: 0,
+            warm_left: 2,
+            apps_visible: false,
             fallback: Cpu::default(), // GetSystemTimes only, no PDH or firmware
             readers: Readers::default(),
             by_pid: Arc::default(),
@@ -442,12 +481,20 @@ impl Sampler {
     fn sample(&mut self, ctl: &Ctl, workers: &Workers) -> Duration {
         let full = ctl.level == Level::Full;
         let fast = full || ctl.watch.is_some();
+        let visible = full && ctl.app_view.needs_processes();
+        let entering = full && self.snap.level != Level::Full;
+        if entering || (visible && !self.apps_visible) {
+            self.warm_left = 2;
+        }
+        self.apps_visible = visible;
+        let quick = (self.warm_left > 0).then(|| Instant::now() + Duration::from_millis(20));
+        self.warm_left = self.warm_left.saturating_sub(1);
         // (the second reading too: a card's load is measured between two)
         // Only increase the cadence while Hardware is visible. GPU enumeration and temperature queries
         // run independently. A tracked game needs fresh engine data every tick.
         let sensor_period = if ctl.watch.is_some() { 1000 } else if full { 1200 } else { 5000 };
         // A new target must never inherit another process's GPU reading.
-        if self.watched != ctl.watch || (full && self.snap.level != Level::Full) || self.readings < 2 {
+        if self.watched != ctl.watch || entering || self.readings < 2 {
             self.sensors_at = None;
             self.watched = ctl.watch;
             self.snap.watched_gpu = None;
@@ -464,13 +511,15 @@ impl Sampler {
         let now = self.started.elapsed().as_secs_f64();
         let busy = self.fallback.read(false, false, now);
         s.memory = crate::cpu::memory(full).unwrap_or_default();
-        let cpu = Probe::poll(&mut readers.cpu, workers, "cpu", Some((full, sensors, now)),
+        let cpu = Probe::warm_poll(&mut readers.cpu, quick, workers, "cpu", Some((full, sensors, now)),
             if fast { 2000 } else { 6000 }, || {
+                crate::hwinfo::chip();
                 let mut cpu = Cpu::new();
                 move |(full, thermal, time)| (cpu.read(full, thermal, time), thermal)
             });
         if let Some((r, thermal)) = cpu {
-            (s.cpu, s.cpu_source, s.cores, s.cpu_mhz) = (r.total, r.source, r.cores, r.mhz);
+            (s.cpu, s.cpu_source) = if r.total.is_some() { (r.total, r.source) } else { (busy.total, busy.source) };
+            (s.cores, s.cpu_mhz) = (r.cores, r.mhz);
             if thermal {
                 s.thermal_zone = r.zone;
                 self.zone_at = readers.cpu.as_ref().and_then(|p| p.last);
@@ -488,7 +537,7 @@ impl Sampler {
         }
 
         let was_fresh = !Probe::stale(&readers.gpu);
-        if let Some((cards, processes, known)) = Probe::poll(&mut readers.gpu, workers, "gpu",
+        if let Some((cards, processes, known)) = Probe::warm_poll(&mut readers.gpu, quick, workers, "gpu",
             sensors.then_some(()), sensor_ttl, || {
                 let mut gpu = GpuReader::new();
                 let mut engines = GpuEngines::new();
@@ -531,7 +580,7 @@ impl Sampler {
         }
 
         if full || ctl.game_ping {
-            if let Some(pair) = Probe::poll(&mut readers.net, workers, "network", Some(()), 3000, || {
+            if let Some(pair) = Probe::warm_poll(&mut readers.net, quick, workers, "network", Some(()), 3000, || {
                 let mut net = NetReader::new();
                 let mut pinger = Pinger::new();
                 move |()| {
@@ -551,7 +600,7 @@ impl Sampler {
         }
         if full {
             let battery = due(&mut self.battery_at, 3000);
-            if let Some(value) = Probe::poll(&mut readers.battery, workers, "battery", battery.then_some(()), 7000, || {
+            if let Some(value) = Probe::warm_poll(&mut readers.battery, quick, workers, "battery", battery.then_some(()), 7000, || {
                 let mut reader = BatteryReader::new();
                 move |()| reader.read()
             }) {
@@ -561,7 +610,7 @@ impl Sampler {
                 self.battery_at = None;
             }
             let drives = due(&mut self.drives_at, 15000);
-            if let Some(value) = Probe::poll(&mut readers.drives, workers, "drives", drives.then_some(()), 31000,
+            if let Some(value) = Probe::warm_poll(&mut readers.drives, quick, workers, "drives", drives.then_some(()), 31000,
                 || |()| crate::hwinfo::drives()) {
                 s.drives = value;
             }
@@ -575,16 +624,16 @@ impl Sampler {
         if Probe::stale(&readers.battery) {
             s.battery = None;
         }
-        if Probe::stale(&readers.drives) {
+        s.drives_ready = !Probe::stale(&readers.drives);
+        if !s.drives_ready {
             s.drives.clear();
         }
 
-        let visible = full && ctl.app_view.needs_processes();
         if ctl.apps || visible {
             let period = if visible { 2000 } else { 5000 };
             let request = due(&mut self.apps_at, period).then(|| self.by_pid.clone());
             let priming = Probe::stale(&readers.apps);
-            if let Some(apps) = Probe::poll(&mut readers.apps, workers, "apps", request, period * 2 + 1000, || {
+            if let Some(apps) = Probe::warm_poll(&mut readers.apps, quick, workers, "apps", request, period * 2 + 1000, || {
                 let mut procs = Procs::new();
                 move |gpu: Arc<crate::gpu::ProcessEngines>| procs.sample(&gpu)
             }) {
@@ -593,6 +642,8 @@ impl Sampler {
                 if !priming {
                     s.apps = apps;
                     s.apps_seq += 1;
+                } else if readers.apps.as_ref().is_some_and(|p| p.pending.is_none()) {
+                    self.apps_at = None;
                 }
             }
             if Probe::stale(&readers.apps) {
@@ -607,7 +658,9 @@ impl Sampler {
         }
 
         // the very first reading has nothing to compare with: the next one comes quickly
-        let period = if self.readings == 1 { 300 } else if full { 400 } else if fast { 1000 } else { 2500 };
+        let period = if self.warm_left > 0 || self.readings == 2 {
+            MIN_SAMPLE_MS
+        } else if full { 400 } else if fast { 1000 } else { 2500 };
         Duration::from_millis(period)
     }
 }
@@ -616,6 +669,39 @@ impl Sampler {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn five_minutes_of_real_history_at_full_speed_and_idle() {
+        for step in [MIN_SAMPLE_MS, 400, 2500] {
+            let mut history = VecDeque::new();
+            for i in 0..=2 * CHART_MS / step {
+                record(&mut history, Trend::from_snapshot(&Snapshot::default(), i * step));
+            }
+            let span = history.back().unwrap().ms - history.front().unwrap().ms;
+            assert!((CHART_MS..=CHART_MS + 2 * step).contains(&span));
+            assert!(history.len() <= MAX_TRENDS);
+        }
+    }
+
+    #[test]
+    fn warm_poll_consumes_fast_replies_once_and_does_not_wait_for_stalled_drivers() {
+        let workers = Workers::default();
+        let mut slot = None;
+        let deadline = Some(Instant::now() + Duration::from_secs(2));
+        assert_eq!(Probe::warm_poll(&mut slot, deadline, &workers, "fast", Some(7), 3000, || |v| v), Some(7));
+        assert_eq!(Probe::poll(&mut slot, &workers, "fast", None, 3000, || |v| v), None);
+
+        let (release, gate) = std::sync::mpsc::channel();
+        let mut slow = None;
+        let expired = Some(Instant::now());
+        assert_eq!(Probe::warm_poll(&mut slow, expired, &workers, "slow", Some(2), 3000, move || move |v| {
+            let _ = gate.recv_timeout(Duration::from_secs(2));
+            v
+        }), None);
+        release.send(()).unwrap();
+        let deadline = Some(Instant::now() + Duration::from_secs(2));
+        assert_eq!(Probe::warm_poll(&mut slow, deadline, &workers, "slow", None, 3000, || |v| v), Some(2));
+    }
 
     #[test]
     fn probe_suspend_preserves_requested_detail_without_launching_readers() {

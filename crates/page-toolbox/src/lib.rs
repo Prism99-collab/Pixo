@@ -378,6 +378,7 @@ impl Drop for ToolboxPage {
     }
 }
 impl Page for ToolboxPage {
+    fn restart_blocked(&self) -> bool { self.rx.is_some() || self.dialog }
     fn picker_open(&self) -> bool { self.dialog }
 
     fn release_graphics(&mut self) {

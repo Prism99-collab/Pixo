@@ -1,5 +1,6 @@
 mod actions;
 mod desktop;
+mod launcher;
 mod preview;
 mod results;
 mod sources;
@@ -24,6 +25,15 @@ struct Index {
     starter_source: Option<Arc<Vec<Entry>>>,
     starters: Vec<Entry>,
 }
+impl Index {
+    fn request(&mut self, text: &str, shortcut: bool, scope: launcher::Scope) {
+        self.gen = if shortcut {
+            self.engine.query_kind(text, scope.kind())
+        } else {
+            self.engine.query(text)
+        };
+    }
+}
 #[derive(Clone)]
 enum Action {
     Command(Cmd),
@@ -38,7 +48,7 @@ enum Action {
     Web(String),
     Theme(&'static str),
     Desktop(bool),
-    Preview,
+    Preview(&'static str),
 }
 /// Alt+Space temporarily shares the renderer with the regular Search page.
 /// Store its return position in memory only. Never persist queries or pending submits.
@@ -65,6 +75,7 @@ pub struct SearchPage {
     pub chat: SharedChat,
     error: bool,
     launcher: bool,
+    scope: launcher::Scope,
     parked: Option<SearchVisit>,
     desktop: desktop::Desktop,
     reset_editor: bool,
@@ -231,7 +242,7 @@ impl SearchPage {
             Action::Command(_) => "\u{E756}",
             Action::Recent => "\u{E81C}",
             Action::QuickNote(_) | Action::Note(_) => "\u{E70B}",
-            Action::Preview => "\u{ECAA}",
+            Action::Preview(glyph) => glyph,
         };
         ui.cv
             .text(glyph, b, &pixo_ui::TextStyle::icon(b.w * 0.8, th.accent));
@@ -248,6 +259,7 @@ impl SearchPage {
             });
         }
         self.desktop.active = false;
+        self.scope = launcher::Scope::All;
         self.launcher = true;
         self.actions = None;
         self.reset_editor = true;
@@ -308,7 +320,7 @@ impl SearchPage {
                 self.chat.borrow_mut().set_engine(idx.engine.clone());
                 self.chat.borrow_mut().enter(wake, s.ai_history);
             } else if !self.query.is_empty() {
-                idx.gen = idx.engine.query(&self.query);
+                idx.request(&self.query, self.launcher, self.scope);
             }
         } else {
             self.notes.enter(wake);
@@ -317,6 +329,7 @@ impl SearchPage {
     fn rows(&mut self, cx: &Cx, changed: bool) -> Vec<(String, String, Action)> {
         let q = &self.query;
         let mut rows = Vec::new();
+        let scoped = self.launcher && self.scope != launcher::Scope::All;
         let Some(idx) = &mut self.index else {
             #[cfg(test)]
             if q == "exc" {
@@ -335,12 +348,15 @@ impl SearchPage {
                     })
                     .into();
             }
+            if self.launcher {
+                return launcher::sample(q, self.scope);
+            }
             return ["Calculator", "File Explorer", "Terminal", "Settings"]
                 .into_iter()
-                .map(|v| (v.into(), t("App"), Action::Preview))
+                .map(|v| (v.into(), t("App"), Action::Preview("\u{ECAA}")))
                 .collect();
         };
-        if let Some(text) = pixo_tools::notes::quick_note_text(q) {
+        if let Some(text) = pixo_tools::notes::quick_note_text(q).filter(|_| !scoped) {
             return vec![(
                 t("Save as a note"),
                 t("Notes"),
@@ -349,7 +365,7 @@ impl SearchPage {
         }
         let count = idx.apps.entries().len() + idx.files.count();
         if !q.is_empty() && (changed || idx.count != count) {
-            idx.gen = idx.engine.query(q);
+            idx.request(q, self.launcher, self.scope);
         }
         idx.count = count;
         if q.is_empty() {
@@ -360,12 +376,14 @@ impl SearchPage {
                 .is_none_or(|old| !Arc::ptr_eq(old, &source))
             {
                 let hidden = &cx.settings.search_hidden_apps;
-                let mut tiles = if cx.settings.search_frequent {
+                let mut tiles = if scoped {
+                    self.scope.starters(&source, hidden, cx.settings.search_recent)
+                } else if cx.settings.search_frequent {
                     idx.apps.favourites(8, hidden)
                 } else {
                     Vec::new()
                 };
-                if tiles.len() < 8 && cx.settings.search_try {
+                if !scoped && tiles.len() < 8 && cx.settings.search_try {
                     for entry in source.iter().filter(|e| {
                         e.detail.as_deref() == Some("Place") && !hidden.contains(&e.target)
                     }) {
@@ -383,16 +401,27 @@ impl SearchPage {
             for e in &idx.starters {
                 rows.push((e.name.clone(), t(e.kind.name()), Action::Open(e.clone())));
             }
-            if cx.settings.search_recent {
+            if !scoped && cx.settings.search_recent {
                 for query in idx.apps.recent().into_iter().take(5) {
                     rows.push((query, t("Recent search"), Action::Recent));
                 }
             }
+        } else if self.launcher && idx.apps.loading_apps() {
+            // A fast Enter on a cold start must not send an app name to the web.
+            return rows;
         } else if let Some(plan) = idx
             .engine
             .plan()
             .filter(|p| p.gen == idx.gen && p.query == *q)
         {
+            if scoped {
+                launcher::matches(&plan, self.scope, &mut rows);
+                if self.scope != launcher::Scope::Apps {
+                    self.sources.append(&mut rows, &plan, cx.settings, idx.files.ready(), 0);
+                    rows.retain(|(_, _, a)| matches!(a, Action::Open(e) if self.scope.accepts(e)));
+                }
+                return rows;
+            }
             if cx.settings.search_commands {
                 if let Some(key) = theme_command(q) {
                     rows.push((
@@ -432,17 +461,25 @@ impl SearchPage {
                     rows.push((f.title.clone(), t("Copy"), Action::Copy(f.copy.clone())));
                 }
             }
-            for e in plan
-                .entries
-                .iter()
-                .map(|x| &x.0)
-                .chain(plan.files.iter().map(|x| &x.0))
-                .take(30)
-            {
-                rows.push((e.name.clone(), t(e.kind.name()), Action::Open(e.clone())));
+            let mut leading = 0;
+            if self.launcher {
+                leading = launcher::matches(&plan, self.scope, &mut rows);
+                if plan.pending_files {
+                    return rows;
+                }
+            } else {
+                for e in plan
+                    .entries
+                    .iter()
+                    .map(|x| &x.0)
+                    .chain(plan.files.iter().map(|x| &x.0))
+                    .take(30)
+                {
+                    rows.push((e.name.clone(), t(e.kind.name()), Action::Open(e.clone())));
+                }
             }
-            self.sources.append(&mut rows, &plan, cx.settings, idx.files.ready());
-            let position = rows.len().min(3);
+            self.sources.append(&mut rows, &plan, cx.settings, idx.files.ready(), leading);
+            let position = rows.len().min(3.max(leading));
             let hits = self
                 .notes
                 .hits(q)
@@ -511,6 +548,7 @@ impl Page for SearchPage {
             self.error = false;
         }
         self.launcher = false;
+        self.scope = launcher::Scope::All;
         self.tab = if cx.settings.search_page_notes {
             2
         } else if cx.settings.search_page_ai {
@@ -579,6 +617,10 @@ impl Page for SearchPage {
                 self.enter(cx);
             } else if self.tab == 0 && !self.query.is_empty() {
                 self.query.clear();
+                if self.launcher {
+                    self.recall = None;
+                    *ui.edit_state(id("search.query")) = Default::default();
+                }
                 self.selected = 0;
                 self.first = 0;
                 self.error = false;
@@ -607,7 +649,7 @@ impl Page for SearchPage {
             });
         let to_ai = ask
             || chat_shortcut
-            || (overview || (can_open && self.tab == 0 && self.query.is_empty()))
+            || (overview || (can_open && self.tab == 0 && self.query.is_empty() && self.scope == launcher::Scope::All))
                 && ui.take_key(pixo_ui::vk::TAB, false, false);
         let cycle = cx.current && ui.take_key(9, true, false);
         if to_ai || cycle {
@@ -679,57 +721,59 @@ impl Page for SearchPage {
             }
             return;
         }
-        const KEYS: [(&str, &str); 5] = [
-            ("alt-space", "Alt+Space"),
-            ("ctrl-space", "Ctrl+Space"),
-            ("ctrl-alt-space", "Ctrl+Alt+Space"),
-            ("win-alt-space", "Win+Alt+Space"),
-            ("off", "Off"),
-        ];
-        let hotkey = id("search.hotkey");
-        let gear = rect(x + 366., y, 28., 28.);
-        let shortcut = pixo_kit::circle_button(ui, th, hotkey, gear, "\u{E765}", 14.);
-        let current = KEYS
-            .iter()
-            .position(|(key, _)| *key == cx.settings.search_hotkey)
-            .unwrap_or(0);
-        ui.tip(
-            &shortcut,
-            gear,
-            &format!("{} · {}", t("Search shortcut"), KEYS[current].1),
-        );
-        if shortcut.clicked {
-            cx.menu.open(
-                ui,
-                hotkey,
+        if !self.launcher || self.tab != 0 {
+            const KEYS: [(&str, &str); 5] = [
+                ("alt-space", "Alt+Space"),
+                ("ctrl-space", "Ctrl+Space"),
+                ("ctrl-alt-space", "Ctrl+Alt+Space"),
+                ("win-alt-space", "Win+Alt+Space"),
+                ("off", "Off"),
+            ];
+            let hotkey = id("search.hotkey");
+            let gear = rect(x + 366., y, 28., 28.);
+            let shortcut = pixo_kit::circle_button(ui, th, hotkey, gear, "\u{E765}", 14.);
+            let current = KEYS
+                .iter()
+                .position(|(key, _)| *key == cx.settings.search_hotkey)
+                .unwrap_or(0);
+            ui.tip(
+                &shortcut,
                 gear,
-                KEYS.iter()
-                    .enumerate()
-                    .map(|(i, (_, label))| pixo_kit::MenuItem::new(&t(label)).checked(i == current))
-                    .collect(),
+                &format!("{} · {}", t("Search shortcut"), KEYS[current].1),
             );
-        }
-        if let Some((key, _)) = cx.menu.picked(hotkey).and_then(|i| KEYS.get(i)) {
-            cx.settings.search_hotkey = (*key).into();
-            cx.cmds.push(Cmd::SettingsChanged);
-        }
-        let clicked = tab_segment(
-            ui,
-            th,
-            id("search.mode"),
-            rect(x, y, 358., 28.),
-            &[&t("Search"), &t("Ask AI"), &t("Notes")],
-            self.tab,
-        );
-        if let Some(tab) = clicked {
-            self.tab = tab;
-            self.focus_next = true;
-            self.pending_submit = false;
-            self.error = false;
-            self.enter(cx);
-            if tab == 1 {
-                ui.animate();
-                return;
+            if shortcut.clicked {
+                cx.menu.open(
+                    ui,
+                    hotkey,
+                    gear,
+                    KEYS.iter()
+                        .enumerate()
+                        .map(|(i, (_, label))| pixo_kit::MenuItem::new(&t(label)).checked(i == current))
+                        .collect(),
+                );
+            }
+            if let Some((key, _)) = cx.menu.picked(hotkey).and_then(|i| KEYS.get(i)) {
+                cx.settings.search_hotkey = (*key).into();
+                cx.cmds.push(Cmd::SettingsChanged);
+            }
+            let clicked = tab_segment(
+                ui,
+                th,
+                id("search.mode"),
+                rect(x, y, 358., 28.),
+                &[&t("Search"), &t("Ask AI"), &t("Notes")],
+                self.tab,
+            );
+            if let Some(tab) = clicked {
+                self.tab = tab;
+                self.focus_next = true;
+                self.pending_submit = false;
+                self.error = false;
+                self.enter(cx);
+                if tab == 1 {
+                    ui.animate();
+                    return;
+                }
             }
         }
         if cx.current && std::mem::take(&mut self.focus_next) {
@@ -761,16 +805,8 @@ impl Page for SearchPage {
                 ui.animate();
             }
         }
-        if self.launcher && (self.tab != 0 || self.query.is_empty()) {
+        if self.launcher && self.tab != 0 {
             let help = match self.tab {
-                0 if self.desktop.active && self.query.is_empty() => "Ctrl+D  Quick access    F5  Refresh    Shift+F10  Actions",
-                0 if undo_hide => "Ctrl+Z  Restore to Frequent       ↑ ↓  Select       Enter  Open",
-                0 if !self.query.is_empty() => {
-                    "↑ ↓  Select      →  Actions      Ctrl+Enter  Show in folder"
-                }
-                0 if cx.settings.ai_chat => {
-                    "Tab  Ask AI      ↑ ↓  Select      Enter  Open      Esc  Back"
-                }
                 1 => "Tab  Full chat       Enter  Send       Ctrl+Tab  Notes",
                 2 => "Ctrl+N  New note       Ctrl+Tab  Search       Esc  Search",
                 _ => "↑ ↓  Select       Enter  Open       Esc  Close",
@@ -795,6 +831,7 @@ impl Page for SearchPage {
         }
         let has_desktop = self.index.as_ref().is_some_and(|idx| idx.desktop_hidden);
         if cx.settings.search_recent
+            && self.scope == launcher::Scope::All
             && !(has_desktop && self.desktop.active && self.query.is_empty())
             && self.selected < 4
             && ui.has_focus(id("search.query"))
@@ -817,7 +854,7 @@ impl Page for SearchPage {
                             self.selected = 0;
                             self.error = false;
                             self.pending_submit = false;
-                            idx.gen = idx.engine.query(&self.query);
+                            idx.request(&self.query, self.launcher, self.scope);
                             ui.edit_state(id("search.query")).to_end(&self.query);
                             ui.animate();
                         }
@@ -825,58 +862,45 @@ impl Page for SearchPage {
                 }
             }
         }
-        let grid_active = self.query.is_empty() && ui.has_focus(id("search.query"));
+        let grid_active = self.scope == launcher::Scope::All && self.query.is_empty() && ui.has_focus(id("search.query"));
         let next_tile = grid_active && ui.take_key(39, false, false);
         let prev_tile = grid_active && ui.take_key(37, false, false);
         let end = self.query.len();
         let more = (grid_active && (ui.take_key(121,false,true) || ui.take_key(93,false,false))) || ui.has_focus(id("search.query"))
-            && end > 0
+            && (end > 0 || !grid_active)
             && ui.edit_state(id("search.query")).selection() == (end, end)
             && ui.take_key(39, false, false);
         let reveal = ui.has_focus(id("search.query")) && ui.take_key(13, true, false);
-        let show_face = self.launcher && cx.settings.notch_face;
-        let inset = if show_face { 32. } else { 0. };
-        let (changed, submitted) = input(
-            ui,
-            cx,
-            "search.query",
-            rect(x + inset, y + 36., 324. - inset, 34.),
-            &mut self.query,
-            "Apps, files, settings, the web",
-        );
-        if show_face {
-            let area = rect(x - 6., y + 36., 42., 34.);
-            let hit = ui.interact(id("search.face"), crate::face::bounds(area));
-            if std::mem::take(&mut self.smile_on_open) {
-                self.face.react("Done", ui.st.time);
-            }
-            if changed {
-                self.face.typed(end, &self.query, ui.st.time);
-            }
-            self.face.interact(ui, &hit);
-            let now = pixo_core::time::local_now();
-            let hat = crate::outfit::current(&cx.settings.face_outfit, now.month, now.day);
-            crate::face::draw(ui, th, area, false, 0., hat, &self.face);
-        }
+        let (changed, submit) = if self.launcher {
+            self.launcher_header(ui, cx, rect(x, y, 396., 64.))
+        } else {
+            let (changed, submitted) = input(
+                ui, cx, "search.query", rect(x, y + 36., 324., 34.),
+                &mut self.query, "Apps, files, settings, the web",
+            );
+            let open = capsule(
+                ui, th, id("search.submit"), rect(x + 330., y + 36., 66., 34.),
+                &t("Open"), Tone::Accent,
+            );
+            (changed, open.clicked || submitted)
+        };
         if changed {
+            if self.launcher {
+                ui.tween_restart(id("launcher.selection"), 0.);
+            }
             self.recall = None;
             self.pending_submit = false;
             self.first = 0;
             self.selected = 0;
             self.error = false;
         }
-        let submit = capsule(
-            ui,
-            th,
-            id("search.submit"),
-            rect(x + 330., y + 36., 66., 34.),
-            &t("Open"),
-            Tone::Accent,
-        )
-        .clicked
-            || submitted;
-        let mut body = rect(x, y + 75., 396., if self.launcher { 169. } else { 132. });
-        let split_grid = has_desktop && self.query.is_empty();
+        let mut body = if self.launcher {
+            rect(x, y + 70., 396., 174.)
+        } else {
+            rect(x, y + 75., 396., 132.)
+        };
+        let grid = self.query.is_empty() && self.scope == launcher::Scope::All;
+        let split_grid = has_desktop && grid;
         if split_grid {
             self.desktop_strip(ui, cx, &mut body);
         }
@@ -898,7 +922,11 @@ impl Page for SearchPage {
             results = self.rows(cx, changed);
             results.as_slice()
         };
-        if rows.is_empty() && submit && !self.query.trim().is_empty() {
+        let waiting = self.launcher && !self.query.is_empty() && rows.is_empty()
+            && self.index.as_ref().is_some_and(|idx| idx.apps.loading_apps() || idx.engine.plan().is_none_or(|p| p.gen != idx.gen || p.query != self.query));
+        if self.launcher && rows.is_empty() && !waiting {
+            self.pending_submit = false;
+        } else if rows.is_empty() && submit && !self.query.trim().is_empty() {
             self.pending_submit = true;
         }
         if rows.is_empty() || self.error {
@@ -907,6 +935,10 @@ impl Page for SearchPage {
                     "Could not open"
                 } else if desktop {
                     self.desktop.empty()
+                } else if waiting {
+                    "Searching…"
+                } else if self.launcher && self.scope != launcher::Scope::All {
+                    "No results"
                 } else {
                     "Search apps and files"
                 }),
@@ -917,7 +949,6 @@ impl Page for SearchPage {
         }
         let submit = std::mem::take(&mut self.pending_submit) || submit;
         let max = rows.len() - 1;
-        let grid = self.query.is_empty();
         let step = if grid { 4 } else { 1 };
         self.selected = self.selected.min(max);
         if ui.has_focus(id("search.query")) {
@@ -953,7 +984,7 @@ impl Page for SearchPage {
             self.query.clone_from(&rows[self.selected].0);
             ui.edit_state(id("search.query")).to_end(&self.query);
             if let Some(idx) = &mut self.index {
-                idx.gen = idx.engine.query(&self.query);
+                idx.request(&self.query, self.launcher, self.scope);
             }
             self.first = 0;
             self.selected = 0;
@@ -965,7 +996,7 @@ impl Page for SearchPage {
             .min(self.selected)
             .max(self.selected.saturating_sub(3));
         let wheel = ui.wheel_over(body);
-        if split_grid && wheel != 0. {
+        if (split_grid || self.launcher && grid) && wheel != 0. {
             self.selected = self.desktop.page_wheel(ui, wheel, self.selected, max);
         } else if grid && wheel != 0. {
             self.selected = self
@@ -997,6 +1028,9 @@ impl Page for SearchPage {
                         .take(4)
                         .filter_map(|(_, _, a)| {
                             if let Action::Open(e) = a {
+                                if self.launcher && e.detail.as_deref() == Some("Recent") {
+                                    return None;
+                                }
                                 Some(e)
                             } else {
                                 None
@@ -1007,7 +1041,9 @@ impl Page for SearchPage {
                 );
             }
         }
-        if split_grid {
+        if self.launcher && grid {
+            self.launcher_grid(ui, cx, body, rows, &mut pick, &mut options, split_grid, undo_hide);
+        } else if split_grid {
             self.compact_grid(ui, th, body, rows, &mut pick, &mut options);
         } else if grid {
             let start = (self.selected / 4).saturating_sub(1) * 4;
@@ -1097,7 +1133,7 @@ impl Page for SearchPage {
                     ui.edit_state(id("search.query")).to_end(&self.query);
                     self.focus_next = true;
                     if let Some(idx) = &mut self.index {
-                        idx.gen = idx.engine.query(&self.query);
+                        idx.request(&self.query, self.launcher, self.scope);
                     }
                     ui.animate();
                     return;
@@ -1132,7 +1168,7 @@ impl Page for SearchPage {
                         current == show || pixo_notify::shell::toggle_desktop_icons()
                     })
                 }
-                Action::Preview => return,
+                Action::Preview(_) => return,
             };
             if ok {
                 cx.cmds.push(Cmd::Close)

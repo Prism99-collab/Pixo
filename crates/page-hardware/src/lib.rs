@@ -1,6 +1,6 @@
 //! The Hardware page: the PC as an instrument panel. A rail on the left picks a view (overview, CPU, GPU,
 //! memory, drives, network, battery, apps, alerts, the in-game overlay); each view shows a few big readings, a
-//! trace of the last minute and the quiet facts around them. Readings come from `pixo_hw::Monitor`, which the
+//! trace of the last five minutes and the quiet facts around them. Readings come from `pixo_hw::Monitor`, which the
 //! page asks to sample fully only while it is in view. What this PC doesn't report is said so, never shown as 0.
 
 mod alerts;
@@ -232,6 +232,11 @@ impl HardwarePage {
     fn refresh(&mut self, ui: &mut Ui) {
         let Some(m) = &self.monitor else { return };
         let Some(s) = m.snapshot_after(self.seen_seq) else { return };
+        if self.chip.threads == 0 {
+            if let Some(chip) = pixo_hw::hwinfo::cached_chip() {
+                self.chip = chip.clone();
+            }
+        }
         let now = ui.st.time;
         let live = self.seen_seq != 0 && s.seq == self.seen_seq + 1
             && self.snap.level == Level::Full && s.level == Level::Full;
@@ -387,7 +392,6 @@ impl Page for HardwarePage {
         if let Some(m) = &self.monitor {
             m.set_app_view(self.app_view());
             m.set_level(Level::Full);
-            self.chip = pixo_hw::hwinfo::chip().clone();
         }
         self.apps.armed = None;
         if self.view == View::Alerts && self.alerts.tab == alerts::Tab::Log {

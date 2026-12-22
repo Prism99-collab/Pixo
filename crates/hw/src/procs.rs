@@ -215,6 +215,7 @@ pub(crate) struct Procs {
     buf: Vec<u64>,
     last: HashMap<u32, (i64, i64)>,
     last_at: Option<Instant>,
+    displayed: bool,
     /// name → (path, display name), looked up once per app that made the list
     known: HashMap<String, (Option<String>, String)>,
     session: u32,
@@ -224,13 +225,23 @@ pub(crate) struct Procs {
 
 impl Procs {
     pub fn new() -> Self {
-        Procs { buf: Vec::new(), last: HashMap::new(), last_at: None, known: HashMap::new(), session: my_session(), me: unsafe { GetCurrentProcessId() }, windows: windows_folder() }
+        Procs { buf: Vec::new(), last: HashMap::new(), last_at: None, displayed: false, known: HashMap::new(), session: my_session(), me: unsafe { GetCurrentProcessId() }, windows: windows_folder() }
     }
 
-    /// The apps that matter: the ten busiest by CPU, by GPU and by memory (so at most 30), unsorted. The first call
-    /// has no CPU figures yet (they're measured between two calls).
+    /// The ten busiest apps by CPU, GPU and memory (at most 30), unsorted.
+    /// The first call only establishes CPU counters. The monitor discards it,
+    /// so skip sorting, path lookups and file version reads on that pass.
     pub fn sample(&mut self, gpu_by_pid: &crate::gpu::ProcessEngines) -> Vec<App> {
         let now = Instant::now();
+        if self.last_at.is_none() {
+            snapshot(&mut self.buf, |p| {
+                if p.pid != 0 {
+                    self.last.insert(p.pid, (p.born, p.time));
+                }
+            });
+            self.last_at = Some(now);
+            return Vec::new();
+        }
         // a gap of more than 6 s isn't "now" any more: the count starts again
         let wall_ms = self.last_at.map(|t| now.duration_since(t).as_secs_f64() * 1000.0).filter(|&ms| ms < 6000.0).unwrap_or(0.0);
         let threads = crate::hwinfo::chip().threads;
@@ -283,14 +294,20 @@ impl Procs {
         let mut list = Vec::with_capacity(notable.len());
         for key in notable {
             let g = &groups[key];
-            let (path, display) = self.known.entry(key.clone()).or_insert_with(|| {
-                let path = path_of(g.pid);
-                let display = path.as_deref().and_then(file_description).unwrap_or_else(|| capitalised(&g.name));
-                (path, display)
-            });
+            // A cold file-version read can take hundreds of milliseconds.
+            // Use the actual process name first and enrich it on the next refresh.
+            let (path, display) = if self.displayed {
+                self.known.entry(key.clone()).or_insert_with(|| {
+                    let path = path_of(g.pid);
+                    let display = path.as_deref().and_then(file_description).unwrap_or_else(|| capitalised(&g.name));
+                    (path, display)
+                }).clone()
+            } else {
+                (path_of(g.pid), capitalised(&g.name))
+            };
             list.push(App {
                 name: g.name.clone(),
-                display: display.clone(),
+                display,
                 path: path.clone(),
                 count: g.count,
                 cpu: g.cpu.min(100.0),
@@ -299,6 +316,7 @@ impl Procs {
                 can_end: g.mine && !g.me && !PROTECTED.contains(&key.as_str()) && path.as_ref().is_some_and(|p| !p.to_lowercase().starts_with(&self.windows)),
             });
         }
+        self.displayed = true;
         list
     }
 }
@@ -378,7 +396,8 @@ mod tests {
     #[test]
     fn lists_this_pc() {
         let mut p = Procs::new();
-        assert!(p.sample(&HashMap::new()).iter().all(|a| a.cpu == 0.0)); // nothing to compare with yet
+        assert!(p.sample(&HashMap::new()).is_empty());
+        assert!(p.known.is_empty() && !p.last.is_empty());
         let mut spin = 0u64;
         let until = Instant::now() + std::time::Duration::from_millis(300);
         while Instant::now() < until {

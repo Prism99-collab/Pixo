@@ -118,17 +118,23 @@ fn empty_flow_actions_route_to_real_views() {
                 app: "Writer".into(),
                 ..Default::default()
             });
-            pixo_ui::pt(405., 59.)
+            pixo_ui::pt(308., 185.)
+        } else if tab == 0 {
+            pixo_ui::pt(285., 130.)
         } else {
             // Empty states place actions side by side, with three columns in Chats and Inbox.
             let x = if tab == 1 || tab == 3 { 153. + 109. * row as f32 } else { 179. };
             pixo_ui::pt(x, 175.)
         };
         let mut st = pixo_ui::UiState::default();
-        for i in 0..3 {
-            input.pressed[0] = i == 1;
-            input.down[0] = i == 1;
-            input.released[0] = i == 2;
+        for i in 0..if row == 2 {6} else {3} {
+            if i == 3 {
+                assert!(p.dashboard.live);
+                input.mouse = pixo_ui::pt(405.,59.);
+            }
+            input.pressed[0] = i % 3 == 1;
+            input.down[0] = i % 3 == 1;
+            input.released[0] = i % 3 == 2;
             let mut cv = off.begin(&gfx);
             cv.fill_rect(rect(0., 0., 440., 218.), &th.body);
             let mut ui = Ui::begin(cv, &mut input, &mut st, i as f64 * 0.04);
@@ -158,5 +164,62 @@ fn empty_flow_actions_route_to_real_views() {
         if row == 1 {
             assert!(cmds.contains(&Cmd::OpenPrefs("Alerts".into())));
         }
+    }
+}
+
+#[test]
+fn rail_targets_stay_in_place_when_recent_work_is_hidden_or_disclosed() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let off = gfx.offscreen(880, 432, 2.).unwrap();
+    let th = Theme::for_key("neon", 12);
+    let mut p = FlowPage::sample();
+    let mut s = Settings::default();
+    s.work_recent_hidden = true;
+    let mut input = pixo_ui::Input::default();
+    input.mouse_in = true;
+    let mut st = pixo_ui::UiState::default();
+    let mut frame = 0;
+    for (step, (x, y, tab)) in [
+        (30., 132., 2),
+        (30., 85., 1),
+        (30., 177., 3),
+        (30., 36., 0),
+        (154., 177., 0),
+        (30., 132., 2),
+        (189., 61., 2),
+        (30., 132., 2),
+        (30., 36., 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        input.mouse = pixo_ui::pt(x, y);
+        for i in 0..4 {
+            input.pressed[0] = i == 1;
+            input.down[0] = i == 1;
+            input.released[0] = i == 2;
+            let mut cv = off.begin(&gfx);
+            cv.fill_rect(rect(0., 0., 440., 216.), &th.body);
+            let mut ui = Ui::begin(cv, &mut input, &mut st, frame as f64 * 0.1);
+            p.draw(
+                &mut ui,
+                &mut Cx {
+                    th: &th,
+                    settings: &mut s,
+                    cmds: &mut vec![],
+                    menu: &mut Default::default(),
+                    current: true,
+                },
+                rect(0., 0., 440., 216.),
+            );
+            off.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+            frame += 1;
+            st.settle();
+        }
+        assert_eq!(p.tab, tab, "step {step}");
+        assert_eq!(s.work_recent_hidden, step < 4);
+        assert_eq!(p.project.is_some(), step == 6);
     }
 }

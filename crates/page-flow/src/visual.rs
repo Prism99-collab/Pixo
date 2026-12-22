@@ -1,71 +1,26 @@
-//! Lightweight accents shared by the Flow rail, activity rows and empty states.
+//! One persistent navigation rail and a single emphasis color for Flow.
 use super::*;
-use pixo_ui::{pt, rgb, Color, Paint, Stroke};
+use pixo_ui::Color;
 
-pub(super) fn hue(th: &Theme, tab: usize) -> Color {
-    if th.key == "mono" {
-        return th.ink;
-    }
-    rgb([0x63E6CE, 0xFF88BD, 0xFFCA73, 0x92BCFF][tab % 4]).mix(th.ink, 0.10)
+pub(super) fn accent(th: &Theme) -> Color {
+    th.accent.mix(th.ink, 0.28)
 }
 
 pub(super) fn mark(ui: &mut Ui, r: Rect, g: &str, c: Color, size: f32) {
-    ui.cv.fill_oval(r, Paint::glow(c.a(0.185)));
     ui.cv
         .text(g, r, &TextStyle::icon(size, c).center().middle());
 }
 
-pub(super) fn illustration(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, tab: usize) {
-    let c = hue(th, tab);
-    let alt = hue(th, tab + 1);
-    let center = r.center();
-    ui.cv.fill_oval(r, Paint::glow(c.a(0.19)));
-    for (x, y, sz) in [
-        (-33., -7., 2.),
-        (35., 8., 3.),
-        (-47., 6., 1.),
-        (51., -4., 1.6),
-    ] {
-        let color = if x < 0. { alt } else { c };
-        let p = pt(center.x + x, center.y + y);
-        ui.cv.line(
-            pt(p.x - sz, p.y),
-            pt(p.x + sz, p.y),
-            color,
-            &Stroke::round(1.2),
-        );
-        ui.cv.line(
-            pt(p.x, p.y - sz),
-            pt(p.x, p.y + sz),
-            color,
-            &Stroke::round(1.2),
-        );
-    }
-    ui.cv
-        .arc(center, 20., 185., 115., c.a(0.42), &Stroke::round(1.2));
-    ui.cv
-        .arc(center, 20., 5., 115., alt.a(0.52), &Stroke::round(1.2));
-    mark(ui, r, glyph, c, 22.);
-}
+pub(super) const RAIL_WIDTH: f32 = 95.;
 
 impl FlowPage {
     pub(super) fn rail_view(&mut self, ui: &mut Ui, cx: &mut Cx, x: f32, y: f32) {
         let th = cx.th;
-        let marker = if ui.st.reduce_motion || th.quiet {
-            self.tab as f32
-        } else {
-            ui.spring_with(id("flow.marker"), self.tab as f32, 0.25, 0.94)
-        };
-        let tint = hue(th, self.tab);
-        let base = rect(x - 6., y + marker * 48., 86., 43.);
-        ui.cv.fill_rrect(base, 6., tint.a(0.18));
-        ui.cv.stroke_rrect(base, 6., tint.a(0.46), 1.);
-        ui.cv
-            .fill_rrect(rect(x - 6., base.cy() - 8., 2.5, 16.), 1.25, tint);
+        let tint = accent(th);
         ui.cv
             .fill_rrect(rect(x + 81., y + 2., 1., 182.), 0.5, th.ink.a(0.07));
         for (i, (name, glyph)) in [
-            ("Now", "\u{E916}"),
+            ("Overview", "\u{E9D2}"),
             ("Chats", "\u{E8BD}"),
             ("Projects", "\u{E8B7}"),
             ("Inbox", "\u{E715}"),
@@ -80,7 +35,12 @@ impl FlowPage {
             if hit.hovered {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
-            if hit.clicked && self.tab != i {
+            let nested = self.dashboard.live
+                || self.project.is_some()
+                || self.detail.is_some()
+                || self.manage.is_some()
+                || self.adding.is_some();
+            if hit.clicked && (self.tab != i || nested) {
                 self.switch(i);
                 ui.set_focus(0);
                 ui.animate();
@@ -88,10 +48,26 @@ impl FlowPage {
                 cx.cmds.push(Cmd::HoldOpen(false));
             }
             let on = i == self.tab;
-            let c = hue(th, i);
-            if !on {
-                ui.cv.fill_rrect(rr, 6., c.a(0.064 + hot * 0.09));
-                ui.cv.stroke_rrect(rr, 6., c.a(0.16 + hot * 0.12), 1.);
+            let c = if on { tint } else { th.dim.mix(th.ink, hot) };
+            let emphasis = if th.quiet || ui.st.reduce_motion {
+                if on {
+                    1.
+                } else {
+                    0.
+                }
+            } else {
+                ui.fade(pixo_ui::mix(key, 3), on, 0.105)
+            };
+            if on {
+                // Selection stays on its destination, even when skipping several tabs.
+                let h = 10. + 8. * emphasis;
+                ui.cv
+                    .fill_rrect(rect(rr.x, rr.cy() - h * 0.5, 2.5, h), 1.25, tint);
+                ui.cv
+                    .fill_rrect(rr.inset_xy(2., 3.), 8., tint.a(0.07 + 0.05 * emphasis));
+            } else if hot > 0. {
+                ui.cv
+                    .fill_rrect(rr.inset_xy(2., 3.), 8., th.ink.a(hot * 0.07));
             }
             let icon = rect(rr.x + 2., rr.y + 4., 24., 35.);
             let size = 14. + if ui.st.reduce_motion { 0. } else { 1.6 * hot };
@@ -105,12 +81,12 @@ impl FlowPage {
             ui.cv.text(&t(name), text, &style.middle().trim());
             ui.tip(&hit, rr, &t(name));
             if i == 1 && !on && self.new_chats > 0 {
-                let badge = rect(rr.x + 9., rr.y, 22., 15.);
-                ui.cv.fill_rrect(badge, 7.5, c);
+                let badge = rect(rr.x + 11., rr.y - 1., 20., 14.);
+                ui.cv.fill_rrect(badge, 7., th.accent);
                 ui.cv.text(
                     &self.new_chats.min(99).to_string(),
                     badge,
-                    &th.number(10.).center().middle().color(rgb(0x161125)),
+                    &th.number(10.).center().middle().color(th.on_accent),
                 );
             }
         }

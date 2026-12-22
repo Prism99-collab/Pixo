@@ -52,7 +52,8 @@ unsafe extern "system" fn route(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && matches!(msg, WM_MOUSEHWHEEL | WM_MOUSEWHEEL) {
         let event = &*(l.0 as *const MSLLHOOKSTRUCT);
         let hwnd = HWND(WINDOW.load(Ordering::Relaxed) as *mut _);
-        if !hwnd.0.is_null() && GetForegroundWindow() != hwnd && WindowFromPoint(event.pt) == hwnd {
+        if !hwnd.0.is_null() && accepts_point(event.pt.x, event.pt.y)
+            && GetForegroundWindow() != hwnd && WindowFromPoint(event.pt) == hwnd {
             let coords = event.pt.x as u16 as u32 | ((event.pt.y as u16 as u32) << 16);
             if PostMessageW(
                 Some(hwnd),

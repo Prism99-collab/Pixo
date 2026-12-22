@@ -86,6 +86,28 @@ pub(crate) fn apps() -> Vec<(String, String)> {
     found
 }
 
+pub(crate) fn app_shortcut(path: &std::path::Path) -> bool {
+    use windows::core::{HSTRING, Interface};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+    let mut target = [0u16; 1024];
+    // SAFETY: the link and its file interface live in this thread's COM apartment.
+    // RAWPATH reads stored metadata without prompting or following the shortcut.
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
+        let Ok(file) = link.cast::<IPersistFile>() else { return false };
+        if file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).is_err()
+            || link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).is_err() {
+            return false;
+        }
+    }
+    let Some(len) = target.iter().position(|&c| c == 0) else { return false };
+    let exe = String::from_utf16_lossy(&target[..len]);
+    let bytes = exe.as_bytes();
+    bytes.len() > 7 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":\\"
+        && bytes[bytes.len()-4..].eq_ignore_ascii_case(b".exe")
+}
+
 /// Bytes nobody can guess. All zero only if Windows' generator fails, which it doesn't.
 pub(crate) fn random_bytes(buf: &mut [u8]) {
     // SAFETY: a plain buffer of our own.

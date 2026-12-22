@@ -585,7 +585,7 @@ impl FlowPage {
             } else {
                 pixo_ui::rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32).mix(th.ink, 0.34)
             };
-            ui.cv.fill_oval(at(1., y + 4., 39., 39.), pixo_ui::Paint::glow(tint.a(0.33)));
+            ui.cv.fill_oval(at(5., y + 8., 31., 31.), tint.a(0.10));
             ui.cv.text(
                 &initials(if chats { &e.title } else { &e.app }),
                 at(3., y, 37., 47.),
@@ -599,7 +599,7 @@ impl FlowPage {
             ui.cv.text(
                 &e.app,
                 at(43., y + 23., 68., 19.),
-                &th.text_dim(10.).middle().trim().color(tint),
+                &th.text_dim(10.).middle().trim(),
             );
             ui.cv.text(
                 &e.body,

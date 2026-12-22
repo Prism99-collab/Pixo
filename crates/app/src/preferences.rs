@@ -206,7 +206,11 @@ impl Window {
         s: &mut Settings,
         now: f64,
         taken: bool,
+        desk_conflicts: u8,
+        page_conflicts: u32,
     ) -> windows::core::Result<Option<bool>> {
+        self.panel.desk_conflicts = desk_conflicts;
+        self.panel.page_conflicts = page_conflicts;
         let events = EVENTS.with(|q| {
             let mut queue = q.borrow_mut();
             let mut mine = Vec::new();
@@ -307,7 +311,7 @@ fn isolated_provider_window() {
                 DispatchMessageW(&msg);
             }
         }
-        if window.pump(&g, &mut settings, begin.elapsed().as_secs_f64(), false).unwrap().is_none() {
+        if window.pump(&g, &mut settings, begin.elapsed().as_secs_f64(), false, 0, 0).unwrap().is_none() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(12));

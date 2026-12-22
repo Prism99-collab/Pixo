@@ -175,13 +175,13 @@ impl Target_Impl {
         }
     }
 
-    fn effect(&self, out: *mut DROPEFFECT) -> bool {
+    fn effect(&self, point: &POINTL, out: *mut DROPEFFECT) -> bool {
         if out.is_null() {
             return false;
         }
         unsafe {
             let target = self.destination.load(Ordering::Relaxed);
-            let accepted = self.supported.get()
+            let accepted = crate::notch::accepts_point(point.x, point.y) && self.supported.get()
                 && target != usize::MAX
                 && (target != pixo_kit::pages::FLOW || self.files.get())
                 && (*out).0 & DROPEFFECT_COPY.0 != 0;
@@ -201,7 +201,7 @@ impl IDropTarget_Impl for Target_Impl {
         &self,
         object: Ref<'_, IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         self.supported.set(object.as_ref().is_some_and(|data| {
@@ -209,11 +209,11 @@ impl IDropTarget_Impl for Target_Impl {
                 .set(unsafe { data.QueryGetData(&format(CF_HDROP.0)).is_ok() });
             self.files.get() || unsafe { data.QueryGetData(&format(CF_UNICODETEXT.0)).is_ok() }
         }));
-        self.effect(effect);
+        self.effect(point, effect);
         Ok(())
     }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        self.effect(effect);
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.effect(point, effect);
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
@@ -225,10 +225,10 @@ impl IDropTarget_Impl for Target_Impl {
         &self,
         object: Ref<'_, IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        _: &POINTL,
+        point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        if self.effect(effect) {
+        if self.effect(point, effect) {
             if let Some(payload) = object
                 .as_ref()
                 .and_then(Payload::read)

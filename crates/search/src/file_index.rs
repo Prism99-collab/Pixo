@@ -39,6 +39,8 @@ pub struct Hit {
     pub name: String,
     pub folder: bool,
     pub modified: i64,
+    /// From the existence check, only for the few selected hits.
+    pub size: u64,
 }
 
 /// May the index work now (not in a game, not on battery saver…)? Asked from the index's own thread.
@@ -207,6 +209,7 @@ struct Kept {
 
 /// The filter in the list's own terms: extensions, and dates as minutes.
 struct FilterRt<'f> {
+    folder_scope: Option<bool>,
     exts: Option<&'f std::collections::BTreeSet<String>>,
     folders: bool,
     after: i32,
@@ -373,7 +376,7 @@ impl State {
         let Some(rt) = rt else { return true };
         let m = self.minutes[i];
         let folder = m < 0;
-        if rt.folders != folder && (rt.folders || rt.exts.is_some()) {
+        if rt.folder_scope.is_some_and(|v| v != folder) || rt.folders != folder && (rt.folders || rt.exts.is_some()) {
             return false;
         }
         let when = if folder { -1 - m } else { m };
@@ -1098,6 +1101,10 @@ impl FileIndex {
     /// milliseconds: the scan, then a look at the disk for each of the few results shown (deleted things stop
     /// showing at once; sizes are only read for the few that count).
     pub fn find(&self, terms: &str, filter: Option<&FileFilter>, max: usize) -> Vec<Hit> {
+        self.find_scoped(terms, filter, max, None)
+    }
+
+    pub(crate) fn find_scoped(&self, terms: &str, filter: Option<&FileFilter>, max: usize, folder_scope: Option<bool>) -> Vec<Hit> {
         let folded = fold(terms.trim());
         let mut typed: Vec<&str> = Vec::new();
         for w in folded.split(' ').filter(|w| !w.is_empty()) {
@@ -1110,11 +1117,19 @@ impl FileIndex {
         }
         let mut by_length = typed.clone();
         by_length.sort_by_key(|w| Reverse(w.chars().count()));
-        let rt = filter.map(|f| FilterRt { exts: f.exts.as_ref(), folders: f.folders_only, after: f.after.map_or(i32::MIN, minutes), before: f.before.map_or(i32::MAX, minutes) });
+        let mut key = filter.map(FileFilter::key).unwrap_or_default();
+        let any = FileFilter::default();
+        let criteria = if let Some(folders) = folder_scope {
+            key.push_str(if folders { "|folders" } else { "|files" });
+            Some(filter.unwrap_or(&any))
+        } else {
+            filter
+        };
+        let rt = criteria.map(|f| FilterRt { folder_scope, exts: f.exts.as_ref(), folders: f.folders_only, after: f.after.map_or(i32::MIN, minutes), before: f.before.map_or(i32::MAX, minutes) });
         let min_size = filter.map_or(0, |f| f.min_size);
         let picked: Vec<Hit> = {
             let mut s = lock(&self.inner.state);
-            let kept = s.matches(&folded, &by_length, &filter.map(FileFilter::key).unwrap_or_default(), rt.as_ref());
+            let kept = s.matches(&folded, &by_length, &key, rt.as_ref());
             let want = if min_size > 0 { 300 } else { max * 2 };
             s.rank(&kept.matches, &folded, &typed, want)
                 .into_iter()
@@ -1122,13 +1137,13 @@ impl FileIndex {
                     let at = i as usize;
                     let m = s.minutes[at];
                     let name = s.name(at);
-                    Hit { path: join(&s.dirs[s.parent[at] as usize], name), name: name.to_string(), folder: m < 0, modified: EPOCH + (if m < 0 { -1 - m } else { m }) as i64 * 60 }
+                    Hit { path: join(&s.dirs[s.parent[at] as usize], name), name: name.to_string(), folder: m < 0, size: 0, modified: EPOCH + (if m < 0 { -1 - m } else { m }) as i64 * 60 }
                 })
                 .collect()
         };
         // still there, and big enough?
         let mut hits = Vec::with_capacity(max.min(picked.len()));
-        for p in picked {
+        for mut p in picked {
             if hits.len() >= max {
                 break;
             }
@@ -1136,6 +1151,7 @@ impl FileIndex {
             if meta.is_dir() != p.folder || min_size > 0 && (p.folder || meta.len() < min_size) {
                 continue;
             }
+            if !p.folder { p.size = meta.len(); }
             hits.push(p);
         }
         hits
@@ -1217,6 +1233,12 @@ mod tests {
         let all = names(&index, "invoice", None);
         assert_eq!(all.len(), 5, "{all:?}");
         assert!(["Invoice March.pdf", "InvoiceCalc.xlsx", "Invoices", "invoice tool.exe", "invoice at the top.txt"].iter().all(|n| all.iter().any(|a| a == n)), "{all:?}");
+        // Same text, different scopes. A cached list must never leak across tabs.
+        let folders = index.find_scoped("invoice", None, 1, Some(true));
+        assert_eq!(folders[0].name, "Invoices");
+        let files = index.find_scoped("invoice", None, 40, Some(false));
+        assert!(files.len() == 4 && files.iter().all(|f| !f.folder));
+        assert_eq!(names(&index, "invoice", None), all);
         // the whole name (or its stem) first
         assert_eq!(names(&index, "invoicecalc", None)[0], "InvoiceCalc.xlsx");
         assert_eq!(names(&index, "invoices", None)[0], "Invoices");
@@ -1247,6 +1269,7 @@ mod tests {
         assert_eq!((names(&index, "invoi", None), names(&index, "invo", None)), (b, a));
 
         let hit = &index.find("rome", None, 40)[0];
+        assert_eq!(hit.size, std::fs::metadata(&hit.path).unwrap().len());
         assert!(hit.path.ends_with("\\Photos\\holiday in rome.jpg") && !hit.folder && (hit.modified - pixo_core::time::now_unix()).abs() < 3600, "{}", hit.modified);
         assert!(index.find("photos", None, 40)[0].folder);
         let _ = std::fs::remove_dir_all(&dir);

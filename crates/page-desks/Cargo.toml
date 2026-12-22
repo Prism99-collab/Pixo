@@ -1,0 +1,15 @@
+[package]
+name = "pixo-page-desks"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pixo-core.workspace = true
+pixo-ui.workspace = true
+pixo-kit.workspace = true
+serde.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
+    "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell",
+    "Win32_Storage_FileSystem", "Win32_System_Com",
+] }

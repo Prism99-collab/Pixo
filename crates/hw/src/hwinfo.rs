@@ -21,9 +21,15 @@ pub struct Chip {
     pub ram_bytes: u64,
 }
 
+static CHIP: OnceLock<Chip> = OnceLock::new();
+
+/// The Hardware page must never wait for processor enumeration at startup.
+pub fn cached_chip() -> Option<&'static Chip> {
+    CHIP.get()
+}
+
 /// Read on first use (a few registry values and one call), then kept.
 pub fn chip() -> &'static Chip {
-    static CHIP: OnceLock<Chip> = OnceLock::new();
     CHIP.get_or_init(|| {
         const KEY: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
         let cpu = reg_string(KEY, "ProcessorNameString").unwrap_or_default().trim().to_string();

@@ -11,11 +11,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let out = args.first().ok_or("usage: --shot out.png [theme] [page] [closed|media|…]")?;
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
-    let (win, scale) = (pixo_ui::size(660., shape::WINDOW.h), 1.0);
+    // A tight, high-DPI preview uses the same Direct2D layout as the notch.
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
+        let panel = view.body_target(660.);
+        (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
+    } else {
+        (pixo_ui::size(660., shape::WINDOW.h), 1.)
+    };
     let off = g.offscreen((win.w * scale) as u32, (win.h * scale) as u32, scale).map_err(|e| e.to_string())?;
     view.measure_parts(&g);
     let (mut input, mut st) = (Input::default(), UiState::default());
     input.mouse = pt(-100.0, -100.0);
+    if view.launcher && args.get(3).is_some_and(|s| s == "launcher-results") {
+        input.focused = true;
+        input.text = "studio".into();
+    }
     if args.get(3).is_some_and(|a| a == "hover") { input.mouse_in = true; input.mouse = pt(199., 88.); }
     // a few frames far apart: every spring and fade has landed by the last one
     // A click in a sample page uses only the demo player/radio. Step the
@@ -90,6 +100,12 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     });
     view.set_page(pages::HOME, Box::new(pixo_page_home::HomePage::sample(pixo_page_home::Sample::Playing)));
     view.set_page(pages::HARDWARE, Box::new(hardware));
+    use pixo_page_desks::DesksPage;
+    view.set_page(pages::DESKS, Box::new(match args.get(3).map(String::as_str) {
+        Some("desk-edit") => DesksPage::sample_editor(),
+        Some("desk-empty") => DesksPage::sample_empty(),
+        _ => DesksPage::sample(),
+    }));
     view.set_page(pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::sample()));
     view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample()));
     let usage = match args.get(3).map(String::as_str) {
@@ -135,12 +151,22 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         if !view.go_page(p) { return Err(format!("page {p} is hidden")); }
         // The capture settles UI springs independently of the live page transition.
         view.snap_page(p);
+        if p == pages::SEARCH && args.get(3).is_some_and(|s| matches!(s.as_str(), "launcher" | "launcher-results")) {
+            view.open_launcher();
+        }
         if p == pages::SEARCH && args.get(3).is_some_and(|s| s == "chat") && pixo_core::paths::is_test_copy() {
             view.settings.ai_history = false;
             view.resume_chat();
         }
         view.apply_settings();
     }
+    use crate::update_page::Sheet;
+    view.update_sheet = match args.get(3).map(String::as_str) {
+        Some("update-welcome") => Some(Sheet::Welcome),
+        Some("update-offer") => Some(Sheet::Offer("3.0.5".into(), 8_200_000)),
+        Some("update-progress") => Some(Sheet::Downloading(65)),
+        _ => None,
+    };
     Ok(view)
 }
 

@@ -285,6 +285,29 @@ impl Tracker {
     }
 }
 
+// Keep only the requested paths while enumerating. The sequence number
+// preserves discovery order for files with the same modification second.
+#[derive(Default)]
+struct Newest {
+    files: std::collections::BTreeMap<(std::cmp::Reverse<i64>, usize), RecentFile>,
+    sequence: usize,
+}
+
+impl Newest {
+    fn consider(&mut self, limit: usize, modified: i64, make: impl FnOnce() -> RecentFile) {
+        if limit == 0 { return; }
+        let key = (std::cmp::Reverse(modified), self.sequence);
+        self.sequence += 1;
+        if self.files.len() == limit {
+            if self.files.last_key_value().is_some_and(|(oldest, _)| *oldest <= key) {
+                return;
+            }
+            self.files.pop_last();
+        }
+        self.files.insert(key, make());
+    }
+}
+
 pub struct FilesService {
     shared: Arc<Mutex<Shared>>,
     wake: Wake,
@@ -357,9 +380,8 @@ impl FilesService {
                 dirs.push(d);
             }
         }
-        let mut all = Vec::new();
+        let mut newest = Newest::default();
         for dir in dirs {
-            let mut here = Vec::new();
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let Ok(meta) = e.metadata() else { continue };
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -367,15 +389,12 @@ impl FilesService {
                     continue;
                 }
                 let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-                here.push(RecentFile { path: e.path().to_string_lossy().into_owned(), name, modified, size: meta.len() });
+                newest.consider(count, modified, || RecentFile {
+                    path: e.path().to_string_lossy().into_owned(), name, modified, size: meta.len(),
+                });
             }
-            here.sort_by(|a, b| b.modified.cmp(&a.modified));
-            here.truncate(count);
-            all.append(&mut here);
         }
-        all.sort_by(|a, b| b.modified.cmp(&a.modified));
-        all.truncate(count);
-        all
+        newest.files.into_values().collect()
     }
 }
 
@@ -389,6 +408,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("folder");
         dir
+    }
+
+    #[test]
+    fn recent_files_are_bounded_and_preserve_tie_order() {
+        let mut recent = Newest::default();
+        recent.consider(0, 5, || panic!("zero results"));
+        for (name, modified) in [("A", 2), ("B", 3), ("C", 3), ("D", 4), ("E", 3)] {
+            recent.consider(3, modified, || RecentFile { name: name.into(), modified, ..Default::default() });
+            assert!(recent.files.len() <= 3);
+        }
+        recent.consider(3, 1, || panic!("older paths should not be allocated"));
+        assert_eq!(recent.files.into_values().map(|v| v.name).collect::<Vec<_>>(), ["D","B","C"]);
     }
 
     #[test]

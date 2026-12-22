@@ -94,6 +94,7 @@ struct PicksData {
 
 struct Inner {
     entries: Mutex<Arc<Vec<Entry>>>,
+    desktop_apps: Mutex<Arc<Vec<Entry>>>,
     /// When the list was last built (`tick_ms`).
     built_at: AtomicU64,
     building: AtomicBool,
@@ -151,6 +152,7 @@ impl LauncherIndex {
         LauncherIndex {
             inner: Arc::new(Inner {
                 entries: Mutex::default(),
+                desktop_apps: Mutex::default(),
                 built_at: AtomicU64::new(0),
                 building: AtomicBool::new(false),
                 usage: Mutex::new(usage),
@@ -170,12 +172,20 @@ impl LauncherIndex {
 
     #[cfg(test)]
     pub(crate) fn build_now(&self) {
-        *lock(&self.inner.entries) = Arc::new(build());
+        *lock(&self.inner.entries) = Arc::new(build(|_| {}));
     }
 
     /// Everything known, as last built. Instant (a counted pointer).
     pub fn entries(&self) -> Arc<Vec<Entry>> {
         lock(&self.inner.entries).clone()
+    }
+
+    pub fn desktop_apps(&self) -> Arc<Vec<Entry>> {
+        lock(&self.inner.desktop_apps).clone()
+    }
+
+    pub fn loading_apps(&self) -> bool {
+        self.inner.building.load(Ordering::Acquire) && self.entries().is_empty()
     }
 
     /// Builds (or refreshes) the list in the background when it's missing or older than 5 minutes. Instant: the
@@ -189,7 +199,16 @@ impl LauncherIndex {
         let inner = inner.clone();
         let started = std::thread::Builder::new().name("Launcher index".into()).spawn(move || {
             shell::thread_priority(-2);
-            let list = build();
+            let list = build(|registered| {
+                // Publish launch targets before walking Documents and Downloads.
+                // Keep the previous complete snapshot during later refreshes.
+                let shortcuts = desktop_shortcuts();
+                *lock(&inner.desktop_apps) = Arc::new(shortcuts);
+                if !registered.is_empty() && lock(&inner.entries).is_empty() {
+                    *lock(&inner.entries) = Arc::new(registered.to_vec());
+                    (inner.wake)();
+                }
+            });
             *lock(&inner.entries) = Arc::new(list);
             inner.built_at.store(pixo_core::time::tick_ms(), Ordering::Relaxed);
             inner.building.store(false, Ordering::Release);
@@ -335,8 +354,9 @@ impl LauncherIndex {
 
 // ───────────────────────────── building ─────────────────────────────
 
-fn build() -> Vec<Entry> {
+fn build(publish: impl FnOnce(&[Entry])) -> Vec<Entry> {
     let mut list = apps();
+    publish(&list);
     list.extend(SETTINGS_PAGES.iter().map(|&(name, target, words)| Entry::new(name, target, Kind::Setting, Some(words))));
     list.extend(places());
     files(&mut list);
@@ -351,6 +371,34 @@ fn build() -> Vec<Entry> {
 fn apps() -> Vec<Entry> {
     let _com = shell::Com::sta(); // the shell's Apps folder is a COM object that wants STA
     shell::apps().into_iter().filter(|(name, path)| !name.trim().is_empty() && !path.trim().is_empty() && !is_noise(name)).map(|(name, path)| Entry::new(name, format!("shell:AppsFolder\\{path}"), Kind::App, None)).collect()
+}
+
+/// Read only the shortcut's stored target on the indexing thread. Never
+/// resolve a missing link or start the target. A folder or document link
+/// must not get the launch priority of an application.
+fn desktop_shortcuts() -> Vec<Entry> {
+    use windows::Win32::UI::Shell::FOLDERID_PublicDesktop;
+    let _com = shell::Com::sta();
+    let mut links = Vec::new();
+    for id in [FOLDERID_Desktop, FOLDERID_PublicDesktop] {
+        let Some(dir) = folder(&id) else { continue };
+        let Ok(files) = std::fs::read_dir(dir) else { continue };
+        for file in files.flatten().take(1500) {
+            let path = file.path();
+            if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+                continue;
+            }
+            let Ok(meta) = file.metadata() else { continue };
+            if meta.is_dir() || meta.file_attributes() & (0x2 | 0x4 | 0x400 | 0x1000) != 0 {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else { continue };
+            if !is_noise(name) && shell::app_shortcut(&path) {
+                links.push(Entry::new(name, path.to_string_lossy(), Kind::App, Some("Desktop")));
+            }
+        }
+    }
+    links
 }
 
 /// Start menu clutter nobody searches for.
@@ -462,6 +510,36 @@ pub fn ranked(e: &Entry, terms: &str, score: f64, bonus: f64) -> f64 {
         return 2000.0 + score;
     }
     score + bonus.min(450.0)
+}
+
+/// Lower bound of a direct Alt+Space match, above every fuzzy score.
+pub const DIRECT_HIT: f64 = 1500.;
+
+/// Alt+Space uses broad intent bands, then learned picks and recency
+/// within each band. Weak substring/typo matches keep the ordinary score.
+pub(crate) fn quick_rank(e: &Entry, q: &str, score: f64, bonus: f64) -> f64 {
+    let key = e.key.as_str();
+    let exact = key == q;
+    let prefix = key.starts_with(q);
+    let direct = prefix || (q.len() > 1 && word_start(key, q));
+    let band = match e.kind {
+        Kind::File if exact && stem(key) != key => 7000.,
+        Kind::App if exact => 6000.,
+        Kind::App if ["activate ", "deactivate ", "check for ", "update ", "repair ", "install "]
+            .iter().any(|verb| key.starts_with(verb) && !q.starts_with(verb.trim())) => 0.,
+        Kind::App if prefix => 5000.,
+        Kind::App if direct => 4500.,
+        Kind::App if q.len() >= 2 && (e.initials.starts_with(q) || key_initials(key).starts_with(q)
+            || q.contains(' ') && all_words(key, &e.initials, q) >= 520.) => 4000.,
+        Kind::Setting if exact => 3500.,
+        Kind::Folder if exact => 3200.,
+        Kind::File if exact || stem(key) == q => 2800.,
+        Kind::Folder if direct => 2200.,
+        Kind::File if direct => 1600.,
+        Kind::Setting if direct => DIRECT_HIT,
+        _ => 0.,
+    };
+    band + score + bonus.clamp(0., 450.)
 }
 
 /// How well a query fits a name: the whole name first, then the start of a word, then the initials ("vsc" →
@@ -678,12 +756,60 @@ mod tests {
         assert!(index.favourites(5, &[chrome.target.clone()]).is_empty());
     }
 
+    #[test]
+    fn shortcut_prefers_apps_then_folders_and_respects_literal_files() {
+        let rank = |q: &str, e: &Entry, bonus| quick_rank(e, q, score(q, e), bonus);
+        let folder = Entry::new("Studio", r"C:\Documents\Studio", Kind::Folder, None);
+        let software = app("Studio Editor");
+        let report = file("Studio.pdf");
+        for q in ["s", "st", "stu", "studio"] {
+            assert!(rank(q, &software, 0.) > rank(q, &folder, 450.));
+            assert!(rank(q, &folder, 0.) > rank(q, &report, 0.));
+        }
+        assert!(rank("studio.pdf", &report, 0.) > rank("studio.pdf", &app("Studio.pdf Tool"), 450.));
+        assert!(rank("studio", &folder, 0.) > rank("studio", &app("Check for Studio Updates"), 450.));
+        assert!(rank("studio", &folder, 0.) > rank("studio", &app("SuperStudio"), 450.));
+        assert!(rank("studio", &app("Studio Video Editor"), 200.) > rank("studio", &software, 0.));
+    }
+
+    #[test]
+    fn launcher_keeps_registered_apps_and_adds_desktop_only_apps_once() {
+        use crate::engine::SearchEngine;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (main, extra) = (r"C:\Desktop\Studio Editor.lnk", r"C:\Desktop\Studio Player.lnk");
+        let mut entries: Vec<_> = (0..65).map(|i| Entry::new("Studio", format!("test{i}"), Kind::Folder, None)).collect();
+        entries.extend([app("Studio Editor"),
+            Entry::new("Studio Editor.lnk", main, Kind::File, Some("Desktop")),
+            Entry::new("Studio Player.lnk", extra, Kind::File, Some("Desktop"))]);
+        let index = LauncherIndex::for_test(entries);
+        *lock(&index.inner.desktop_apps) = Arc::new(vec![
+            Entry::new("Studio Editor", main, Kind::App, Some("Desktop")),
+            Entry::new("Studio Player", extra, Kind::App, Some("Desktop")),
+        ]);
+        let engine = SearchEngine::new(index, crate::file_index::FileIndex::new(), Arc::new(move || { let _ = tx.send(()); }));
+        let result = |gen| {
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let plan = engine.plan().unwrap();
+            assert_eq!(plan.gen, gen);
+            plan
+        };
+        let plan = result(engine.query_kind("studio", None));
+        assert_eq!(plan.entries[0].0.kind, Kind::App);
+        assert_ne!(plan.entries[0].0.target, main);
+        assert_eq!(plan.entries[1].0.target, extra);
+        assert_eq!(plan.entries[2].0.kind, Kind::Folder);
+        assert_eq!(result(engine.query_kind("studio", Some(Kind::App))).entries.len(), 2);
+        assert_eq!(result(engine.query_kind("studio", Some(Kind::File))).entries.len(), 2);
+        let regular = result(engine.query("studio"));
+        assert_eq!(regular.entries[0].0.kind, Kind::Folder);
+    }
+
     /// Builds the real list. Counts and time only.
     #[test]
     #[ignore]
     fn probe_build() {
         let t = std::time::Instant::now();
-        let list = build();
+        let list = build(|_| {});
         let count = |k: Kind| list.iter().filter(|e| e.kind == k).count();
         let bytes: usize = list.iter().map(|e| std::mem::size_of::<Entry>() + e.name.capacity() + e.target.capacity() + e.key.capacity() + e.initials.capacity() + e.detail.as_ref().map_or(0, String::capacity)).sum();
         println!("launcher build: {} ms, {} apps, {} files, {} folders, {} settings, ~{} KB", t.elapsed().as_millis(), count(Kind::App), count(Kind::File), count(Kind::Folder), count(Kind::Setting), bytes / 1024);

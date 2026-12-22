@@ -78,7 +78,10 @@ impl FlowPage {
             )));
         }
         if button(ui, th, at(0., 121., 110., 24.), "Recent  ›", Tone::Plain) {
-            self.show_recent = true;
+            self.dashboard.live = false;
+            ui.set_focus(0);
+            cx.cmds.push(Cmd::HoldOpen(false));
+            cx.cmds.push(Cmd::WantKeyboard(false));
         }
         if button(ui, th, at(255., 121., 68., 24.), "Pause", Tone::Plain) {
             cx.settings.work_paused = true;

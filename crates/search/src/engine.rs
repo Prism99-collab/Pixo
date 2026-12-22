@@ -52,6 +52,8 @@ pub struct SearchPlan {
     pub entries: Vec<(Entry, f64)>,
     pub files: Vec<(Entry, f64, Item)>,
     pub ms: f64,
+    /// App matches are ready while the worker is still searching disk.
+    pub pending_files: bool,
 }
 
 /// A file's date (unix seconds; 0: it isn't there) and size (-1: a folder, or not there).
@@ -61,9 +63,16 @@ pub struct FileFacts {
     pub size: i64,
 }
 
+#[derive(Clone, Copy)]
+enum SearchMode {
+    Regular,
+    Literal,
+    Launcher(Option<Kind>),
+}
+
 #[derive(Default)]
 struct Job {
-    wanted: Option<(u64, String)>,
+    wanted: Option<(u64, String, SearchMode)>,
     asked: u64,
     plan: Option<Arc<SearchPlan>>,
     worker: bool,
@@ -103,10 +112,20 @@ impl SearchEngine {
     /// A key was typed: the results follow as soon as they're worked out (a few milliseconds, on the search's own
     /// thread, which otherwise sleeps). Returns this question's number; a newer one replaces it. Instant.
     pub fn query(&self, text: &str) -> u64 {
+        self.enqueue(text, SearchMode::Regular)
+    }
+
+    /// Keep the shortcut's scope local to this request. Filter before ranking
+    /// so an app cannot crowd a folder out of the result set or vice versa.
+    pub fn query_kind(&self, text: &str, kind: Option<Kind>) -> u64 {
+        self.enqueue(text, SearchMode::Launcher(kind))
+    }
+
+    fn enqueue(&self, text: &str, mode: SearchMode) -> u64 {
         let mut job = lock(&self.inner.job);
         job.asked += 1;
         let gen = job.asked;
-        job.wanted = Some((gen, text.to_string()));
+        job.wanted = Some((gen, text.to_string(), mode));
         if !job.worker {
             let inner = self.inner.clone();
             job.worker = std::thread::Builder::new().name("Search".into()).spawn(move || work(&inner)).is_ok();
@@ -126,7 +145,7 @@ impl SearchEngine {
     /// answers). Safe on any thread: it only reads. Blocks 1 to 20 ms (more the first time files' dates are read
     /// from a sleeping disk).
     pub fn compute(&self, query: &str, gen: u64, literal: bool) -> SearchPlan {
-        self.inner.compute(query, gen, literal)
+        self.inner.compute(query, gen, if literal { SearchMode::Literal } else { SearchMode::Regular })
     }
 
     /// A file's date and size, read once per search session (not on every key). Instant when known; else one look
@@ -161,9 +180,9 @@ fn work(inner: &Inner) {
         if job.stop {
             return;
         }
-        let Some((gen, query)) = job.wanted.take() else { continue };
+        let Some((gen, query, mode)) = job.wanted.take() else { continue };
         drop(job);
-        let plan = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.compute(&query, gen, false))) {
+        let plan = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.compute(&query, gen, mode))) {
             Ok(plan) => plan,
             Err(_) => {
                 log_err!("search: a question could not be worked out");
@@ -285,7 +304,10 @@ impl Inner {
         }
     }
 
-    fn compute(&self, q: &str, gen: u64, literal: bool) -> SearchPlan {
+    fn compute(&self, q: &str, gen: u64, mode: SearchMode) -> SearchPlan {
+        let kind = match mode { SearchMode::Launcher(k) => k, _ => None };
+        let literal = kind.is_some() || matches!(mode, SearchMode::Literal);
+        let launcher = matches!(mode, SearchMode::Launcher(_));
         let started = std::time::Instant::now();
         let now: LocalTime = pixo_core::time::local_now();
         let now_unix = pixo_core::time::now_unix();
@@ -298,7 +320,7 @@ impl Inner {
         let opts = lock(&self.options).clone();
         let ms = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1000.0;
 
-        if downloads::requested(trimmed) {
+        if matches!(kind, None | Some(Kind::File)) && downloads::requested(trimmed) {
             let (words, filter) = search_filter::parse(trimmed, &now);
             if let Some(filter) = filter {
                 let default = downloads::default_folder().to_string_lossy().into_owned();
@@ -316,13 +338,28 @@ impl Inner {
         }
         let (find, understood) = find_for(q, &plan.intents);
         let understood = understood || plan.fact.is_some();
-        let (terms, filter) = if understood { (find.to_string(), None) } else { search_filter::parse(find, &now) };
+        let (terms, filter) = if understood || matches!(kind, Some(Kind::App | Kind::Setting | Kind::Folder)) { (find.to_string(), None) } else { search_filter::parse(find, &now) };
+        let quick = launcher && filter.is_none() && !terms.trim().is_empty();
+        let folded = crate::fold::fold(terms.trim());
         let bonus = |e: &Entry| Self::desktop_lift(e, opts.desktop_hidden) + if opts.learn { self.index.habit(e) + self.index.pick_boost(q, e) } else { 0.0 };
+
+        let rank = |e: &Entry, score: f64| {
+            if quick {
+                launcher::quick_rank(e, &folded, score, bonus(e))
+            } else {
+                launcher::ranked(e, &terms, score, bonus(e))
+            }
+        };
 
         // apps, settings, places and the files the notch knows by heart
         let known = self.index.entries();
+        let links = (quick && matches!(kind, None | Some(Kind::App)) && !folded.ends_with(".lnk"))
+            .then(|| self.index.desktop_apps());
         let mut entries: Vec<(&Entry, f64)> = Vec::new();
-        for e in known.iter() {
+        for e in known.iter().chain(links.iter().flat_map(|list| list.iter())) {
+            if kind.is_some_and(|k| k != e.kind) {
+                continue;
+            }
             let s = match &filter {
                 // a filter: only files and folders that pass it (dates read once, then kept)
                 Some(filter) => {
@@ -343,26 +380,61 @@ impl Inner {
                 None => launcher::score(&terms, e),
             };
             if s > 0.0 {
-                entries.push((e, launcher::ranked(e, &terms, s, bonus(e))));
+                entries.push((e, rank(e, s)));
             }
         }
+        // Keep the registered app above a duplicate desktop shortcut. The
+        // original .lnk remains searchable with an explicit extension or Files.
+        let duplicate_link = |e: &Entry| {
+            let Some(links) = &links else { return false };
+            if !e.key.ends_with(".lnk") && !(e.kind == Kind::App && e.detail.as_deref() == Some("Desktop")) {
+                return false;
+            }
+            if !links.iter().any(|link| link.target.eq_ignore_ascii_case(&e.target)) {
+                return false;
+            }
+            e.kind == Kind::File || known.iter().any(|app| app.kind == Kind::App && app.key == e.key)
+        };
+        entries.retain(|(e, _)| !duplicate_link(e));
         entries.sort_by(|a, b| b.1.total_cmp(&a.1));
         entries.truncate(48);
-        // the date and size each file's line shows, read here and kept for the search session: every line of the
-        // plan is turned into a result on the screen's thread, which then never waits for the disk (a sleeping drive)
-        for (e, _) in entries.iter().filter(|(e, _)| on_disk(e)) {
-            self.file_facts(&e.target, e.kind == Kind::Folder);
+        // Don't make a confident application hit wait behind metadata
+        // lookups or a drive scan. The complete list uses the same generation.
+        if quick && kind.is_none() && opts.whole_pc && self.files.ready() && folded.chars().nth(1).is_some()
+            && entries.first().is_some_and(|(e, _)| e.kind == Kind::App && e.key.starts_with(folded.as_ref()))
+            && !folded.contains('.') {
+            let mut first = plan.clone();
+            first.terms.clone_from(&terms);
+            first.pending_files = true;
+            first.entries = entries.iter().take_while(|(e, _)| e.kind == Kind::App)
+                .map(|(e, score)| ((*e).clone(), *score)).collect();
+            let mut job = lock(&self.job);
+            if job.stop || job.asked != gen { return plan; }
+            job.plan = Some(Arc::new(first));
+            drop(job);
+            (self.wake)();
+        }
+        if launcher && lock(&self.job).wanted.is_some() {
+            return plan;
+        }
+        // Alt+Space has a separate details worker for its four visible rows.
+        // Don't block typing to prefetch dozens of unseen paths.
+        if !launcher {
+            for (e, _) in entries.iter().filter(|(e, _)| on_disk(e)) {
+                self.file_facts(&e.target, e.kind == Kind::Folder);
+            }
         }
         plan.entries = entries.into_iter().map(|(e, s)| (e.clone(), s)).collect();
 
         // files on every drive (a few milliseconds: the list narrows as you type)
         let no_words = terms.trim().is_empty();
-        if !understood && opts.whole_pc && self.files.ready() && (terms.trim().chars().count() >= 2 || filter.is_some()) {
-            for (i, f) in self.files.find(&terms, filter.as_ref(), 40).into_iter().enumerate() {
+        if !understood && matches!(kind, None | Some(Kind::File | Kind::Folder)) && opts.whole_pc && self.files.ready() && (terms.trim().chars().count() >= 2 || filter.is_some()) {
+            for (i, f) in self.files.find_scoped(&terms, filter.as_ref(), 40, kind.map(|k| k == Kind::Folder)).into_iter().enumerate() {
                 if is_shortcut(&f.path) && !on_desktop(&f.path) {
                     continue; // shortcuts are the apps' own lines
                 }
                 let e = Entry::new(f.name.as_str(), f.path.as_str(), if f.folder { Kind::Folder } else { Kind::File }, Some(parent_name(&f.path)));
+                if duplicate_link(&e) { continue; }
                 let mut s = if no_words { 300.0 + (40.0 - i as f64) } else { launcher::score(&terms, &e) };
                 if s <= 0.0 {
                     s = 160.0; // found by the list's own rules (a word's initials, a word inside)
@@ -370,9 +442,8 @@ impl Inner {
                 if !f.folder && now_unix - f.modified < 14 * 86400 {
                     s += 30.0;
                 }
-                // sizes for the lines you'll see, read here, not while drawing (each line asks for it)
-                let size = if f.folder { 0 } else { self.file_facts(&f.path, false).size.max(0) as u64 };
-                let score = launcher::ranked(&e, &terms, s, bonus(&e));
+                let size = if launcher { f.size } else if f.folder { 0 } else { self.file_facts(&f.path, false).size.max(0) as u64 };
+                let score = rank(&e, s);
                 plan.files.push((e, score, Item { path: f.path, name: f.name, folder: f.folder, modified: f.modified, size, by_content: false }));
             }
         }
@@ -469,6 +540,23 @@ mod tests {
         assert!(facts.modified > 1_600_000_000 && facts.size > 1000 && e.file_facts(&exe, true).modified == facts.modified); // (kept: the second ask is not a second look)
         e.end_session();
         assert_eq!(e.file_facts(&exe, true), FileFacts { modified: 0, size: -1 }); // a file is not a folder
+    }
+
+    #[test]
+    fn shortcut_scope_precedes_ranking_and_does_not_leak() {
+        let mut entries: Vec<_> = (0..60).map(|n| Entry::new("PDF", format!("app{n}"), Kind::App, None)).collect();
+        entries.push(Entry::new("PDF guides", r"Z:\gone\PDF guides", Kind::Folder, None));
+        entries.push(Entry::new("PDF notes.txt", r"Z:\gone\PDF notes.txt", Kind::File, None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = SearchEngine::new(LauncherIndex::for_test(entries), FileIndex::new(), Arc::new(move || { let _ = tx.send(()); }));
+        for (term, kind, expected) in [("pdf", Some(Kind::Folder), "PDF guides"), ("pd", Some(Kind::File), "PDF notes.txt"), ("pdf", Some(Kind::App), "PDF"), ("pd", None, "PDF")] {
+            let gen = e.query_kind(term, kind);
+            rx.recv_timeout(Duration::from_secs(5)).expect("search result");
+            let plan = e.plan().unwrap();
+            assert_eq!(plan.gen, gen);
+            assert_eq!(names(&plan)[0], expected);
+            assert!(plan.entries.iter().all(|(e, _)| kind.is_none_or(|k| k == e.kind)));
+        }
     }
 
     #[test]

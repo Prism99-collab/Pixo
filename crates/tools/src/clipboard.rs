@@ -619,17 +619,35 @@ pub fn read_text() -> Option<String> {
     open.has(CF_UNICODETEXT).then(|| open.bytes(CF_UNICODETEXT, 64 * 1024 * 1024)).flatten().map(|b| text_from(&b))
 }
 
+// Check the privacy marks while holding the clipboard open. The data
+// checked must be the same data we read.
+fn may_read(open: &Open) -> bool {
+    let include = format(w!("CanIncludeInClipboardHistory"));
+    let can_include = open.has(include).then(|| open.bytes(include, 4).filter(|b| b.len() >= 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    !marked_private(open.has(format(w!("ExcludeClipboardContentFromMonitorProcessing"))), open.has(format(w!("Clipboard Viewer Ignore"))), can_include)
+}
+
 /// The clipboard's text for something that reads it on the user's behalf (the AI): `None` when there's none, when
 /// a password manager marked it private, or when it's a lone key or token.
 pub fn shareable_text() -> Option<String> {
     let open = Open::new(None)?;
-    let include = format(w!("CanIncludeInClipboardHistory"));
-    let can_include = open.has(include).then(|| open.bytes(include, 4).filter(|b| b.len() >= 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-    if marked_private(open.has(format(w!("ExcludeClipboardContentFromMonitorProcessing"))), open.has(format(w!("Clipboard Viewer Ignore"))), can_include) {
-        return None;
-    }
+    if !may_read(&open) { return None; }
     let text = text_from(&open.bytes(CF_UNICODETEXT, 1024 * 1024)?);
     (!looks_like_secret(&text)).then_some(text)
+}
+
+/// Blocking. Automatic link suggestions only need a short, complete string.
+/// Never interpret the prefix of a large selection as a download URL.
+pub fn copied_link_text() -> Option<String> {
+    let open = Open::new(None)?;
+    if !open.has(CF_UNICODETEXT) || !may_read(&open) { return None; }
+    open.with_bytes(CF_UNICODETEXT, 2 * (2000 + 1), link_text)
+}
+
+fn link_text(bytes: &[u8]) -> Option<String> {
+    let end = bytes.chunks_exact(2).position(|unit| unit == [0, 0])?;
+    let text = text_from(&bytes[..2 * end]);
+    (text.len() <= 2000 && !looks_like_secret(&text)).then_some(text)
 }
 
 /// Inspect formats only. Text paste keeps precedence in a mixed clipboard.
@@ -668,13 +686,7 @@ enum Read {
 /// What was just copied; `None` for nothing readable, something marked private, or a lone key or token.
 fn read_clipboard(owner: HWND, history: bool) -> Option<Read> {
     let open = Open::new(Some(owner))?;
-    // password managers mark secrets so clipboard tools leave them alone (checked with the clipboard held open:
-    // what's judged is what's read)
-    let include = format(w!("CanIncludeInClipboardHistory"));
-    let can_include = open.has(include).then(|| open.bytes(include, 4).filter(|b| b.len() >= 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-    if marked_private(open.has(format(w!("ExcludeClipboardContentFromMonitorProcessing"))), open.has(format(w!("Clipboard Viewer Ignore"))), can_include) {
-        return None;
-    }
+    if !may_read(&open) { return None; }
     if open.has(CF_UNICODETEXT) {
         // (its first 20,000 characters: an app like Excel only makes the data when asked, and it can be huge)
         let text = text_from(&open.bytes(CF_UNICODETEXT, 40_000)?);
@@ -1229,6 +1241,18 @@ mod tests {
         let (w3, h3, _) = image_pixels(&png_encode(w, h, &px, 20).expect("encode")).expect("decode");
         assert_eq!((w3, h3), (20, 5));
         assert!(image_pixels(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn suggestions_ignore_truncated_oversized_and_sensitive_copies() {
+        let url = "https://example.org/α";
+        assert_eq!(link_text(&utf16_bytes(url)).as_deref(), Some(url));
+        let mut block = utf16_bytes(url);
+        block.pop();
+        assert!(link_text(&block).is_none());
+        assert!(link_text(&utf16_bytes(&"a".repeat(2001))).is_none());
+        assert!(link_text(&utf16_bytes(&"α".repeat(1001))).is_none());
+        assert!(link_text(&utf16_bytes("-----BEGIN PRIVATE KEY-----")).is_none());
     }
 
     #[test]

@@ -80,6 +80,7 @@ pub struct DownloadsPage {
     focus_reset: bool,
     visible: bool,
     clipboard: Option<u32>,
+    reading: Option<(u32, Receiver<Option<String>>)>,
     offer: Option<(String, String)>,
     picker: Option<Receiver<Option<String>>>,
     thumbs: previews::Previews,
@@ -112,6 +113,7 @@ impl DownloadsPage {
             focus_reset: false,
             visible: false,
             clipboard: None,
+            reading: None,
             offer: None,
             picker: None,
             thumbs: previews::Previews::default(),
@@ -173,6 +175,37 @@ impl DownloadsPage {
                 share: Some(0.58),
             },
         )
+    }
+    // A delayed-render clipboard can wait on another process. Only one read
+    // may run at a time, even if the page is closed and reopened meanwhile.
+    fn refresh_offer(&mut self, seq: u32, read: impl FnOnce() -> Option<String> + Send + 'static) {
+        if self.clipboard != Some(seq) {
+            self.offer = None;
+        }
+        if let Some((requested, rx)) = &self.reading {
+            let text = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(text) => text,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            if *requested == seq {
+                self.clipboard = Some(seq);
+                self.offer = text.and_then(|url| self.grab.as_ref()?.offer_for(&url).map(|host| (url, host)));
+            }
+            self.reading = None;
+        }
+        if self.clipboard == Some(seq) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let wake = self.wake.clone();
+        if std::thread::Builder::new().name("download-link".into()).spawn(move || {
+            if tx.send(read()).is_ok() { wake(); }
+        }).is_ok() {
+            self.reading = Some((seq, rx));
+        } else {
+            self.clipboard = Some(seq);
+        }
     }
     fn keyboard(&mut self, ui: &mut Ui, cx: &mut Cx, on: bool) {
         if on == self.typing {
@@ -568,21 +601,39 @@ impl Page for DownloadsPage {
             self.settings(ui, cx, body);
             return;
         }
-        if let Some(g) = &self.grab {
-            if cx.current && self.snap.loaded {
-                let seq =
-                    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
-                if self.clipboard != Some(seq) {
-                    self.clipboard = Some(seq);
-                    self.offer = pixo_ui::win::clipboard_text()
-                        .and_then(|s| g.offer_for(&s).map(|host| (s, host)));
-                }
-                ui.wake_in(0.8);
-            }
+        if self.grab.is_some() && cx.current && self.snap.loaded {
+            let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+            self.refresh_offer(seq, pixo_tools::clipboard::copied_link_text);
+            ui.wake_in(0.8);
         }
         self.controls(ui, cx, body);
         self.list(ui, cx, body.margin(0., 93., 0., 0.));
     }
+}
+
+#[test]
+fn delayed_clipboard_reads_coalesce_and_ignore_stale_results() {
+    use std::time::Duration;
+    let mut p = DownloadsPage::sample();
+    let (tx, wake) = mpsc::channel();
+    p.wake = std::sync::Arc::new(move || { let _ = tx.send(()); });
+    let (go, gate) = mpsc::channel();
+    p.clipboard = Some(1);
+    p.offer = Some(("old".into(), "old".into()));
+    p.refresh_offer(2, move || { gate.recv_timeout(Duration::from_secs(2)).unwrap(); Some("old".into()) });
+    assert!(p.offer.is_none());
+    p.hidden();
+    p.refresh_offer(3, || panic!("must not start a second reader"));
+    assert_eq!(p.reading.as_ref().unwrap().0, 2);
+    go.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(3)).unwrap();
+    p.refresh_offer(4, || None);
+    assert_ne!(p.clipboard, Some(2));
+    assert_eq!(p.reading.as_ref().unwrap().0, 4);
+    wake.recv_timeout(Duration::from_secs(3)).unwrap();
+    p.refresh_offer(4, || panic!("unchanged clipboard"));
+    assert_eq!(p.clipboard, Some(4));
+    assert!(p.reading.is_none() && p.offer.is_none());
 }
 
 #[test]

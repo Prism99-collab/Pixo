@@ -1,6 +1,6 @@
 use pixo_core::{
     store,
-    time::{iso_utc, now_unix, parse_iso},
+    time::{iso_utc, local_from_unix, now_unix, parse_iso},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
@@ -55,6 +55,8 @@ pub struct Log {
     pub readonly: bool,
     #[serde(skip)]
     pruned_at: i64,
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 pub fn foreground() -> Option<Item> {
@@ -341,6 +343,7 @@ impl Log {
     }
     pub fn record(&mut self, mut item: Item, secs: u32, target: Option<usize>) {
         let now = now_unix();
+        self.revision = self.revision.wrapping_add(1);
         let stamp = iso_utc(now);
         if now - self.pruned_at >= 3600 {
             self.pruned_at = now;
@@ -366,7 +369,11 @@ impl Log {
                 .sessions
                 .last()
                 .and_then(|s| parse_iso(&s.end))
-                .is_none_or(|t| now - t > 900)
+                .is_none_or(|t| {
+                    t > now || now - t > 900
+                        || local_from_unix(t).day != local_from_unix(now).day
+                        || parse_iso(&self.recent_from).is_some_and(|cutoff| t <= cutoff)
+                })
             {
                 self.sessions.push(Session {
                     start: stamp.clone(),
@@ -375,7 +382,8 @@ impl Log {
             }
             if let Some(session) = self.sessions.last_mut() {
                 session.end = stamp;
-                *session.secs.entry(item.key.clone()).or_default() += secs
+                let duration = session.secs.entry(item.key.clone()).or_default();
+                *duration = duration.saturating_add(secs)
             }
         }
         let existing = self
@@ -424,6 +432,25 @@ impl Log {
             }
         }
         self.items.insert(0, item)
+    }
+    pub fn sessions(&self) -> impl Iterator<Item = (i64, &BTreeMap<String, u32>)> {
+        self.sessions.iter().filter_map(|s| Some((parse_iso(&s.end)?, &s.secs)))
+    }
+
+    // Only for the sample page used by the screenshot renderer.
+    pub fn preview_week(&mut self) {
+        use pixo_core::time::{local_now, unix_from_local};
+        let mut today = local_now();
+        today.hour = 12;
+        let noon = unix_from_local(&today);
+        for (i, mins) in [42, 76, 54, 98, 21, 68].into_iter().enumerate() {
+            let end = noon - (6 - i as i64) * 86400;
+            self.sessions.insert(i, Session {
+                start: iso_utc(end - mins * 60),
+                end: iso_utc(end),
+                secs: BTreeMap::from([(self.items[i % self.items.len()].key.clone(), mins as u32 * 60)]),
+            });
+        }
     }
     pub fn move_item(&mut self, index: usize, key: &str) {
         if index >= self.projects.len() {

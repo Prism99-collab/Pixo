@@ -116,7 +116,11 @@ pub struct View {
     pub order: Vec<usize>,
     bar: Vec<usize>,
     picker: pixo_page_settings::PagePicker,
+    update_from_closed: bool,
+    pub update_sheet: Option<crate::update_page::Sheet>,
+    pub update_action: Option<crate::update_page::Action>,
     pub launcher: bool,
+    closing_launcher: bool,
     grip_origin: Option<f32>,
     pub shortcut_taken: bool,
     quick: crate::quick_bar::QuickBar,
@@ -171,7 +175,11 @@ impl View {
             display: pixo_ui::size(0., 0.),
             bar: pixo_page_settings::bar_pages(&settings, th.is_neon()),
             picker: Default::default(),
+            update_from_closed: false,
+            update_sheet: None,
+            update_action: None,
             launcher: false,
+            closing_launcher: false,
             grip_origin: None,
             shortcut_taken: false,
             quick: Default::default(),
@@ -221,7 +229,7 @@ impl View {
     /// Puts a real page in place of the blank one.
     // A closed notch always targets the shelf, even if it remembers Toolbox.
     pub fn drop_destination(&self) -> Option<usize> {
-        if !self.shown || self.settings.locked || self.mode == Mode::Game { return None; }
+        if self.update_sheet.is_some() || !self.shown || self.settings.locked || self.mode == Mode::Game { return None; }
         if self.mode == Mode::Expanded && !self.launcher
             && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD)
         {
@@ -273,10 +281,41 @@ impl View {
     pub fn start_timer(&mut self, seconds:u64)->bool {self.pages[pages::TOOLS].start_timer(seconds)}
     pub fn timer_action(&mut self) -> Option<Cmd> { self.pages[pages::TOOLS].timed_action(&self.settings) }
 
+    pub fn restart_blocked(&self) -> bool {
+        self.pages.iter().any(|page| page.restart_blocked())
+    }
+
     pub fn background(&mut self) {
         for page in &mut self.pages {
             page.background(&mut self.settings);
         }
+    }
+
+    /// Shortcut restores are transient when the notch was closed. Leave the
+    /// user's last regular page intact and never redirect an active text picker.
+    pub fn restore_desk(&mut self, slot: usize) -> bool {
+        let Some(section) = ["restore-1", "restore-2", "restore-3"].get(slot) else { return false };
+        if self.launcher || self.picker_open() || self.mode == Mode::Drop { return false; }
+        if self.mode.is_base() {
+            if !self.prepare_alert_page(pages::DESKS) { return false; }
+        } else if !self.go_page(pages::DESKS) {
+            return false;
+        }
+        self.picker.close();
+        self.menu.close();
+        self.pages[pages::DESKS].open_section(section, &self.settings);
+        true
+    }
+
+    /// A user-selected page is remembered just like a click in the footer.
+    pub fn open_shortcut_page(&mut self, page: usize) -> bool {
+        if !self.order.contains(&page) || self.mode == Mode::Drop || self.launcher || self.picker_open() {
+            return false;
+        }
+        self.menu.close();
+        self.picker.close();
+        if self.mode != Mode::Expanded { self.snap_page(page); }
+        self.go_page(page)
     }
 
     pub fn open_battery(&mut self) -> bool {
@@ -332,18 +371,24 @@ impl View {
         }
     }
 
-    pub fn resume_chat(&mut self){
+    fn begin_launcher(&mut self) {
+        if !self.launcher && self.mode == Mode::Expanded && self.page != pages::SEARCH {
+            self.pages[self.page].hidden();
+        }
         self.picker.close();
         self.menu.close();
-        self.launcher=true;
+        self.launcher = true;
+        self.closing_launcher = false;
+    }
+
+    pub fn resume_chat(&mut self){
+        self.begin_launcher();
         let mut cx=Cx{th:&self.th,settings:&mut self.settings,cmds:&mut self.cmds,menu:&mut self.menu,current:true};
         self.pages[pages::SEARCH].resume_chat(&mut cx);
         self.retarget();
     }
     pub fn open_launcher(&mut self) {
-        self.picker.close();
-        self.menu.close();
-        self.launcher = true;
+        self.begin_launcher();
         let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
         self.pages[pages::SEARCH].launch_search(&mut cx);
         self.retarget();
@@ -395,16 +440,23 @@ impl View {
         if was_open {
             self.wheel_gesture = PageWheel::default();
             self.mouse_origin = None;
-            if self.launcher {
-                self.launcher = false;
-                if self.page != pages::SEARCH { self.pages[pages::SEARCH].hidden(); }
-            }
+            self.closing_launcher = std::mem::take(&mut self.launcher);
             self.picker.close();
             self.menu.close();
-            self.pages[self.page].hidden();
+            if std::mem::take(&mut self.update_from_closed) {
+                // No page was activated under a cold-start sheet.
+                self.closing_launcher = true;
+            } else {
+                self.pages[if self.closing_launcher { pages::SEARCH } else { self.page }].hidden();
+            }
             self.snap_page(self.settings.last_page);
         }
-        if mode == Mode::Expanded {
+        if mode == Mode::Expanded && self.update_sheet.is_some() {
+            self.update_from_closed = true;
+            self.closing_launcher = false;
+        }
+        if mode == Mode::Expanded && !self.launcher && self.update_sheet.is_none() {
+            self.closing_launcher = false;
             let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
             self.pages[self.page].shown(&mut cx);
         }
@@ -432,6 +484,7 @@ impl View {
     /// Aims the body at what the mode and the pointer ask for now.
     pub fn retarget(&mut self) {
         self.bend.open_h = if self.mode != Mode::Expanded { 0. }
+            else if self.update_sheet.is_some() { shape::EXPANDED.h }
             else if self.full_chat() { shape::EXPANDED.h + self.chat_extra() }
             else if self.launcher { shape::EXPANDED.h }
             else { STATUS_H + self.pages[self.page].height() + (shape::EXPANDED.h - STATUS_H - PAGE_H) };
@@ -579,6 +632,19 @@ impl View {
         rect(win_w / 2.0 - w / 2.0 + self.nudge.value, self.sizes.gap * self.float.value, w, h)
     }
 
+    /// Outer shape used by the native window region. Preserve the flared
+    /// shoulder at the screen edge and the custom closed island outlines.
+    pub fn shell_clip(&self, body: Rect) -> (f32, f32) {
+        let custom = Island::of(&self.settings.island_style, self.mode) != Island::Classic
+            && body.h < 64. && body.w < 350.;
+        if custom { return (0., 0.); }
+        let ears = self.float.value < 1. && !self.th.is_neon()
+            && ((self.mode != Mode::Slim && self.sizes.style == ClosedStyle::Notch)
+                || matches!(self.mode, Mode::Expanded | Mode::Drop));
+        let radius = self.shape.r.value.min(body.h / 2.).min(body.w / 2.);
+        (radius, if ears { EAR.min(body.h / 2.) } else { 0. })
+    }
+
     /// Where the body is heading (hover tests use this, so they don't chase a moving shape).
     pub fn body_target(&self, win_w: f32) -> Rect {
         let (w, h) = (self.shape.w.target, self.shape.h.target);
@@ -662,7 +728,8 @@ impl View {
 
         // inside
         let show_open = ui.fade(id("notch.open"), self.mode == Mode::Expanded, (if self.mode == Mode::Expanded { 0.18 } else { 0.09 }) / speed);
-        if show_open > 0.01 || self.launcher {
+        // A shortcut never draws the saved page, even for one closing frame.
+        if !self.closing_launcher && (show_open > 0.01 || self.launcher) {
             let grow = ui.tween(id("notch.open.zoom"), if self.mode == Mode::Expanded { 1.0 } else { 0.93 }, 0.3 / speed, Ease::Spring(0.72));
             ui.push_clip_rrect4(body, radii);
             ui.push_alpha(show_open);
@@ -671,7 +738,10 @@ impl View {
             ui.push_zoom(k, pt(body.cx(), body.y));
             let panel = rect(body.cx() - shape::EXPANDED.w / 2.0, body.y, shape::EXPANDED.w, body.h / k.max(0.01));
             let replay = self.ambient_key.replace(self.th.key) != Some(self.th.key);
+            let dim = self.launcher || self.update_sheet.is_some();
+            if dim { ui.push_alpha(0.32); }
             crate::ambient::draw(ui, &self.th, &self.settings.particles, panel, replay, self.page, self.mode == Mode::Expanded && self.shown && !self.dodged);
+            if dim { ui.pop(); }
             // A closing page is still visible for a few frames. It must not
             // accept footer clicks or gestures intended for the closed notch.
             ui.push_disabled(self.mode != Mode::Expanded);
@@ -722,13 +792,18 @@ impl View {
     }
 
     fn draw_open(&mut self, ui: &mut Ui, panel: Rect, now: &LocalTime) {
+        if let Some(sheet) = &self.update_sheet {
+            let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
+            self.update_action = sheet.draw(ui, &self.th, panel, &mut self.face, hat);
+            return;
+        }
         let chat=self.full_chat();
         let blocked = self.launcher || chat || self.menu.is_open() || self.picker.is_open() || self.picker_open();
         if blocked {
             self.mouse_origin = None;
         }
         if (self.launcher || chat) && self.mode == Mode::Expanded {
-            let height=if chat { (panel.h-20.).max(252.) } else { PAGE_H };
+            let height=if chat { (panel.h-20.).max(252.) } else { shape::EXPANDED.h - 20. };
             let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
             self.pages[pages::SEARCH].draw(ui, &mut cx, rect(panel.x, panel.y + 10., PAGE_W, height));
             if chat!=self.full_chat(){
@@ -754,7 +829,10 @@ impl View {
         let mut sideways = 0.;
         let mut swipe = 0;
         let can_turn = self.mode == Mode::Expanded && !self.menu.is_open() && !self.picker_open() && ui.contains_mouse(panel);
-        if can_turn {
+        let local_scroll = can_turn && self.pages[self.page]
+            .horizontal_region(rect(panel.x, panel.y + STATUS_H, PAGE_W, PAGE_H))
+            .is_some_and(|area| ui.contains_mouse(area));
+        if can_turn && !local_scroll {
             swipe = ui.input.take_swipe();
             // Preserve local Shift+wheel shortcuts such as Converter's ten-unit step.
             if !ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
@@ -870,7 +948,7 @@ impl View {
             self.draw_bar(ui, footer);
             return;
         }
-        if can_turn && ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
+        if can_turn && !local_scroll && ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
         let delta = if sideways != 0. { sideways } else { -ui.wheel_over(status) - ui.wheel_over(footer) };
         let drag = if blocked || self.menu.is_open() || self.picker_open() || self.full_chat() {
             self.mouse_origin = None;
@@ -1174,14 +1252,15 @@ impl View {
         let Some(tip) = ui.st.tip.clone() else { return };
         let th = &self.th;
         let st = TextStyle::new(11.5, th.ink.fade(0.92)).font(th.font_body).line_height(16.0).wrap();
-        let m = ui.cv.measure(&tip.text, &st, 280.0);
+        let body = self.body(win.w);
+        if body.w < 64. || body.h < 38. { return; }
+        let m = ui.cv.measure(&tip.text, &st, (body.w - 44.).min(280.));
         let (w, h) = (m.w.ceil() + 20.0, m.h.ceil() + 13.0);
-        let mut x = (tip.anchor.cx() - w / 2.0).clamp(4.0, win.w - w - 4.0);
-        let above = tip.anchor.y - h - 6.0;
-        let y = if above > 2.0 { above } else { tip.anchor.bottom() + 6.0 };
-        if x < 4.0 {
-            x = 4.0;
-        }
+        let (left, top) = (body.x + 12., body.y + 4.);
+        let x = (tip.anchor.cx() - w / 2.).clamp(left, (body.right() - w - 12.).max(left));
+        let above = tip.anchor.y - h - 6.;
+        let below = tip.anchor.bottom() + 6.;
+        let y = if above >= top { above } else { below.min(body.bottom() - h - 6.).max(top) };
         let r = rect(x.round(), y.round(), w, h);
         let a = ui.fade(mix(id("tip"), tip.id), true, 0.12);
         ui.push_alpha(a);
@@ -1276,6 +1355,30 @@ mod tests {
                 surface.end(&gfx, ui.end()).unwrap();
                 input.end_frame();
             }
+        }
+    }
+
+    #[test]
+    fn horizontal_scrolling_stays_in_desks_only_over_the_cards() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        let mut view = View::new(Settings::default());
+        view.set_page(pages::DESKS, Box::new(pixo_page_desks::DesksPage::sample()));
+        view.snap_page(pages::DESKS);
+        view.set_mode(Mode::Expanded);
+        let mut st = UiState::default();
+        let mut input = Input::default();
+        input.mouse_in = true;
+        for (i, y) in [110., 162., 14.].into_iter().enumerate() {
+            input.mouse = pt(210., y);
+            input.wheel_h = 1.;
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, i as f64 * 0.04);
+            view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!(view.page == pages::DESKS, i < 2);
+            input.end_frame();
         }
     }
 
@@ -1411,6 +1514,80 @@ mod tests {
             assert_eq!(view.shape.h.target,shape::EXPANDED.h*view.sizes.k);
             view.set_mode(Mode::Idle);
             assert_eq!(view.settings.ai_chat_extra,240.);
+        }
+    }
+
+    #[test]
+    fn welcome_consumes_the_click_and_preserves_the_saved_page_at_every_size() {
+        use crate::update_page::{Action, Sheet};
+        struct Saved;
+        impl Page for Saved {
+            fn shown(&mut self, _: &mut Cx) { panic!("opened under welcome"); }
+            fn hidden(&mut self) { panic!("closed an inactive page"); }
+            fn draw(&mut self, _: &mut Ui, _: &mut Cx, _: Rect) { panic!("page flashed"); }
+        }
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(640, 360, 1.).unwrap();
+        for (size, _, k) in pixo_page_settings::shape_prefs::PANEL_SIZES {
+            let mut v = View::new(Settings { panel_size: size.into(), ..Default::default() });
+            v.set_page(pages::HOME, Box::new(Saved));
+            v.update_sheet = Some(Sheet::Welcome);
+            v.set_mode(Mode::Expanded);
+            assert_eq!(v.shape.h.target, shape::EXPANDED.h * k as f32);
+            let mut st = pixo_ui::UiState::default();
+            let mut input = pixo_ui::Input::default();
+            for i in 0..8 {
+                v.shape.snap(shape::Target{ w:v.shape.w.target,h:v.shape.h.target,r:v.shape.r.target });
+                input.mouse_in = true;
+                input.mouse = pt(320.,v.body(640.).y+235.*k as f32);
+                input.down[0]=i==6;
+                input.pressed[0]=i==6;
+                input.released[0]=i==7;
+                let mut ui=Ui::begin(surface.begin(&gfx), &mut input,&mut st,i as f64*0.4);
+                v.draw(&mut ui, pixo_ui::size(640.,360.));
+                surface.end(&gfx,ui.end()).unwrap();
+                st.settle();
+                input.end_frame();
+            }
+            assert!(matches!(v.update_action,Some(Action::Dismiss)), "{size}");
+            v.update_sheet=None;
+            v.set_mode(Mode::Idle);
+            assert_eq!(v.settings.last_page,pages::HOME);
+        }
+    }
+
+    #[test]
+    fn launcher_from_closed_never_wakes_or_flashes_the_saved_page() {
+        struct Saved;
+        impl Page for Saved {
+            fn shown(&mut self, _: &mut Cx) { panic!("background page started"); }
+            fn hidden(&mut self) { panic!("background page stopped"); }
+            fn draw(&mut self, _: &mut Ui, _: &mut Cx, _: Rect) { panic!("background page flashed"); }
+        }
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(640, 340, 1.).unwrap();
+        for (size, _, k) in pixo_page_settings::shape_prefs::PANEL_SIZES {
+            let mut view = View::new(Settings { panel_size: size.into(), ..Default::default() });
+            view.set_page(pages::HOME, Box::new(Saved));
+            view.set_page(pages::SEARCH, Box::new(crate::search_page::SearchPage::default()));
+            view.open_launcher();
+            view.set_mode(Mode::Expanded);
+            assert_eq!(view.shape.w.target, shape::EXPANDED.w * k as f32);
+            assert_eq!(view.shape.h.target, shape::EXPANDED.h * k as f32);
+            let mut state = pixo_ui::UiState::default();
+            let mut input = pixo_ui::Input::default();
+            for i in 0..3 {
+                if i == 2 { view.set_mode(Mode::Idle); }
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, i as f64 / 60.);
+                view.draw(&mut ui, pixo_ui::size(640., 340.));
+                surface.end(&gfx, ui.end()).unwrap();
+                state.settle();
+                input.end_frame();
+            }
+            assert!(!view.launcher);
+            assert_eq!(view.settings.last_page, pages::HOME);
         }
     }
 
@@ -1613,6 +1790,38 @@ mod tests {
         assert!(v.go_page(pages::SETTINGS));
         v.turn_page(1);
         assert_eq!(v.page, pages::SETTINGS, "nothing after the last page");
+    }
+
+    #[test]
+    fn page_shortcuts_open_the_selected_page_and_remember_it() {
+        let mut v = View::new(Settings { hidden_pages: vec![pages::WEATHER as i32], ..Default::default() });
+        assert!(!v.open_shortcut_page(pages::WEATHER));
+        assert!(v.open_shortcut_page(pages::MUSIC));
+        v.set_mode(Mode::Expanded);
+        assert_eq!(v.page, pages::MUSIC);
+        assert!(v.open_shortcut_page(pages::HARDWARE));
+        v.set_mode(Mode::Idle);
+        assert_eq!((v.page, v.settings.last_page), (pages::HARDWARE, pages::HARDWARE));
+        v.set_mode(Mode::Drop);
+        assert!(!v.open_shortcut_page(pages::HOME));
+    }
+
+    #[test]
+    fn desk_hotkeys_respect_page_visibility_and_preserve_the_previous_page() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        v.go_page(pages::MUSIC);
+        v.set_mode(Mode::Idle);
+        assert!(!v.restore_desk(3));
+        assert!(v.restore_desk(1));
+        assert_eq!(v.page, pages::DESKS);
+        v.set_mode(Mode::Expanded);
+        v.set_mode(Mode::Idle);
+        assert_eq!(v.page, pages::MUSIC);
+        v.settings.hidden_pages.push(pages::DESKS as i32);
+        v.apply_settings();
+        assert!(!v.restore_desk(0));
+        assert_eq!(v.page, pages::MUSIC);
     }
 
     #[test]

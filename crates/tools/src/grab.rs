@@ -1728,9 +1728,66 @@ pub fn media_info(file: &Path, cancel: &Cancel) -> (f64, i32) {
     }
 }
 
-/// Opens a download (`select`: its folder with it selected; a file gone since: its folder). Programs, scripts and
-/// installers are never started from here: they're shown in their folder. Returns at once (Explorer does the rest).
+// An unavailable drive can block even a metadata check. Keep that work off the
+// UI thread, with a second lane so a slow volume need not block a local open.
+// The workers retire as soon as the queue drains.
+#[derive(Default)]
+struct ExplorerQueue {
+    waiting: std::collections::VecDeque<(PathBuf, bool)>,
+    running: usize,
+}
+
+impl ExplorerQueue {
+    fn enqueue(&mut self, path: &Path, select: bool) -> bool {
+        self.waiting.push_back((path.to_owned(), select));
+        if self.running == 2 { return false; }
+        self.running += 1;
+        true
+    }
+
+    fn next(&mut self) -> Option<(PathBuf, bool)> {
+        let job = self.waiting.pop_front();
+        if job.is_none() { self.running -= 1; }
+        job
+    }
+}
+
+/// Open a file or reveal it in Explorer. Executable downloads are only selected.
 pub fn open_result(path: &Path, select: bool) {
+    static QUEUE: Mutex<ExplorerQueue> = Mutex::new(ExplorerQueue {
+        waiting: std::collections::VecDeque::new(), running: 0,
+    });
+    let mut queue = lock(&QUEUE);
+    if !queue.enqueue(path, select) { return; }
+    if let Err(e) = std::thread::Builder::new().name("pixo-explorer".into()).spawn(|| loop {
+        let Some((path, select)) = lock(&QUEUE).next() else { break };
+        open_in_explorer(&path, select);
+    }) {
+        queue.running -= 1;
+        if queue.running == 0 {
+            queue.waiting.clear();
+        }
+        drop(queue);
+        log_err!("downloads: could not start Explorer worker: {}", e.kind());
+    }
+}
+
+#[test]
+fn explorer_queue_bounds_concurrency_and_retires_without_losing_requests() {
+    let mut queue = ExplorerQueue::default();
+    for n in 0..64 {
+        assert_eq!(queue.enqueue(Path::new(&n.to_string()), n % 2 == 0), n < 2);
+    }
+    for n in 0..64 {
+        assert_eq!(queue.next(), Some((PathBuf::from(n.to_string()), n % 2 == 0)));
+    }
+    assert!(queue.next().is_none());
+    assert!(queue.next().is_none());
+    assert_eq!(queue.running, 0);
+    assert!(queue.enqueue(Path::new("next"), true));
+}
+
+fn open_in_explorer(path: &Path, select: bool) {
     let mut cmd = Command::new("explorer.exe");
     if !path.exists() {
         match path.parent() {

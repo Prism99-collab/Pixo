@@ -401,6 +401,11 @@ pub struct Settings {
     // ── the search
     /// The key that opens the search: "alt-space", "ctrl-space", "ctrl-alt-space", "win-alt-space" or "off".
     pub search_hotkey: String,
+    /// Optional Windows-wide layout shortcuts. Never reserve them on first launch.
+    pub desks_hotkeys: bool,
+    /// Stable page ID to a Windows key combination. Empty on existing installs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub page_hotkeys: BTreeMap<usize, String>,
     /// With the notch open and the pointer on it, typing opens the search.
     pub search_type_to_open: bool,
     /// The magnifier in the control center's header.
@@ -719,6 +724,8 @@ impl Default for Settings {
             call_replies: vec!["Be right back".into(), "Can you hear me?".into(), "One sec, I'm muted".into(), "I'll call you back".into(), "Sharing my screen now".into()],
             recent_hidden: Vec::new(),
             search_hotkey: "alt-space".into(),
+            desks_hotkeys: false,
+            page_hotkeys: BTreeMap::new(),
             search_type_to_open: true,
             search_button: true,
             search_frequent: true,
@@ -1039,12 +1046,31 @@ mod tests {
         let out = serde_json::to_value(Settings::default()).unwrap();
         let mut ours: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
         // Pixo 3's own settings, which Pixo 2 never had
-        ours.retain(|k| !["WindowsIncidents"].contains(k));
+        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys"].contains(k));
         ours.sort();
         let mut theirs: Vec<&str> = CSHARP_NAMES.split(' ').collect();
         assert_eq!(theirs.len(), 241);
         theirs.sort();
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn page_shortcuts_survive_restart_and_remain_optional() {
+        let mut s = parse(PIXO2.as_bytes()).unwrap();
+        assert!(s.page_hotkeys.is_empty());
+        assert!(serde_json::to_value(&s).unwrap().get("PageHotkeys").is_none());
+        s.page_hotkeys.insert(13, "Ctrl + Alt + M".into());
+        s.page_hotkeys.insert(0, "Alt + Shift + F2".into());
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
+    fn desk_hotkeys_are_opt_in_and_survive_restart() {
+        let mut settings: Settings = serde_json::from_str(PIXO2).unwrap();
+        assert!(!settings.desks_hotkeys);
+        settings.desks_hotkeys = true;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<Settings>(&saved).unwrap().desks_hotkeys);
     }
 
     #[test]

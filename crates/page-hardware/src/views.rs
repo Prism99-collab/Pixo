@@ -245,7 +245,7 @@ impl HardwarePage {
         let mut cells: Vec<Cell> = Vec::new();
         let net = &s.net;
         cells.push(match (&net.adapter, net.online) {
-            _ if !self.full() => Cell { label: t("Network"), value: String::new(), unit: String::new(), detail: t("Reading…"), color: p.ink, view: View::Network },
+            _ if !net.ready && self.monitor.is_some() => Cell { label: t("Network"), value: String::new(), unit: String::new(), detail: t("Reading…"), color: p.ink, view: View::Network },
             (Some(a), true) => {
                 let (v, u) = fmt::speed(self.hist.down.display(net.down_bps as f32, glide) as f64);
                 let ping = s.ping.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
@@ -488,7 +488,7 @@ impl HardwarePage {
         head(ui, th, c, &t("Drives"), &facts);
         let view = rect(c.x, c.y + 24.0, c.w, c.h - 24.0);
         if drives.is_empty() {
-            ui.cv.text(&t(if self.full() && self.snap.seq < 3 && self.monitor.is_some() { "Reading…" } else { "No drive found" }), view, &th.text_faint(11.0).center().middle());
+            ui.cv.text(&t(if !self.snap.drives_ready && self.monitor.is_some() { "Reading…" } else { "No drive found" }), view, &th.text_faint(11.0).center().middle());
             return;
         }
         const PITCH: f32 = 36.0;
@@ -521,7 +521,7 @@ impl HardwarePage {
     pub(crate) fn network(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
         let (th, p, glide) = (cx.th, pal(cx.th), self.glide(ui));
         let (net, ping) = (&self.snap.net, self.snap.ping);
-        let reading = !self.full();
+        let reading = !net.ready && self.monitor.is_some();
         let live = net.online && net.adapter.is_some() && !reading;
         let title = net.adapter.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| t("Network"));
         let facts = if reading { t("Reading…") } else if !net.online { t("Offline") } else { net.adapter.as_ref().map(|a| a.description.clone()).unwrap_or_default() };
@@ -585,7 +585,7 @@ impl HardwarePage {
         hero(ui, th, c, b.percent.map(|v| v.to_string()), "%", color, if line == battery_state(&b) { "" } else { &line }, th.dim);
         let r = hero_chart(c);
         well(ui, th, r);
-        if self.hist.watts.len() > 0 {
+        if !self.hist.watts.is_empty() {
             let top = self.hist.watts.top(10.0);
             trace(ui, r, &Trace { data: &self.hist.watts, top, color: if b.charging { p.good } else { p.trace }, fill: true, limit: None, glide });
             caption(ui, th, r, &format!("{top:.0} W"));

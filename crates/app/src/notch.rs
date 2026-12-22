@@ -4,6 +4,8 @@
 //! still moving, a service says its state changed, or a clock is due. A light timer watches the pointer
 //! (the window lets clicks through while closed, so Windows sends it no mouse messages then).
 
+mod desk_keys;
+mod hit;
 mod search_keys;
 mod wheel;
 
@@ -20,7 +22,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, SetFocus, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, SetFocus, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::shape::{self, ClosedStyle, Mode};
@@ -78,9 +80,8 @@ thread_local! {
     /// Messages the window got, waiting for the loop (the window procedure never touches the notch itself:
     /// Windows calls it in the middle of other calls).
     static INBOX: RefCell<Vec<(u32, WPARAM, LPARAM)>> = const { RefCell::new(Vec::new()) };
-    // The pointer can leave the face between polls. Recheck the physical hit position
-    // before Windows delivers a click to the otherwise transparent closed window.
-    static FACE_HIT: Cell<Option<pixo_ui::Rect>> = const { Cell::new(None) };
+    // A second check for mouse, wheel and OLE events. None always means pass through.
+    static HIT: Cell<Option<pixo_ui::Rect>> = const { Cell::new(None) };
     static CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
     /// The notch takes the keyboard when clicked (a text box is in use).
     static TAKES_KEYS: Cell<bool> = const { Cell::new(false) };
@@ -107,6 +108,10 @@ pub fn waker() -> Wake {
     })
 }
 
+pub(crate) fn accepts_point(x: i32, y: i32) -> bool {
+    HIT.get().is_some_and(|r| x as f32 >= r.x && y as f32 >= r.y && (x as f32) < r.right() && (y as f32) < r.bottom())
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         m if win::direct_message(m) => {
@@ -114,12 +119,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             return LRESULT(0);
         }
         WM_NCHITTEST => {
-            if let Some(area) = FACE_HIT.get() {
-                let x = lparam.0 as i16 as f32;
-                let y = (lparam.0 >> 16) as i16 as f32;
-                if !area.contains(pixo_ui::pt(x, y)) {
-                    return LRESULT(HTTRANSPARENT as isize);
-                }
+            let x = lparam.0 as i16 as i32;
+            let y = (lparam.0 >> 16) as i16 as i32;
+            if !accepts_point(x, y) {
+                return LRESULT(HTTRANSPARENT as isize);
             }
         }
         WM_MOUSEACTIVATE => return LRESULT(if TAKES_KEYS.get() { MA_ACTIVATE } else { MA_NOACTIVATE } as isize),
@@ -190,6 +193,16 @@ fn place(s: &Screen, win: Size, pos: f64) -> RECT {
     RECT { left, top: s.top, right: left + w, bottom: s.top + h }
 }
 
+// Window messages use logical buttons, GetAsyncKeyState uses physical ones.
+fn mouse_button(index: usize) -> bool {
+    let vk = match index {
+        pixo_ui::MIDDLE => VK_MBUTTON,
+        _ if (index == pixo_ui::LEFT) != (unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0) => VK_LBUTTON,
+        _ => VK_RBUTTON,
+    };
+    unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
 /// The window as big as the open panel needs at this panel size.
 fn window_size(k: f32) -> Size {
     size(shape::WINDOW.w.max((shape::EXPANDED.w * k).ceil() + 120.0), shape::WINDOW.h.max((shape::EXPANDED.h * k).ceil() + 28.0))
@@ -212,6 +225,8 @@ pub struct Notch {
     win: Size,
     /// The window lets clicks through to what's under it.
     through: bool,
+    clip: Option<hit::Clip>,
+    closed_hit: Option<(Mode, bool)>,
     trace: bool,
     digitizer: bool,
     wheel_route: wheel::WheelRoute,
@@ -230,6 +245,8 @@ pub struct Notch {
     chat:crate::chat_panel::SharedChat,
     detached:Option<crate::preferences::Window>,
     search_binding: String,
+    desk_keys: desk_keys::Bindings,
+    page_keys: crate::page_keys::Bindings,
     search_keys: search_keys::SearchKeys,
     previous_window: Option<HWND>,
     hold_open: bool,
@@ -291,6 +308,7 @@ impl Notch {
         view.set_page(pixo_kit::pages::PHONE, Box::new(crate::phone::PhonePage::new(waker())));
         view.set_page(pixo_kit::pages::TERMINAL, Box::new(pixo_page_terminal::TerminalPage::new(waker())));
         view.set_page(pixo_kit::pages::WEATHER, Box::new(pixo_page_weather::WeatherPage::new(waker())));
+        view.set_page(pixo_kit::pages::DESKS, Box::new(pixo_page_desks::DesksPage::new(waker())));
         view.set_page(pixo_kit::pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::new(waker())));
         view.set_page(pixo_kit::pages::SALAT, Box::new(pixo_page_weather::SalatPage::new(waker())));
         let grab = pixo_tools::grab::Grab::new(waker());
@@ -341,6 +359,8 @@ impl Notch {
             bounds,
             win,
             through: true,
+            clip: None,
+            closed_hit: None,
             trace: std::env::var_os("PIXO_TRACE").is_some(),
             digitizer: win::digitizer(),
             wheel_route: wheel::WheelRoute::new(),
@@ -356,6 +376,8 @@ impl Notch {
             entered: false,
             preferences: None,chat,detached:None,
             search_binding: String::new(),
+            desk_keys: Default::default(),
+            page_keys: Default::default(),
             search_keys: Default::default(),
             previous_window: None,
             hold_open: false,
@@ -394,6 +416,7 @@ impl Notch {
         }
         if n.view.settings.hide_from_capture { let _ = pixo_notify::shell::hide_from_capture(hwnd.0 as isize, true); }
         n.bind_search();
+        n.bind_shortcuts();
         n.sync();
         n.set_poll(180);
         let ready_us = elapsed();
@@ -624,7 +647,7 @@ impl Notch {
         if self.view.mode == Mode::Expanded {
             return;
         }
-        FACE_HIT.set(None);
+        self.closed_hit = None;
         self.opened_by_key = by_key;
         self.entered = false;
         self.outside_since = None;
@@ -647,7 +670,7 @@ impl Notch {
     }
 
     fn sync_monitor(&mut self) {
-        let visible = self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::HARDWARE;
+        let visible = self.view.mode == Mode::Expanded && self.view.update_sheet.is_none() && !self.view.launcher && self.view.page == pixo_kit::pages::HARDWARE;
         self.health.configure(&self.services, &self.view.settings, visible);
         if self.game.observing() && self.services.hw.level() == pixo_hw::Level::Off {
             self.services.hw.set_level(pixo_hw::Level::Light);
@@ -669,10 +692,11 @@ impl Notch {
     }
 
     pub fn collapse(&mut self) {
-        if self.view.mode != Mode::Expanded {
+        if self.view.mode != Mode::Expanded || self.view.update_sheet.is_some() {
             return;
         }
-        self.wheel_route.update(false);
+        self.closed_hit = None;
+        self.pass_input();
         self.hold_open = false;
         self.st.engaged_editor = 0;
         self.cancel_press();
@@ -702,9 +726,12 @@ impl Notch {
     fn set_locked(&mut self, locked: bool) {
         if self.view.settings.locked != locked {
             self.view.settings.locked = locked;
+            self.bind_shortcuts();
             self.view.settings.save();
             self.tray.set_locked(locked);
             if locked {
+                self.pass_input();
+                self.cancel_press();
                 self.collapse();
             }
         }
@@ -713,6 +740,11 @@ impl Notch {
     fn show(&mut self, on: bool) {
         if self.view.shown != on {
             self.view.shown = on;
+            if !on {
+                self.closed_hit = None;
+                self.pass_input();
+                self.cancel_press();
+            }
             self.dirty = true;
             if on {
                 unsafe {
@@ -720,6 +752,12 @@ impl Notch {
                 }
             }
         }
+    }
+
+    fn bind_shortcuts(&mut self) {
+        self.bind_desks();
+        self.page_keys.sync(self.hwnd, &self.view.settings, self.session_locked);
+        if let Some(prefs) = self.preferences.as_mut() { prefs.refresh(); }
     }
 
     fn bind_search(&mut self) {
@@ -740,7 +778,7 @@ impl Notch {
     }
 
     fn toggle_launcher(&mut self) {
-        if self.session_locked { return; }
+        if self.view.update_sheet.is_some() || self.session_locked { return; }
         if self.view.launcher {
             self.collapse();
             return;
@@ -749,8 +787,13 @@ impl Notch {
         self.previous_window = (previous != self.hwnd && !previous.0.is_null()).then_some(previous);
         let capture = self.view.settings.ai_chat && self.view.settings.ai_tools;
         self.chat.borrow_mut().selection_source(self.previous_window.filter(|_| capture));
-        self.expand(true);
+        // Prepare the overlay first so expand() never starts the saved page's services.
         self.view.open_launcher();
+        if self.view.mode == Mode::Expanded {
+            self.sync_monitor();
+        } else {
+            self.expand(true);
+        }
         self.hold_open = true;
         self.take_keys(true);
         self.dirty = true;
@@ -789,14 +832,15 @@ impl Notch {
         if self.through == on {
             return;
         }
-        self.through = on;
         if self.trace {
             log!("through {on}");
         }
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let bit = WS_EX_TRANSPARENT.0 as isize;
-            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { ex | bit } else { ex & !bit } | WS_EX_LAYERED.0 as isize);
+            let next = if on { ex | bit } else { ex & !bit };
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next | WS_EX_LAYERED.0 as isize);
+            self.through = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) & bit != 0;
         }
         if on && self.input.mouse_in {
             // no more mouse messages from here on: whatever was under the pointer lets go
@@ -899,6 +943,41 @@ impl Notch {
         }
     }
 
+    fn update_effect(&mut self, effect: crate::updates::Effect) {
+        use crate::{update_page::Sheet, updates::Effect};
+        match effect {
+            Effect::Show(sheet) => {
+                if self.view.update_sheet.is_none() {
+                    self.cancel_press();
+                    self.view.menu.close();
+                    self.st.focus = 0;
+                    self.view.face.react(if sheet == Sheet::Welcome { "Happy" } else { "hello" }, self.now());
+                }
+                self.view.update_sheet = Some(sheet);
+                self.expand(true);
+                self.view.retarget();
+                self.dirty = true;
+            }
+            Effect::Close => {
+                self.view.update_sheet = None;
+                self.collapse();
+            }
+            Effect::Verified(file) => {
+                let busy = self.view.restart_blocked() || self.chat.borrow_mut().working()
+                    || self.grab.snapshot().jobs.iter().any(|job| matches!(job.status,
+                        pixo_tools::grab::Status::Waiting | pixo_tools::grab::Status::Running))
+                    || self.alerts.as_ref().is_some_and(|a| a.service.calls(|calls, _| calls.on_call()));
+                if busy {
+                    self.update_effect(Effect::Show(Sheet::Busy));
+                } else {
+                    self.updates.install(file);
+                    self.update_effect(Effect::Show(Sheet::Restarting));
+                }
+            }
+            Effect::Quit => self.run(Cmd::Quit),
+        }
+    }
+
     fn poll(&mut self) {
         let now = self.now();
         if self.display_retry_at.is_some_and(|at| now >= at) {
@@ -912,8 +991,17 @@ impl Notch {
         let mut p = POINT::default();
         unsafe {
             if GetCursorPos(&mut p).is_err() {
+                self.closed_hit = None;
+                self.pass_input();
+                if self.input.down.iter().any(|&d| d) || self.input.direct.busy() { self.cancel_press(); }
                 return; // locked: no pointer to follow
             }
+        }
+        // A button-up may go to another process after a menu or drag.
+        if !self.input.direct.busy() && self.input.down.iter().any(|&d| d)
+            && !self.input.pressed.iter().any(|&d| d) && !(0..3).any(mouse_button)
+        {
+            self.cancel_press();
         }
         if p != self.last_ptr {
             self.last_ptr = p;
@@ -953,17 +1041,10 @@ impl Notch {
             }
             let quiet = allowed && self.view.game.is_none() && self.view.notice.is_none()
                 && !self.alerts.as_ref().is_some_and(|a| a.service.calls(|calls, _| calls.on_call()));
-            if let Some(version) = self.updates.poll(&self.view.settings, now, quiet && !self.view.settings.meeting_mode) {
-                self.run(Cmd::Notice {
-                    glyph: "\u{E895}".into(),
-                    title: format!("Pixo {version} is available"),
-                    sub: "View release and installer".into(),
-                });
-                if let Some(n) = self.view.notice.as_mut() {
-                    n.action = Some(crate::device_feedback::Action::Settings(crate::updates::RELEASE));
-                    self.updates.shown(&mut self.view.settings, version);
-                    self.view.settings.save();
-                }
+            if let Some(effect) = self.updates.poll(self.view.settings.check_updates, now,
+                quiet && !self.view.settings.meeting_mode, self.view.update_sheet.as_ref()) {
+                self.update_effect(effect);
+                if self.view.update_sheet.is_some() { return; }
             }
             if let Some(alert) = self.device_feedback.smart_tick(&mut self.view.settings, now, quiet && self.view.notice.is_none()) {
                 self.show_device_notice(alert);
@@ -1005,13 +1086,9 @@ impl Notch {
             self.dirty = true;
         }
         let v = &mut self.view;
+        self.closed_hit = None;
         if v.mode != Mode::Expanded { self.wheel_route.update(false); }
         match v.mode {
-            Mode::Drop => {
-                let body = v.body_target(self.win.w);
-                FACE_HIT.set(Some(pixo_ui::rect(cx - body.w * k * 0.5, s.top as f32, body.w * k, body.bottom() * k)));
-                self.set_through(false);
-            }
             Mode::Expanded => {
                 let body = v.body_target(self.win.w);
                 let inside = on_screen && dx.abs() <= body.w / 2.0 + 26.0 && dy <= body.bottom() + 16.0;
@@ -1019,7 +1096,7 @@ impl Notch {
                 let pinned = v.full_chat() && self.chat.borrow().pinned();
                 let foreground = self.input.focused && unsafe { GetForegroundWindow() == self.hwnd };
                 let editing = self.hold_open && self.st.engaged_editor != 0 && self.st.engaged_editor == self.st.focus;
-                let left_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+                let left_down = mouse_button(pixo_ui::LEFT);
                 let contact = self.input.direct.busy();
                 let dragging = contact || (self.input.down[0] && left_down);
                 // A touchscreen has no resting cursor. Allow time to read between
@@ -1033,9 +1110,6 @@ impl Notch {
                     && self.st.focus == crate::phone::draft_id()
                     && left_down && !dragging && !picker
                     && (!on_screen || dx.abs() > body.w / 2.0 || dy > body.bottom());
-                if !contact && self.input.down[0] && !left_down && !self.input.pressed[0] {
-                    self.cancel_press();
-                }
                 self.entered |= inside;
                 if phone_click_away || leave_due(&mut self.outside_since, now, inside || held, self.opened_by_key && !self.entered) {
                     self.collapse();
@@ -1043,23 +1117,17 @@ impl Notch {
                 // clicks pass through the clear parts of the window
                 if self.view.mode == Mode::Expanded {
                     let body = self.view.body(self.win.w);
-                    let over = on_screen && dx.abs() <= body.w / 2.0 + 12.0 && dy <= body.bottom() + 2.0;
+                    let over = on_screen && body.contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
                     self.wheel_route.update(over && !foreground && !picker && self.view.shown && !self.session_locked);
-                    if self.digitizer {
-                        FACE_HIT.set(Some(pixo_ui::rect(cx + (body.x - self.win.w * 0.5) * k, s.top as f32 + body.y * k, body.w * k, body.h * k)));
-                    }
-                    self.set_through(!(self.digitizer || over || dragging));
                 }
             }
-            Mode::Game => {
-                FACE_HIT.set(None);
-                self.set_through(true);
-            }
-            mode if mode.is_base() && v.shown => {
+            mode if mode.is_base() && mode != Mode::Game && v.shown && !self.session_locked => {
                 let edge = p.y <= s.top + (k.round() as i32).max(1) - 1 + 1 && p.y >= s.top;
                 let half_w = v.shape.w.target / 2.0;
                 let half = if self.over_top { half_w.max(40.0) } else { half_w.max(70.0) + 6.0 };
-                let at_edge = on_screen && edge && dx.abs() <= half && v.settings.hover_to_open && !v.settings.locked;
+                let left_down = mouse_button(pixo_ui::LEFT);
+                // Dragging a window to the top edge must not trigger hover-open.
+                let at_edge = on_screen && edge && dx.abs() <= half && v.settings.hover_to_open && !v.settings.locked && !left_down;
                 let mut open = false;
                 if at_edge {
                     let since = *self.edge_since.get_or_insert_with(|| {
@@ -1094,26 +1162,25 @@ impl Notch {
                     && !self.fullscreen && on_screen
                     && v.notice.as_ref().and_then(|n| n.action.as_ref()).is_some_and(|a| a.available(&v.order))
                     && v.body(self.win.w).contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
-                let dodge = !actionable && !face && !at_edge && on_screen && v.settings.slim_over_windows && !edge && dy <= v.shape.h.value + margin && dx.abs() <= (v.shape.w.value / 2.0 + 10.0).max(64.0) + margin;
+                let drop_zone = destination.is_some() && on_screen && left_down
+                    && v.body(self.win.w).contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
+                let dodge = !drop_zone && !actionable && !face && !at_edge && on_screen && v.settings.slim_over_windows && !edge && dy <= v.shape.h.value + margin && dx.abs() <= (v.shape.w.value / 2.0 + 10.0).max(64.0) + margin;
                 if dodge != v.dodged {
                     v.dodged = dodge;
                     self.dirty = true;
                 }
-                let drop_zone = destination.is_some() && on_screen && dy <= v.body(self.win.w).bottom() + 3.
-                    && dx.abs() <= v.shape.w.value * 0.5 && unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
-                // Touch cannot hover to turn off WS_EX_TRANSPARENT before its first tap.
-                let tappable = self.digitizer && !self.session_locked && !self.fullscreen && !v.settings.locked && !v.dodged;
-                FACE_HIT.set((actionable || face || drop_zone || tappable).then(|| {
-                    let area = if actionable || drop_zone || tappable { v.body(self.win.w) } else { crate::face::bounds(v.body(self.win.w)) };
-                    pixo_ui::rect(cx + (area.x - self.win.w * 0.5) * k, s.top as f32 + area.y * k, area.w * k, area.h * k)
-                }));
-                self.set_through(!(face || actionable || drop_zone || tappable));
+                // Touch and pen need a target before their first contact.
+                let tappable = self.digitizer && !self.fullscreen && !v.settings.locked && !v.dodged;
+                if actionable || drop_zone || tappable || face {
+                    self.closed_hit = Some((mode, face && !actionable && !drop_zone && !tappable));
+                }
                 if open && !actionable && !drop_zone {
                     self.expand(false);
                 }
             }
             _ => {}
         }
+        self.sync_hit();
         // how soon to look again: often while the pointer is near, rarely while it's far or resting
         let still = now - self.moved_at > 2.0;
         let ms = if self.view.mode == Mode::Game { 50 }
@@ -1156,9 +1223,16 @@ impl Notch {
             match msg {
                 WM_WTSSESSION_CHANGE if matches!(wparam.0 as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) => {
                     let locked = wparam.0 as u32 == WTS_SESSION_LOCK;
-                    if locked {self.chat.borrow_mut().stop_voice(); self.chat.borrow_mut().selection_source(None);}
+                    if locked {
+                        self.closed_hit = None;
+                        self.pass_input();
+                        self.cancel_press();
+                        self.chat.borrow_mut().stop_voice();
+                        self.chat.borrow_mut().selection_source(None);
+                    }
                     if self.session_locked != locked {
                         self.session_locked = locked;
+                        self.bind_shortcuts();
                         if locked {
                             self.game.suspend();
                             self.game.foreground(None, self.now(), &self.services.hw, &self.view.settings);
@@ -1176,6 +1250,9 @@ impl Notch {
                 }
                 WM_DEVICECHANGE if matches!(wparam.0, 0x0007 | 0x8000 | 0x8004) => self.services.devices.device_arrived(),
                 WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMSUSPEND => {
+                    self.closed_hit = None;
+                    self.pass_input();
+                    self.cancel_press();
                     self.services.hw.set_suspended(true);
                 }
                 WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) => {
@@ -1218,10 +1295,11 @@ impl Notch {
                     if let Some(chat)=self.detached.as_mut(){chat.refresh();}
                     self.dirty=true;
                 }
+                WM_HOTKEY if self.view.update_sheet.is_some() => continue,
                 WM_HOTKEY if wparam.0 as i32 == HOTKEY_SEARCH => self.toggle_launcher(),
                 WM_CAPTURECHANGED | WM_CANCELMODE => {
                     // A normal button-up releases capture too. Preserve that completed click.
-                    if self.input.down.iter().any(|d| *d) { self.cancel_press(); }
+                    if msg == WM_CANCELMODE || self.input.down.iter().any(|d| *d) { self.cancel_press(); }
                 }
                 WM_KILLFOCUS => {
                     // The queue can contain both a loss and a later reacquisition.
@@ -1239,6 +1317,24 @@ impl Notch {
                     } else {
                         self.set_locked(false);
                         self.expand(true);
+                    }
+                }
+                WM_HOTKEY => {
+                    if let Some(page) = self.page_keys.target(wparam.0, lparam.0) {
+                        if self.session_locked || self.view.settings.locked || self.view.mode == Mode::Drop
+                            || self.view.picker_open() { continue; }
+                        if self.view.launcher { self.collapse(); }
+                        if self.view.open_shortcut_page(page) {
+                            self.expand(true);
+                            self.sync_monitor();
+                            self.dirty = true;
+                        }
+                    } else if let Some(slot) = self.desk_keys.slot(wparam.0) {
+                        if !self.session_locked && !self.view.settings.locked && self.view.restore_desk(slot) {
+                            self.expand(true);
+                            self.sync_monitor();
+                            self.dirty = true;
+                        }
                     }
                 }
                 WM_TRAY => {
@@ -1345,6 +1441,7 @@ impl Notch {
         if let Err(e) = self.surface.present(&self.g, cv) {
             return self.lost(e);
         }
+        self.sync_hit();
         if self.first_surface.take().is_some() && std::env::var_os("PIXO_PROFILE").is_some() {
             log!("first hardware frame {:.1} ms after surface setup", self.now() * 1000.);
         }
@@ -1366,6 +1463,12 @@ impl Notch {
         if self.view.notice.as_ref().is_some_and(|n| n.clicked) {
             self.activate_notice();
         }
+        if let Some(action) = self.view.update_action.take() {
+            if let Some(sheet) = &self.view.update_sheet {
+                let effect = self.updates.action(action, sheet, now);
+                self.update_effect(effect);
+            }
+        }
         for cmd in std::mem::take(&mut self.view.cmds) {
             self.run(cmd);
         }
@@ -1384,6 +1487,9 @@ impl Notch {
     fn lost(&mut self, e: windows::core::Error) {
         // the graphics card was reset or changed: everything is made again
         log!("graphics lost: {e}");
+        self.closed_hit = None;
+        self.pass_input();
+        self.cancel_press();
         self.view.release_graphics();
         let fallback = self.first_surface.take().map(Ok).unwrap_or_else(|| {
             let g = Gfx::new(true)?;
@@ -1413,8 +1519,8 @@ impl Notch {
 
     fn drag(&mut self, payload: crate::transfer::Payload) {
         if let Err(e) = payload.drag(self.hwnd) { log!("drag: {e}"); }
-        self.input.down[0] = false;
-        self.st.active = 0;
+        // OLE owns input during DoDragDrop, including the terminating mouse-up.
+        self.cancel_press();
     }
 
     fn show_device_notice(&mut self, alert:crate::device_feedback::DeviceNotice) {
@@ -1467,7 +1573,8 @@ impl Notch {
             || self.services.focus.is_on() || !self.view.shown { return; }
         let Some(action)=n.action.take().filter(|a| a.available(&self.view.order)) else {return;};
         self.view.notice=None;
-        FACE_HIT.set(None);
+        self.closed_hit = None;
+        self.pass_input();
         self.dirty=true;
         match action {
             Action::Snooze(due) => {
@@ -1475,18 +1582,15 @@ impl Notch {
                 self.run(crate::reminders::confirmation("Snoozed", at));
             }
             Action::DownloadsFolder => {
-                self.set_through(true);
                 self.view.set_mode(self.base_mode());
                 std::thread::spawn(crate::device_feedback::open_downloads);
             }
             Action::ShowFile(path)=>{
-                self.set_through(true);
                 self.view.set_mode(self.base_mode());
                 // Reveal in Explorer, never execute a download from an alert.
-                std::thread::spawn(move || pixo_tools::grab::open_result(&path,true));
+                pixo_tools::grab::open_result(&path, true);
             }
             Action::Settings(_) | Action::TaskManager=>{
-                self.set_through(true);
                 self.view.set_mode(self.base_mode());
                 let target=if let Action::Settings(uri)=action {uri}else{"taskmgr.exe"};
                 if !crate::search_page::launch(target) {
@@ -1618,9 +1722,9 @@ impl Notch {
             Cmd::Close => self.collapse(),
             Cmd::SettingsChanged => {
                 self.bind_search();
+                self.bind_shortcuts();
                 pixo_core::loc::set_language(&self.view.settings.language);
                 let _ = pixo_notify::shell::hide_from_capture(self.hwnd.0 as isize, self.view.settings.hide_from_capture);
-                if let Some(prefs) = self.preferences.as_mut() { prefs.refresh(); }
                 if let Some(chat)=&mut self.detached {chat.apply_topmost(self.view.settings.ai_pop_topmost);chat.refresh();}
                 let startup = (self.view.settings.start_with_windows, self.view.settings.keep_running);
                 if startup != self.startup {
@@ -1697,7 +1801,7 @@ impl Notch {
     }
     fn pump_chat(&mut self,now:f64){
         let Some(window)=self.detached.as_mut() else{return};
-        match window.pump(&self.g,&mut self.view.settings,now,false){
+        match window.pump(&self.g, &mut self.view.settings, now, false, 0, 0) {
             Ok(Some(_))=>{
                 for cmd in window.chat_commands(){
                     match cmd {
@@ -1763,7 +1867,7 @@ impl Notch {
                 self.expire_notice(now);
                 self.pump_chat(now);
                 if let Some(prefs) = self.preferences.as_mut() {
-                    match prefs.pump(&self.g, &mut self.view.settings, now, self.view.shortcut_taken) {
+                    match prefs.pump(&self.g, &mut self.view.settings, now, self.view.shortcut_taken, self.desk_keys.conflicts(), self.page_keys.conflicts) {
                         Ok(Some(true)) => self.run(Cmd::SettingsChanged),
                         Ok(Some(false)) => {},
                         Ok(None) => self.preferences = None,

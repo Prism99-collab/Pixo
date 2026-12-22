@@ -137,7 +137,7 @@ impl PhonePage {
                 } => {
                     if s.phone_open == "folder" || (s.phone_open == "open" && auto_open_ok) {
                         let reveal = s.phone_open == "folder";
-                        std::thread::spawn(move || grab::open_result(&path, reveal));
+                        grab::open_result(&path, reveal);
                     }
                     Some("File received")
                 }
@@ -288,6 +288,9 @@ impl PhonePage {
     }
 }
 impl Page for PhonePage {
+    fn restart_blocked(&self) -> bool {
+        !self.pending.is_empty() || self.link.as_ref().is_some_and(|link| link.snapshot().busy)
+    }
     fn picker_open(&self) -> bool {
         self.picker.is_some()
     }
@@ -639,8 +642,8 @@ impl Page for PhonePage {
                         ui.animate();
                     }
                     Some(RowAction::Reveal) => {
-                        if let Some(p) = item.path.clone() {
-                            std::thread::spawn(move || grab::open_result(&p, true));
+                        if let Some(p) = item.path.as_deref() {
+                            grab::open_result(p, true);
                         }
                     }
                     Some(RowAction::Remove) => {

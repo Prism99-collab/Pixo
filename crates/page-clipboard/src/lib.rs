@@ -19,6 +19,20 @@ use std::{
     thread,
 };
 
+#[test]
+fn pending_refresh_discards_stale_recent_files() {
+    let mut page = ClipboardPage::new(pixo_core::no_wake());
+    let settings = Settings::default();
+    let (tx, rx) = mpsc::channel();
+    page.reading = Some(rx);
+    page.load_recent(&settings);
+    page.load_recent(&settings);
+    assert!(page.refresh_pending);
+    tx.send(vec![RecentFile::default()]).unwrap();
+    page.poll_recent(&settings);
+    assert!(page.recent.is_empty() && !page.refresh_pending && page.reading.is_none());
+}
+
 struct Live {
     history: Arc<ClipboardHistory>,
     shelf: Arc<Shelf>,
@@ -39,6 +53,7 @@ pub struct ClipboardPage {
     shelf_revision: u64,
     recent: Vec<RecentFile>,
     reading: Option<Receiver<Vec<RecentFile>>>,
+    refresh_pending: bool,
     files: List,
     icons: icons::Cache,
     query: String,
@@ -60,6 +75,7 @@ impl ClipboardPage {
             shelf_revision: 0,
             recent: vec![],
             reading: None,
+            refresh_pending: false,
             files: List::Shelf,
             icons: Default::default(),
             query: String::new(),
@@ -152,11 +168,16 @@ impl ClipboardPage {
         if self.preview {
             return;
         }
+        // Reopening Recent or hiding several items while a slow folder is
+        // being listed must not start overlapping copies of the same scan.
+        if self.reading.is_some() {
+            self.refresh_pending = true;
+            return;
+        }
         let hidden = s.recent_hidden.clone();
         let wake = self.wake.clone();
         let (tx, rx) = mpsc::channel();
-        self.reading = Some(rx);
-        thread::spawn(move || {
+        let task = thread::Builder::new().name("pixo-recent".into()).spawn(move || {
             let service = FilesService::new(pixo_core::no_wake());
             let items = service
                 .recent((50 + hidden.len()).min(400))
@@ -168,7 +189,25 @@ impl ClipboardPage {
                 wake();
             }
         });
+        if task.is_ok() { self.reading = Some(rx); }
     }
+
+    fn poll_recent(&mut self, s: &Settings) {
+        let Some(rx) = &self.reading else { return };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Ok(items) => Some(items),
+        };
+        self.reading = None;
+        if std::mem::take(&mut self.refresh_pending) {
+            // Discard superseded results so hidden items cannot reappear.
+            if self.files == List::Recent { self.load_recent(s); }
+        } else if let Some(items) = result {
+            self.recent = items;
+        }
+    }
+
     fn hide(&mut self, cx: &mut Cx, paths: Vec<String>) {
         if !self.preview {
             hide_paths(&mut cx.settings.recent_hidden, &paths);
@@ -389,10 +428,7 @@ impl Page for ClipboardPage {
                 self.shelf = snapshot.items;
             }
         }
-        if let Some(v) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.recent = v;
-            self.reading = None;
-        }
+        self.poll_recent(cx.settings);
         if let Some((key, ok)) = self.copying.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.copying = None;
             if ok {

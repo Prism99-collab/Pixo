@@ -1,3 +1,4 @@
+mod dashboard;
 mod visual;
 mod hints;
 mod inbox;
@@ -71,7 +72,7 @@ pub struct FlowPage {
     preview: bool,
     active: Option<Item>,
     question: String,
-    show_recent: bool,
+    dashboard: dashboard::Dashboard,
     next: u64,
     dirty: bool,
     last_flush: u64,
@@ -147,6 +148,7 @@ impl FlowPage {
                 Some(p),
             )
         }
+        page.log.preview_week();
         page
     }
     fn load(&mut self) {
@@ -192,6 +194,7 @@ impl FlowPage {
     fn switch(&mut self, tab: usize) {
         self.manage = None;
         self.tab = tab;
+        self.dashboard.reset();
         self.results_dirty = true;
         self.adding = None;
         self.project = None;
@@ -208,142 +211,6 @@ impl FlowPage {
             self.offset = self.offset.saturating_sub(1)
         }
         self.offset = self.offset.min(n.saturating_sub(visible))
-    }
-    fn now(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
-        let th = cx.th;
-        let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
-        let paused = cx.settings.work_paused;
-        if !paused && !cx.settings.work_recent_hidden && self.active.is_some() {
-            if !self.show_recent {
-                self.live_card(ui, cx, r);
-                return;
-            }
-            if button(ui, th, at(0., 0., 148., 24.), "‹ Back to Now", Tone::Plain) {
-                self.show_recent = false;
-            }
-        } else {
-            label(
-                ui,
-                th,
-                at(0., 0., 184., 25.),
-                if paused {
-                    "Tracking paused"
-                } else {
-                    "Recent work"
-                },
-            );
-        }
-        if button(
-            ui,
-            th,
-            at(if cx.settings.work_recent_hidden {255.} else {188.}, 0., 68., 24.),
-            if paused { "Resume" } else { "Pause" },
-            Tone::Plain,
-        ) {
-            cx.settings.work_paused = !paused;
-            cx.cmds.push(Cmd::SettingsChanged)
-        }
-        if !cx.settings.work_recent_hidden && button(
-            ui,
-            th,
-            at(261., 0., 62., 24.),
-            "Hide",
-            Tone::Plain,
-        ) {
-            cx.settings.work_recent_hidden = !cx.settings.work_recent_hidden;
-            cx.cmds.push(Cmd::SettingsChanged)
-        }
-        if cx.settings.work_recent_hidden {
-            self.empty_work(ui, cx, r);
-            return;
-        }
-        let cutoff = parse_iso(&self.log.recent_from).unwrap_or(0);
-        let n = self
-            .log
-            .items
-            .iter()
-            .take(12)
-            .take_while(|i| parse_iso(&i.last).unwrap_or(0) > cutoff)
-            .count();
-        if n == 0 {
-            self.empty_work(ui, cx, r);
-            return;
-        }
-        self.scroll(ui, r, n, 3);
-        for j in 0..3.min(n) {
-            let item = &self.log.items[self.offset + j];
-            let rr = at(0., 31. + j as f32 * 43., 254., 39.);
-            let move_rect = rect(rr.right() + 5., rr.y + 5., 29., 29.);
-            let move_item = circle_button(
-                ui,
-                th,
-                id(&format!("flow.move.{}", item.key)),
-                move_rect,
-                "\u{E8B7}",
-                14.,
-            );
-            ui.tip(&move_item, move_rect, &t("Move to project"));
-            let ask_rect = rect(rr.right() + 39., rr.y + 5., 29., 29.);
-            let ask = circle_button(
-                ui,
-                th,
-                id(&format!("flow.ask.{}", item.key)),
-                ask_rect,
-                "\u{e8bd}",
-                13.,
-            );
-            ui.tip(&ask, ask_rect, &t("Ask about this item"));
-            if ask.clicked {
-                cx.cmds
-                    .push(Cmd::AskContext(work::draft(None, std::iter::once(item))));
-            }
-            let resp = work_row(ui, th, rr, item);
-            if resp.right_clicked || move_item.clicked {
-                let key = item.key.clone();
-                self.switch(2);
-                self.adding = Some(key);
-                return;
-            }
-            if resp.clicked && !self.preview {
-                open(item)
-            }
-
-            if resp.held && resp.drag_total.x.abs() + resp.drag_total.y.abs() > 6. {
-                if let Some(path) = &item.path {
-                    cx.cmds.push(Cmd::DragFiles(vec![path.into()]))
-                } else {
-                    cx.cmds.push(Cmd::DragText(item.name.clone()))
-                }
-            }
-        }
-        if button(ui, th, at(0., 163., 108., 24.), "Clear recent", Tone::Plain) {
-            self.log.recent_from = iso_utc(now_unix());
-            self.dirty = true
-        }
-        if hints::link(
-            ui,
-            th,
-            at(115., 160., 208., 28.),
-            "\u{E8B7}",
-            "View projects",
-        ) {
-            self.switch(2);
-            ui.animate();
-        }
-        if n == 1
-            && hints::link(
-                ui,
-                th,
-                at(0., 83., 323., 34.),
-                "\u{E710}",
-                "Create a project with this item",
-            )
-        {
-            let key = self.log.items[self.offset].key.clone();
-            self.switch(2);
-            self.adding = Some(key);
-            self.create_project(ui);
-        }
     }
     fn pick(&mut self, index: usize) {
         self.project = Some(index);
@@ -499,10 +366,6 @@ impl FlowPage {
             self.manage = Some(Manage::Projects);
             return;
         }
-        if button(ui, th, at(235., 0., 88., 25.), "+ New", Tone::Accent) {
-            self.create_project(ui);
-            return;
-        }
         let mut list: Vec<_> = self
             .log
             .projects
@@ -514,6 +377,10 @@ impl FlowPage {
         list.sort_by_key(|i| !self.log.projects[*i].pinned);
         if list.is_empty() {
             self.empty_work(ui, cx, r);
+            return;
+        }
+        if button(ui, th, at(235., 0., 88., 25.), "+ New", Tone::Accent) {
+            self.create_project(ui);
             return;
         }
         if list.len() <= 3
@@ -535,7 +402,7 @@ impl FlowPage {
             let y = 32. + j as f32 * 39.;
             let rr = at(0., y, 323., 35.);
             let resp = ui.interact(id(&format!("flow.project{index}")), rr);
-            let c = visual::hue(th,[3,2,0][p.stage.min(2)]);
+            let c = if p.pinned { visual::accent(th) } else { th.dim };
             if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
             tile(ui, th, rr, resp.hovered);
             visual::mark(
@@ -559,7 +426,7 @@ impl FlowPage {
                     t(["Working", "Review", "Done"][p.stage.min(2)])
                 ),
                 at(226., y, 91., 35.),
-                &th.text(10.5).color(c).right().middle().trim(),
+                &th.text_dim(10.5).right().middle().trim(),
             );
             if resp.clicked {
                 self.pick(*index);
@@ -601,6 +468,7 @@ impl Page for FlowPage {
     fn hidden(&mut self) {
         self.manage = None;
         self.visible = false;
+        self.dashboard.confirming = false;
         self.rail = RailWheel::default();
         self.focus_reply = false;
         self.thread_indices.clear();
@@ -690,6 +558,11 @@ impl Page for FlowPage {
                 ui.set_focus(0);
                 cx.cmds.push(Cmd::WantKeyboard(false));
                 cx.cmds.push(Cmd::HoldOpen(false));
+            } else if self.tab == 0 {
+                self.dashboard.reset();
+                ui.set_focus(0);
+                cx.cmds.push(Cmd::HoldOpen(false));
+                cx.cmds.push(Cmd::WantKeyboard(false));
             } else {
                 self.project = None
             }
@@ -698,7 +571,7 @@ impl Page for FlowPage {
         let x = r.x + 13.;
         let y = r.y + 14.;
         if cx.current {
-            let wheel = ui.wheel_over(rect(r.x, r.y, 95., r.h));
+            let wheel = ui.wheel_over(rect(r.x, r.y, visual::RAIL_WIDTH, r.h));
             if let Some(target) = self.rail.turn(self.tab, wheel, ui.st.time) {
                 self.switch(target);
                 ui.set_focus(0);
@@ -756,14 +629,18 @@ impl Page for FlowPage {
                 }
             }
         }
-        self.rail_view(ui,cx,x,y);
+        if cx.settings.work_paused || cx.settings.work_recent_hidden || self.active.is_none() {
+            self.dashboard.live = false;
+        }
+        self.rail_view(ui, cx, x, y);
         let content = rect(x + 87., y, 323., 188.);
         if self.manage.is_some() {
             self.manage_view(ui, cx, content);
             return;
         }
         match self.tab {
-            0 => self.now(ui, cx, content),
+            0 if self.dashboard.live => self.live_card(ui, cx, content),
+            0 => self.dashboard_view(ui, cx, content),
             2 => self.projects(ui, cx, content),
             _ => self.inbox(ui, cx, content),
         }
@@ -788,13 +665,16 @@ fn open(i: &Item) {
     }
 }
 fn work_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item) -> pixo_ui::Response {
+    recent_row(ui, th, r, i, i.seconds)
+}
+fn recent_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item, seconds:u32) -> pixo_ui::Response {
     let resp = ui.interact(id(&format!("flow.item{}", i.key)), r);
     ui.tip(
         &resp,
         r,
         &format!(
-            "{} · {}",
-            i.name,
+            "{} · {} · {}",
+            i.name, i.app,
             t(if i.path.is_some() || i.url.is_some() {
                 "Open"
             } else if i.window.is_some() {
@@ -806,38 +686,49 @@ fn work_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item) -> pixo_ui::Response {
     );
     tile(ui, th, r, resp.hovered);
     if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
-    let (glyph, tone) = match i.kind.as_str() {
-        "code" => ("\u{E943}", 2),
-        "tab" => ("\u{E774}", 3),
-        "sheet" => ("\u{E80A}", 0),
-        "pdf" => ("\u{EA90}", 1),
-        "doc" => ("\u{E8A5}", 3),
-        _ => ("\u{ECAA}", 2),
+    let glyph = match i.kind.as_str() {
+        "code" => "\u{E943}",
+        "tab" => "\u{E774}",
+        "sheet" => "\u{E80A}",
+        "pdf" => "\u{EA90}",
+        "doc" => "\u{E8A5}",
+        _ => "\u{ECAA}",
     };
-    let c = visual::hue(th, tone);
-    visual::mark(ui,rect(r.x + 3.,r.y,33.,39.),glyph,c,15.);
+    let c = if resp.hovered { visual::accent(th) } else { th.dim };
+    visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, c, 14.);
+    if r.h < 35. {
+        let end = if seconds > 0 { 57. } else { 3. };
+        ui.cv.text(
+            &i.name,
+            rect(r.x + 27., r.y, r.w - 27. - end, r.h),
+            &th.text(11.5).medium().middle().trim(),
+        );
+        if seconds > 0 {
+            ui.cv.text(
+                &dashboard::duration(seconds),
+                rect(r.right() - 56., r.y, 53., r.h),
+                &th.number(10.5).color(th.dim).right().middle().trim(),
+            );
+        }
+        return resp;
+    }
     ui.cv.text(
         &i.name,
-        rect(r.x + 38., r.y + 2., r.w - 105., 19.),
-        &th.text(12.).middle().trim(),
+        rect(r.x + 31., r.y + 2., r.w - 33., 19.),
+        &th.text(12.).medium().middle().trim(),
     );
     ui.cv.text(
         &i.app,
-        rect(r.x + 38., r.y + 20., r.w - 105., 16.),
+        rect(r.x + 31., r.y + 20., r.w - 94., 16.),
         &th.text_dim(10.).middle().trim(),
     );
-    let duration = if i.seconds >= 3600 {
-        format!("{}h {}m", i.seconds / 3600, i.seconds / 60 % 60)
-    } else if i.seconds > 0 {
-        format!("{}m", i.seconds.div_ceil(60))
-    } else {
-        String::new()
-    };
-    ui.cv.text(
-        &duration,
-        rect(r.x + r.w - 64., r.y, 60., 39.),
-        &th.number(11.).center().middle().color(c).trim(),
-    );
+    if seconds > 0 {
+        ui.cv.text(
+            &dashboard::duration(seconds),
+            rect(r.right() - 62., r.y + 20., 57., 16.),
+            &th.number(10.5).right().middle().color(c).trim(),
+        );
+    }
     resp
 }
 fn icon(ui: &mut Ui, th: &Theme, r: Rect, g: &str) {
@@ -845,8 +736,9 @@ fn icon(ui: &mut Ui, th: &Theme, r: Rect, g: &str) {
         .text(g, r, &TextStyle::icon(14., th.accent).center().middle());
 }
 fn tile(ui: &mut Ui, th: &Theme, r: Rect, hover: bool) {
-    pixo_kit::faded_surface(ui,r,if hover {th.pills.unwrap_or(th.accent)} else {th.ink}, if hover {0.17} else {0.052},false);
-
+    if hover {
+        ui.cv.fill_rrect(r, 7., th.ink.a(0.075));
+    }
 }
 fn label(ui: &mut Ui, th: &Theme, r: Rect, s: &str) {
     ui.cv.text(&t(s), r, &th.title(14.).middle().trim());

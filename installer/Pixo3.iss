@@ -2,7 +2,7 @@
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Pixo3.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.0.3"
+  #define AppVersion "3.0.4"
 #endif
 
 #ifndef Arch
@@ -31,6 +31,9 @@ AppCopyright=Copyright (c) 2026 Prism
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Pixo 3
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableWelcomePage=yes
+UsePreviousTasks=yes
 DisableDirPage=auto
 #if Arch == "arm64"
 ArchitecturesAllowed=arm64
@@ -78,6 +81,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsPixoUpdate
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -85,8 +89,14 @@ Filename: "{app}\{#AppExe}"; Parameters: "--uninstall"; Flags: runhidden skipifd
 
 [Code]
 const
+  Pixo3Key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B0E2C54-3A91-4E7D-9B1F-5D2A6C8E4F30}_is1';
   Pixo2Key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{CD4578A0-5D80-422D-9C75-1054B3DA5884}_is1';
 
+var
+  Upgrading, RestartOnFailure: Boolean;
+
+function OpenProcess(Access: Cardinal; Inherit: LongBool; PID: Cardinal): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal; external 'WaitForSingleObject@kernel32.dll stdcall';
 function OpenEvent(Access: Cardinal; Inherit: LongBool; Name: String): THandle; external 'OpenEventW@kernel32.dll stdcall';
 function SetEvent(Handle: THandle): LongBool; external 'SetEvent@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): LongBool; external 'CloseHandle@kernel32.dll stdcall';
@@ -131,8 +141,70 @@ begin
   Log('Pixo 2 retired');
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function IsPixoUpdate(): Boolean;
 begin
-  RetirePixo2();
+  Result := WizardSilent and (ExpandConstant('{param:PIXOUPDATE|}') <> '');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  PID: Integer;
+  Ready, Parent: THandle;
+  Previous, Location: String;
+begin
   Result := '';
+  Previous := '';
+  RegQueryStringValue(HKCU, Pixo3Key, 'DisplayVersion', Previous);
+  Upgrading := FileExists(ExpandConstant('{app}\{#AppExe}')) and (Previous <> '{#AppVersion}');
+  if not IsPixoUpdate() then
+  begin
+    if not WizardSilent then RetirePixo2();
+    exit;
+  end;
+  { Do not close a working app until setup is actually ready. }
+  Result := 'Could not prepare the Pixo update.';
+  if not RegQueryStringValue(HKCU, Pixo3Key, 'InstallLocation', Location) then exit;
+  if CompareText(AddBackslash(Location), AddBackslash(ExpandConstant('{app}'))) <> 0 then exit;
+  if not FileExists(ExpandConstant('{app}\{#AppExe}')) then exit;
+  PID := StrToIntDef(ExpandConstant('{param:PIXOUPDATE|0}'), 0);
+  if PID <= 0 then exit;
+  Parent := OpenProcess($00100000, False, PID);
+  if Parent = 0 then exit;
+  Ready := OpenEvent($0002, False, 'Local\Pixo.Setup.' + IntToStr(PID));
+  if Ready <> 0 then
+  begin
+    if SetEvent(Ready) then
+    if WaitForSingleObject(Parent, 30000) = 0 then
+    begin
+      Result := '';
+      RestartOnFailure := True;
+    end;
+    CloseHandle(Ready);
+  end;
+  CloseHandle(Parent);
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Profile: String;
+begin
+  if Step = ssPostInstall then
+  begin
+    if Upgrading then
+    begin
+      Profile := ExpandConstant('{userappdata}\Pixo3');
+      ForceDirectories(Profile);
+      SaveStringToFile(Profile + '\update-ready.txt', '{#AppVersion}', False);
+    end;
+    RestartOnFailure := False;
+  end;
+end;
+
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+begin
+  { Inno has rolled back an unsuccessful replacement. Reopen the surviving copy. }
+  if RestartOnFailure and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+    Exec(ExpandConstant('{app}\{#AppExe}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
