@@ -211,6 +211,11 @@ pub fn input(
     (result.changed, result.submitted)
 }
 impl SearchPage {
+    pub fn notes_fixture() -> Self {
+        let mut page = Self::new(pixo_core::no_wake());
+        page.notes.load_fixture();
+        page
+    }
     pub fn new(wake: Wake) -> Self {
         Self {
             wake: Some(wake),

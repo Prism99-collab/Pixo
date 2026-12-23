@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E8A9}",
-        "Desks",
-        "Save up to 20 layouts and reopen missing apps.",
+        "\u{E8FD}",
+        "Put your pages in order",
+        "Open the three dots, choose Reorder and drag a page.",
     ),
     (
-        "\u{E721}",
-        "Faster search",
-        "Press Alt + Space to find apps, folders and files.",
+        "\u{E896}",
+        "Music downloads",
+        "Better Spotify matches and SoundCloud audio downloads.",
     ),
     (
-        "\u{E92E}",
-        "Page shortcuts",
-        "Choose a shortcut for any page in Preferences.",
+        "\u{E70F}",
+        "Lighter notes",
+        "Undo uses less memory when you edit long notes.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.0.4",
+        VERSION, "3.1.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

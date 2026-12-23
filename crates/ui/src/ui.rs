@@ -256,7 +256,7 @@ pub struct UiState {
     last_mouse: Point,
     springs: HashMap<Id, Kept<(Spring, bool)>>,
     tweens: HashMap<Id, Kept<Tween>>,
-    scrolls: HashMap<Id, Scroll>,
+    scrolls: HashMap<Id, Kept<Scroll>>,
     flags: HashMap<Id, Kept<f32>>,
     pub(crate) edits: HashMap<Id, crate::edit::EditState>,
     pub frame: u64,
@@ -335,7 +335,9 @@ impl UiState {
     }
 
     pub fn scroll(&mut self, id: Id) -> &mut Scroll {
-        self.scrolls.entry(id).or_default()
+        let slot = self.scrolls.entry(id).or_insert_with(|| Kept { v: Scroll::default(), used: self.frame });
+        slot.used = self.frame;
+        &mut slot.v
     }
 
     /// Drops motion state of widgets that haven't been drawn for a while.
@@ -344,6 +346,14 @@ impl UiState {
         self.springs.retain(|_, k| now - k.used < 600);
         self.tweens.retain(|_, k| now - k.used < 600);
         self.flags.retain(|_, k| now - k.used < 600);
+        // Preserve ordinary page positions. Long sessions can also create
+        // one-off scroll areas for individual files, conversations and notes.
+        if self.scrolls.len() > 128 {
+            self.scrolls.retain(|_, k| now - k.used < 3600);
+            if self.scrolls.capacity() > self.scrolls.len().max(128) * 3 {
+                self.scrolls.shrink_to(128);
+            }
+        }
     }
 
     /// Forgets every animation in flight (the window was hidden: nothing should resume mid-way).
@@ -353,7 +363,7 @@ impl UiState {
             k.v.0.snap(t);
         }
         for sc in self.scrolls.values_mut() {
-            sc.jump(sc.target);
+            sc.v.jump(sc.v.target);
         }
         for k in self.tweens.values_mut() {
             k.v.elapsed = k.v.delay + k.v.duration;
@@ -853,7 +863,7 @@ impl<'a, 'g> Ui<'a, 'g> {
         let wheel = self.wheel_over(viewport);
         let dt = self.st.dt;
         let reduce = self.st.reduce_motion;
-        let sc = self.st.scrolls.entry(id).or_default();
+        let sc = self.st.scroll(id);
         sc.viewport = viewport.h;
         let settled = sc.advance(wheel, dt, reduce);
         let y = sc.y;
@@ -870,18 +880,17 @@ impl<'a, 'g> Ui<'a, 'g> {
     pub fn scroll_end(&mut self, id: Id, viewport: Rect, content_h: f32, thumb: &Paint) {
         self.pop();
         self.pop();
-        let (max, y) = {
-            let sc = self.st.scrolls.entry(id).or_default();
+        let (max, y, clamped) = {
+            let sc = self.st.scroll(id);
             sc.content = content_h;
             // A filter can remove most rows after scroll_begin. Repaint once
             // at the new extent instead of leaving a blank viewport.
             let max = sc.max();
-            if sc.y > max {
-                sc.jump(max);
-                self.st.animating = true;
-            }
-            (max, sc.y)
+            let clamped = sc.y > max;
+            if clamped { sc.jump(max); }
+            (max, sc.y, clamped)
         };
+        self.st.animating |= clamped;
         if max <= 0.5 {
             return;
         }
@@ -892,11 +901,11 @@ impl<'a, 'g> Ui<'a, 'g> {
         let r = self.drag_interact(mix(id, 0x5c2011), grip);
         if r.pressed {
             let m = self.mouse();
-            self.st.scrolls.entry(id).or_default().grab = m.y - top;
+            self.st.scroll(id).grab = m.y - top;
         }
         if r.held {
             let m = self.mouse();
-            let sc = self.st.scrolls.entry(id).or_default();
+            let sc = self.st.scroll(id);
             let t = ((m.y - sc.grab - track.y) / (track.h - h).max(1.0)).clamp(0.0, 1.0);
             sc.jump(t * max);
             self.st.animating = true;
@@ -989,6 +998,21 @@ mod tests {
         state.settle();
         assert_eq!(state.scroll(10).y, 96.);
         assert_eq!(state.scroll(10).spring.velocity, 0.);
+    }
+
+    #[test]
+    fn prune_only_stale_scroll_areas_under_pressure() {
+        let mut st = UiState::default();
+        st.scroll(1).content = 120.;
+        st.frame = 5000;
+        st.collect();
+        assert_eq!(st.scroll(1).content, 120.);
+        for i in 2..=150 { st.scroll(i); }
+        st.frame += 4000;
+        st.scroll(1);
+        st.collect();
+        assert_eq!(st.scrolls.len(), 1);
+        assert_eq!(st.scroll(1).content, 120.);
     }
 
     #[test]

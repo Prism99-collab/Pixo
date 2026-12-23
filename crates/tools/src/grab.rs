@@ -441,6 +441,13 @@ pub fn suggested_mode(link: &Link) -> Mode {
     }
 }
 
+/// SoundCloud shares open a track or set, even when the last download was
+/// a video. Leave actual file links and page/image capture untouched.
+pub fn soundcloud_audio(link: &Link) -> bool {
+    (on_domain(link.host(), "soundcloud.com") || link.host() == "snd.sc")
+        && suggested_mode(link) == Mode::Audio
+}
+
 // ───────────────────────────── names ─────────────────────────────
 
 /// A name's extension with its dot ("" when it has none). Instant.
@@ -1590,6 +1597,12 @@ pub fn run(url: &str, o: &Options, report: &mut (dyn FnMut(&State) + Send), canc
     if music::recognizes(&link) && !matches!(o.mode, Mode::Page | Mode::Images) {
         return music::download(&link, o, st, report, cancel);
     }
+    if !matches!(o.mode, Mode::Page | Mode::Images) && soundcloud_audio(&link) {
+        // SoundCloud doesn't need YouTube's JavaScript runtime. Avoid an
+        // unrelated third download (and its setup timeout) on first use.
+        prepare_tools(&[Tool::YtDlp, Tool::Ffmpeg], st, report, cancel)?;
+        return media_prepared(url, o, true, st, report, cancel);
+    }
     match o.mode {
         Mode::File => return file(&link, &o.folder, None, st, report, cancel),
         Mode::Images => return images(&link, o, st, report, cancel),
@@ -2119,11 +2132,12 @@ impl Grab {
     /// link (nothing added).
     pub fn start(&self, text: &str, settings: &Settings) -> Option<u64> {
         // a link; a Spotify address ("spotify:album:…"); else words, looked for as a song
-        let typed = url_from_text(text).is_none().then(|| text.trim().to_string());
-        let url = url_from_text(text).or_else(|| spotify_address(text)).or_else(|| music::search_link(text))?;
+        let parsed = url_from_text(text);
+        let typed = parsed.is_none().then(|| text.trim().to_string());
+        let url = parsed.or_else(|| spotify_address(text)).or_else(|| music::search_link(text))?;
         let link = Link::parse(&url)?;
         let mut mode = Mode::from_key(&settings.dl_kind);
-        if music::recognizes(&link) && !matches!(mode, Mode::Page | Mode::Images) {
+        if (music::recognizes(&link) || soundcloud_audio(&link)) && !matches!(mode, Mode::Page | Mode::Images) {
             mode = Mode::Audio;
         }
         let hint = if mode == Mode::Auto { suggested_mode(&link) } else { mode };
@@ -2512,6 +2526,16 @@ mod tests {
         }
         for message in ["not a link", "user@example.test", "https://u:p@site.test", "file:///x.mp3", "javascript:alert(1)"] {
             assert_eq!(url_from_text(message), None);
+        }
+    }
+
+    #[test]
+    fn soundcloud_shares_distinguish_tracks_from_direct_files() {
+        for url in ["https://soundcloud.com/forss/flickermood", "https://on.soundcloud.com/Short", "https://snd.sc/Short"] {
+            assert!(soundcloud_audio(&link(url)));
+        }
+        for url in ["https://soundcloud.com.other.test/song", "https://soundcloud.com/image.jpg", "https://soundcloud.com/file.mp3"] {
+            assert!(!soundcloud_audio(&link(url)));
         }
     }
 
@@ -3093,14 +3117,22 @@ mod tests {
     #[test]
     #[ignore = "downloads real music with yt-dlp"]
     fn live_music_links() {
-        let dir = crate::test_dir("grab-music");
-        for (url, mode) in [("https://soundcloud.com/forss/flickermood", Mode::Auto), ("https://soundcloud.com/forss/flickermood", Mode::Audio)] {
+        assert!(pixo_core::paths::is_test_copy());
+        assert!([Tool::YtDlp, Tool::Ffmpeg].into_iter().all(heavy::is_ready));
+        let dir = pixo_core::paths::data(&format!("grab-music-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let url = "https://soundcloud.com/forss/flickermood";
+        for mode in [Mode::Auto, Mode::Video] {
             let o = Options { folder: dir.clone(), mode, ..Default::default() };
             let (r, seen) = collect(url, &o);
             println!("{url} {mode:?}: {:?} ({} reports, last {:?})", r.as_ref().map_err(|e| &e.message), seen.len(), seen.last().map(|s| (&s.stage, &s.title)));
+            let saved = r.expect("public SoundCloud recording");
+            assert_eq!(saved.parent(), Some(dir.as_path()));
+            assert_eq!(saved.extension().unwrap(), "mp3");
+            assert!(saved.metadata().unwrap().len() > 0);
+            fs::remove_file(saved).unwrap();
         }
-        let found = spotify::matches_for("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT", &new_cancel());
-        println!("spotify matches: {:?}", found.as_ref().map(|v| v.iter().map(|s| format!("{} | {} | {}", s.title, s.by, s.url)).collect::<Vec<_>>()));
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

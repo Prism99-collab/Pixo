@@ -284,6 +284,12 @@ impl Session {
             q.batch.dead = true;
         }
     }
+    // The UI drains output only while visible. Check the worker itself when
+    // the updater needs to decide whether it can close a hidden Terminal.
+    pub fn busy(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.running && !q.batch.dead
+    }
     pub fn take(&self) -> Batch {
         let mut q = self.queue.lock().unwrap();
         q.bytes = 0;
@@ -305,6 +311,18 @@ mod tests {
         assert!(done.failed);
         assert_eq!(done.folder, r"D:\a b");
         assert_eq!(q.batch.output.len(), 2);
+    }
+    #[test]
+    fn hidden_command_stops_blocking_restart_without_draining_output() {
+        let (tx, _rx) = mpsc::channel();
+        let session = Session { queue: Shared::default(), tx };
+        session.run("example".to_owned());
+        assert!(session.busy());
+        session.queue.lock().unwrap().accept("output@0 D:\\", false, "@");
+        assert!(session.busy());
+        session.queue.lock().unwrap().accept("@", true, "@");
+        assert!(!session.busy());
+        assert!(session.take().done.is_some());
     }
     #[test]
     fn controls_and_quotes() {

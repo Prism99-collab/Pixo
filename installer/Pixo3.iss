@@ -2,7 +2,7 @@
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Pixo3.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.0.4"
+  #define AppVersion "3.1.0"
 #endif
 
 #ifndef Arch
@@ -52,6 +52,7 @@ UninstallDisplayName={#AppName}
 LicenseFile=..\LICENSE
 WizardStyle=modern
 Compression=lzma2/max
+LZMANumFastBytes=273
 SolidCompression=yes
 
 ; Restart Manager closes the running Pixo 3 during an upgrade.

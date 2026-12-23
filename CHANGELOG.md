@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.1.0] — 2026-12-23
+
+### Put your pages in order
+
+Open **… → Reorder** at the bottom of the notch. Drag a page to its new spot, or tap the page and then tap where you want it to go. Choose **Done** when you’re finished.
+
+Home stays first. The new order follows you when you swipe, and your hidden pages and pinned icons keep their settings. The three dots are now available in Neon too.
+
+### Other fixes
+
+- Spotify links match more bilingual song titles. If a match fails, click the row to choose another public recording.
+- SoundCloud tracks now save as audio even if your previous download was a video or file.
+- Editing a long note uses less memory. Cut keeps your selection intact if Windows can’t copy it.
+- The AI usage charts reuse their calculations while you scroll.
+- If a Terminal command is still running, Pixo asks you to finish it before restarting for an update.
+
 ## [3.0.4] — 2026-12-22
 
 ### What’s new

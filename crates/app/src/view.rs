@@ -968,13 +968,13 @@ impl View {
     /// The page bar: one icon per page, a sliding marker under the one in view.
     fn draw_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let neon = self.th.is_neon();
-        let n = self.bar.len() + usize::from(!neon);
+        let n = self.bar.len() + 1;
         if n < 2 { return; }
         let dot_w = (376.0 / n as f32).floor().clamp(20., if neon {28.} else {42.});
         let row = rect(bar.cx() - dot_w * n as f32 * 0.5, bar.cy() - 10., dot_w * n as f32, 18.);
         let accent = self.th.accent;
-        // Share the exact glyph center. Hidden pins use More only when it exists.
-        let selected = self.bar.iter().position(|&p| p == self.page).or_else(|| (!neon).then_some(n - 1));
+        // The final slot always opens All pages, including on Neon.
+        let selected = self.bar.iter().position(|&p| p == self.page).or(Some(n - 1));
         if let Some(index) = selected {
             let end = index as f32;
             let key = id("bar.position");
@@ -1013,7 +1013,7 @@ impl View {
                 go = Some(*number);
             }
         }
-        if !neon {
+        {
             let more = rect(row.right()-dot_w,row.y,dot_w,row.h);
             let resp = ui.interact(id("bar.all"),more.inset_xy(0.,-2.));
             if resp.hovered { ui.cursor(Cursor::Hand); }
@@ -1021,7 +1021,7 @@ impl View {
             ui.cv.text("\u{E712}", more, &TextStyle::icon(14.,self.th.ink.fade(alpha)));
             ui.tip(&resp, more, &pixo_core::loc::t("All pages"));
             if resp.clicked || resp.right_clicked {
-                self.picker.show(resp.right_clicked);
+                self.picker.show(resp.right_clicked && !neon);
                 ui.animate();
             }
         }

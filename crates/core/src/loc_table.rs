@@ -1,32 +1,39 @@
 // Made from Pixo 2's Services/Loc.cs: (English or key, French, Arabic), sorted by the first as bytes for the
 // binary search in loc.rs. "": no translation in that language.
-// Keep the keys directly searchable. The translations share one UTF-8 string,
-// avoiding two relocated pointers and two machine-sized lengths per row.
+// Keep the sorted index pointer-free. All three UTF-8 strings for each
+// row are contiguous, so the executable needs no per-key relocations.
 #[derive(Clone, Copy)]
 pub(super) struct Row {
-    pub key: &'static str,
     offset: u32,
-    fr: u16,
+    key_len: u8,
+    fr: u8,
     ar: u16,
 }
 
 impl Row {
-    pub fn translation(&self, french: bool) -> &'static str {
+    pub fn key(&self) -> &'static str {
         let start = self.offset as usize;
+        &TEXT[start..start + self.key_len as usize]
+    }
+
+    pub fn translation(&self, french: bool) -> &'static str {
+        let start = self.offset as usize + self.key_len as usize;
         let split = start + self.fr as usize;
         if french { &TEXT[start..split] } else { &TEXT[split..split + self.ar as usize] }
     }
 }
 
 const fn index<const N: usize>(source: [(&'static str, &str, &str); N]) -> [Row; N] {
-    let mut rows = [Row { key: "", offset: 0, fr: 0, ar: 0 }; N];
+    let mut rows = [Row { key_len: 0, offset: 0, fr: 0, ar: 0 }; N];
     let mut offset = 0u32;
     let mut i = 0;
     while i < N {
         let (key, fr, ar) = source[i];
-        assert!(fr.len() <= u16::MAX as usize && ar.len() <= u16::MAX as usize);
-        rows[i] = Row { key, offset, fr: fr.len() as u16, ar: ar.len() as u16 };
-        offset += (fr.len() + ar.len()) as u32;
+        assert!(key.len() <= u8::MAX as usize, "translation key too long for the packed index");
+        assert!(fr.len() <= u8::MAX as usize && ar.len() <= u16::MAX as usize,
+            "translation too long for the packed index");
+        rows[i] = Row { key_len: key.len() as u8, offset, fr: fr.len() as u8, ar: ar.len() as u16 };
+        offset += (key.len() + fr.len() + ar.len()) as u32;
         i += 1;
     }
     rows
@@ -34,14 +41,14 @@ const fn index<const N: usize>(source: [(&'static str, &str, &str); N]) -> [Row;
 
 macro_rules! translations {
     ($(($key:literal, $fr:literal, $ar:literal)),* $(,)?) => {
-        const TEXT: &str = concat!($($fr, $ar,)*);
+        const TEXT: &str = concat!($($key, $fr, $ar,)*);
         pub(super) static TABLE: &[Row] = &index([$(( $key, $fr, $ar )),*]);
 
         #[test]
         fn packed_translations_match_every_original_byte() {
             let source = [$(( $key, $fr, $ar )),*];
             for (row, (key, fr, ar)) in TABLE.iter().zip(source) {
-                assert_eq!((row.key, row.translation(true), row.translation(false)), (key, fr, ar));
+                assert_eq!((row.key(), row.translation(true), row.translation(false)), (key, fr, ar));
             }
         }
     };
@@ -225,6 +232,7 @@ translations![
     ("Beside the face", "À côté du visage", "بجانب الوجه"),
     ("Best", "La meilleure", "الأفضل"),
     ("Best quality", "Meilleure qualité", "أفضل جودة"),
+    ("Better Spotify matches and SoundCloud audio downloads.", "Meilleurs résultats Spotify et téléchargements SoundCloud.", "نتائج أدق لروابط Spotify وتحسين تنزيل الصوت من SoundCloud."),
     ("Biggest CPU users", "Plus gros utilisateurs du processeur", "أكثر التطبيقات استخدامًا للمعالج"),
     ("Biggest GPU users", "Plus gros utilisateurs de la carte graphique", "أكثر التطبيقات استخدامًا لبطاقة الرسوم"),
     ("Biggest memory users", "Plus gros utilisateurs de mémoire", "أكثر التطبيقات استخدامًا للذاكرة"),
@@ -318,6 +326,7 @@ translations![
     ("Checksum mismatch. Download the installer again.", "Empreinte incorrecte. Téléchargez le fichier à nouveau.", "البصمة غير متطابقة. نزّل ملف التثبيت مجددًا."),
     ("Chinese", "Chinois", "الصينية"),
     ("Choose", "Choisir", "اختر"),
+    ("Choose a matching recording", "Choisir un enregistrement", "اختر تسجيلاً مطابقًا"),
     ("Choose a name and 1–24 windows.", "Choisissez un nom et 1 à 24 fenêtres.", "اختر اسماً ومن نافذة إلى 24 نافذة."),
     ("Choose a page and a shortcut, then select Assign.", "Choisissez une page et un raccourci, puis cliquez sur Attribuer.", "اختر صفحة واختصارًا، ثم اضغط على تعيين."),
     ("Choose a screen or follow the active window when the notch is closed.", "Choisissez un écran ou suivez la fenêtre active quand Pixo est replié.", "اختر شاشة أو تتبّع النافذة النشطة عندما يكون الشريط مغلقًا."),
@@ -499,6 +508,7 @@ translations![
     ("Double-check unclear speech with Gemini", "Revérifier la parole peu claire avec Gemini", "إعادة فحص الكلام غير الواضح عبر Gemini"),
     ("Double-click: play or pause · right-click: copy the song's name", "Double-clic : lecture ou pause · clic droit : copier le nom du morceau", "نقر مزدوج: تشغيل أو إيقاف · نقر يميني: نسخ اسم الأغنية"),
     ("Download", "Télécharger", "تنزيل"),
+    ("Download anything here !", "Téléchargez ce que vous voulez ici !", "نزّل ما تريد هنا!"),
     ("Download behaviour", "Comportement des téléchargements", "سلوك التنزيل"),
     ("Download failed", "Échec du téléchargement", "فشل التنزيل"),
     ("Download only what you have the right to keep. Protected streams (Netflix, Spotify and the like) can't be saved.", "Ne téléchargez que ce que vous avez le droit de garder. Les flux protégés (Netflix, Spotify et autres) ne peuvent pas être enregistrés.", "نزّل فقط ما يحق لك الاحتفاظ به. البث المحمي (Netflix وSpotify وما شابه) لا يمكن حفظه."),
@@ -515,6 +525,7 @@ translations![
     ("Draft a recap in Ask Pixo", "Préparer un bilan avec Pixo", "حضّر ملخصاً مع Pixo"),
     ("Drag a file", "Glisser un fichier", "اسحب ملفًا"),
     ("Drag a file to the notch: let go on Toolbox to open it here", "Glissez un fichier vers l'encoche : lâchez-le sur Boîte à outils pour l'ouvrir ici", "اسحب ملفًا إلى الشق: أفلته على صندوق الأدوات لفتحه هنا"),
+    ("Drag a page or tap two tiles", "Glissez une page ou touchez deux cases", "اسحب صفحة أو اضغط على مربعين"),
     ("Drag it into any app", "Glissez-le dans n'importe quelle appli", "اسحبه إلى أي تطبيق"),
     ("Drawing the page…", "Rendu de la page…", "جارٍ رسم الصفحة…"),
     ("Drizzle", "Bruine", "رذاذ"),
@@ -809,6 +820,7 @@ translations![
     ("Light", "Clair", "فاتح"),
     ("Lighter", "Plus légère", "أخف"),
     ("Lighter animations while Windows battery saver is on, fewer checks when unplugged", "Animations plus légères quand l'économiseur de batterie de Windows est actif, moins de vérifications sur batterie", "رسوم متحركة أخف عند تفعيل موفّر البطارية في Windows، وفحوص أقل عند فصل الشاحن"),
+    ("Lighter notes", "Notes plus légères", "ملاحظات أخف"),
     ("Like Windows", "Comme Windows", "مثل ويندوز"),
     ("Like the notch", "Comme l'encoche", "مثل النوتش"),
     ("Limit around {0}", "Limite vers {0}", "الحد نحو {0}"),
@@ -904,6 +916,7 @@ translations![
     ("Music activity", "Activité musicale", "نشاط الموسيقى"),
     ("Music as", "Musique en", "الموسيقى بصيغة"),
     ("Music cover background", "Pochette derrière la musique", "الغلاف خلف الموسيقى"),
+    ("Music downloads", "Téléchargements de musique", "تنزيل الموسيقى"),
     ("Music style", "Style musique", "نمط الموسيقى"),
     ("Music visualizer", "Visualiseur musical", "مؤثر الموسيقى"),
     ("Mute", "Muet", "كتم"),
@@ -1062,6 +1075,7 @@ translations![
     ("Open the full report", "Ouvrir le rapport complet", "فتح التقرير الكامل"),
     ("Open the missing apps, then retry. Other windows stay open.", "Ouvrez les applications manquantes, puis réessayez. Les autres fenêtres restent ouvertes.", "افتح التطبيقات الناقصة ثم حاول مجدداً. ستبقى النوافذ الأخرى مفتوحة."),
     ("Open the settings folder", "Ouvrir le dossier des réglages", "افتح مجلد الإعدادات"),
+    ("Open the three dots, choose Reorder and drag a page.", "Ouvrez …, choisissez Réorganiser et glissez une page.", "افتح قائمة النقاط الثلاث، ثم اختر إعادة ترتيب واسحب صفحة."),
     ("Open this app?", "Ouvrir cette application ?", "فتح هذا التطبيق؟"),
     ("Open this folder", "Ouvrir ce dossier", "افتح هذا المجلد"),
     ("Open windows", "Fenêtres ouvertes", "النوافذ المفتوحة"),
@@ -1205,6 +1219,7 @@ translations![
     ("Proud", "Fier", "فخور"),
     ("Purple", "Violet", "بنفسجي"),
     ("Push the pointer to the top of the screen to open it", "Poussez le pointeur en haut de l'écran pour l'ouvrir", "ادفع المؤشر إلى أعلى الشاشة لفتحه"),
+    ("Put your pages in order", "Réorganisez vos pages", "رتّب صفحاتك"),
     ("Putting the picture and the sound together…", "Assemblage de l'image et du son…", "جارٍ دمج الصورة والصوت…"),
     ("QR code", "Code QR", "رمز QR"),
     ("Quality", "Qualité", "الجودة"),
@@ -1258,6 +1273,7 @@ translations![
     ("Remove this layout?", "Supprimer cet agencement ?", "حذف هذا التخطيط؟"),
     ("Removed", "Supprimés", "تمت إزالة"),
     ("Reopened {0}", "Rouvert le {0}", "أعيد فتحه في {0}"),
+    ("Reorder", "Réorganiser", "إعادة ترتيب"),
     ("Repeat", "Répéter", "تكرار"),
     ("Replace the Windows clipboard with received text", "Copier le texte reçu dans le presse-papiers Windows", "استبدال حافظة Windows بالنص المستلم"),
     ("Replay", "Réécouter", "إعادة الاستماع"),
@@ -1277,6 +1293,7 @@ translations![
     ("Resume", "Reprendre", "استئناف"),
     ("Resume tracking", "Reprendre le suivi", "استئناف التتبع"),
     ("Retry", "Réessayer", "إعادة المحاولة"),
+    ("Retry loading notes", "Recharger les notes", "أعد تحميل الملاحظات"),
     ("Review cleanup", "Vérifier le nettoyage", "مراجعة التنظيف"),
     ("Review the draft before sending", "Relisez le brouillon avant l’envoi", "راجع المسودة قبل الإرسال"),
     ("Right-click", "Clic droit", "نقرة يمنى"),
@@ -1507,6 +1524,7 @@ translations![
     ("Talking", "Vous parlez", "تتحدث"),
     ("Talking…", "Vous parlez…", "تتحدث…"),
     ("Tap", "Toucher", "نقرة"),
+    ("Tap a new position", "Touchez la nouvelle position", "اختر الموضع الجديد"),
     ("Tap the link, choose photos or files", "Touchez le lien, choisissez photos ou fichiers", "انقر الرابط واختر صورًا أو ملفات"),
     ("Tap the mic, say a few words, pause: you'll hear it back", "Touchez le micro, dites quelques mots, faites une pause : vous les réentendrez", "اضغط على الميكروفون، قل بضع كلمات، ثم توقف: ستسمعها مجدداً"),
     ("Tap the mic, speak, then pause for replay", "Touchez le micro, parlez et faites une pause", "اضغط على الميكروفون وتحدث ثم توقف للاستماع"),
@@ -1718,6 +1736,7 @@ translations![
     ("Unconfirmed", "Non confirmé", "غير مؤكد"),
     ("Under the code. Off, it stays hidden so a stream or a screen share never shows it; the code still works", "Sous le code. Désactivé, elle reste cachée : un stream ou un partage d'écran ne la montre jamais ; le code marche toujours", "تحت الرمز. عند الإيقاف تبقى مخفية فلا يظهرها بث أو مشاركة شاشة، والرمز يعمل دائمًا"),
     ("Undo", "Annuler", "تراجع"),
+    ("Undo uses less memory when you edit long notes.", "Annuler une modification utilise moins de mémoire.", "يستهلك التراجع ذاكرة أقل عند تحرير الملاحظات الطويلة."),
     ("Undoing…", "Annulation…", "جارٍ التراجع…"),
     ("Unexpected exit", "Fermeture inattendue", "إغلاق غير متوقع"),
     ("Units", "Unités", "الوحدات"),

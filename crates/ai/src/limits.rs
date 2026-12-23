@@ -528,18 +528,23 @@ pub fn scan_cost() -> bool {
 /// One row per provider, day, model and kind of price.
 fn group<'a>(rows: impl IntoIterator<Item = &'a Entry>) -> Vec<Entry> {
     let mut next: Vec<Entry> = Vec::new();
+    // Borrow keys from the input and preserve first-seen order. Looking up
+    // the output linearly for each session scales poorly with long histories.
+    let mut indices = std::collections::HashMap::new();
     for row in rows {
-        match next.iter_mut().find(|g| g.provider == row.provider && g.day == row.day && g.model == row.model && g.reported == row.reported && g.usd.is_some() == row.usd.is_some()) {
-            Some(g) => {
-                g.tokens += row.tokens;
-                g.usd = g.usd.zip(row.usd).map(|(a, b)| a + b);
-                g.input += row.input;
-                g.output += row.output;
-                g.cached += row.cached;
-                g.writes += row.writes;
-            }
-            None => next.push(row.clone()),
+        let key = (row.provider.as_str(), row.day, row.model.as_str(), row.reported, row.usd.is_some());
+        let index = *indices.entry(key).or_insert(next.len());
+        if index == next.len() {
+            next.push(row.clone());
+            continue;
         }
+        let g = &mut next[index];
+        g.tokens = g.tokens.saturating_add(row.tokens);
+        g.usd = g.usd.zip(row.usd).map(|(a, b)| a + b);
+        g.input = g.input.saturating_add(row.input);
+        g.output = g.output.saturating_add(row.output);
+        g.cached = g.cached.saturating_add(row.cached);
+        g.writes = g.writes.saturating_add(row.writes);
     }
     next
 }

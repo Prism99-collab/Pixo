@@ -94,6 +94,10 @@ impl Gfx {
         unsafe { self.d3d.GetDeviceRemovedReason().is_err() }
     }
 
+    pub fn trim_inactive(&self) {
+        self.caches.borrow_mut().trim_inactive();
+    }
+
     /// Lets go of cached text layouts, brushes and geometries not used lately (called when the notch has rested a while).
     pub fn trim(&self) {
         self.caches.borrow_mut().trim();

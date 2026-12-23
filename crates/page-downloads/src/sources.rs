@@ -14,7 +14,8 @@ impl Hint {
     pub fn parse(text: &str) -> Self {
         let link = grab::link_from_text(text);
         let typed = link.is_none() && !text.trim().is_empty();
-        let music = typed || text.trim().starts_with("spotify:") || link.as_ref().is_some_and(music::recognizes);
+        let music = typed || text.trim().starts_with("spotify:")
+            || link.as_ref().is_some_and(|l| music::recognizes(l) || grab::soundcloud_audio(l));
         Self {
             music,
             track: spotify::track_url(text).is_some(),
@@ -194,7 +195,10 @@ impl DownloadsPage {
 fn source_modes() {
     let h = Hint::parse("Listen https://soundcloud.com/example/song");
     assert_eq!(h.mode(Mode::Auto), Mode::Audio);
-    assert_eq!(h.mode(Mode::Video), Mode::Video);
+    assert_eq!(h.mode(Mode::Video), Mode::Audio);
+    assert_eq!(h.mode(Mode::File), Mode::Audio);
+    assert_eq!(h.mode(Mode::Page), Mode::Page);
+    assert_eq!(h.mode(Mode::Images), Mode::Images);
     let h = Hint::parse("spotify:track:4cOdK2wGLETKBW3PvgPWqT");
     assert!(h.can_choose(Mode::Auto));
     assert!(!h.can_choose(Mode::Page));

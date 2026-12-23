@@ -478,6 +478,9 @@ fn mono(th: &Theme, size: f32) -> TextStyle {
     th.text(size).font(Font::MONO)
 }
 impl Page for TerminalPage {
+    fn restart_blocked(&self) -> bool {
+        self.pending && self.session.as_ref().is_some_and(Session::busy)
+    }
     fn background(&mut self, s: &mut Settings) {
         self.drain(s);
     }

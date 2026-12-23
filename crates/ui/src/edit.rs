@@ -15,12 +15,79 @@ pub struct EditState {
     scroll: f32,
     vertical: crate::ui::Scroll,
     last_caret: Option<usize>,
-    undo: Vec<(String, usize)>,
-    redo: Vec<(String, usize)>,
+    history: History,
     blink_from: f64,
     selecting: bool,
     /// The last edit was typing (so a run of letters undoes as one step).
     typing_run: bool,
+}
+
+/// A history entry replaces only the changed span. Keeping 100 copies of a
+/// long note for 100 backspaces used to dwarf the note itself.
+#[derive(Clone, Debug)]
+struct Change {
+    start: usize,
+    end: usize,
+    replacement: Box<str>,
+    caret: usize,
+}
+
+impl Change {
+    fn inverse(before: &str, after: &str, caret: usize) -> Self {
+        let mut start = before.bytes().zip(after.bytes()).take_while(|(a, b)| a == b).count();
+        while !before.is_char_boundary(start) { start -= 1; }
+        let mut common = before[start..].bytes().rev().zip(after[start..].bytes().rev())
+            .take_while(|(a, b)| a == b).count();
+        while !before.is_char_boundary(before.len() - common) { common -= 1; }
+        Self { start, end: after.len() - common, replacement: before[start..before.len() - common].into(), caret }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct History {
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    // Pages can replace the string behind a persistent widget ID.
+    expected: Option<u64>,
+}
+
+impl History {
+    fn stamp(text: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        h.write(text.as_bytes());
+        h.finish()
+    }
+
+    fn sync(&mut self, text: &str) -> bool {
+        if self.expected.is_some_and(|key| key != Self::stamp(text)) {
+            *self = Self::default();
+            return false;
+        }
+        true
+    }
+
+    fn record(&mut self, before: &str, after: &str, caret: usize) {
+        self.undo.push(Change::inverse(before, after, caret));
+        if self.undo.len() > 100 { self.undo.remove(0); }
+        self.redo.clear();
+        self.expected = Some(Self::stamp(after));
+    }
+
+    fn step(&mut self, text: &mut String, caret: usize, redo: bool) -> Option<usize> {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Change { start, end, replacement, caret: next } = from.pop()?;
+        let old = text.get(start..end)?;
+        to.push(Change { start, end: start + replacement.len(), replacement: old.into(), caret });
+        text.replace_range(start..end, &replacement);
+        self.expected = Some(Self::stamp(text));
+        Some(next)
+    }
+}
+
+fn copy_selection(text: &str, st: &EditState, cut: bool, write: impl FnOnce(&str) -> bool) -> bool {
+    let (a, b) = st.selection();
+    a != b && write(&text[a..b]) && cut
 }
 
 impl EditState {
@@ -244,8 +311,7 @@ impl Ui<'_, '_> {
         let mut st = std::mem::take(self.st.edits.entry(id).or_default());
         if secret {
             // A persistent editor ID may be reused after leaving the provider card.
-            st.undo.clear();
-            st.redo.clear();
+            st.history = Default::default();
         }
         st.clamp(text);
 
@@ -284,7 +350,8 @@ impl Ui<'_, '_> {
         if out.focused && (!self.input.keys.is_empty() || !self.input.text.is_empty()) {
             // Pointer motion, blinking and navigation must not copy a whole note.
             let mut before: Option<String> = None;
-            let before_caret = st.caret;
+            if !st.history.sync(text) { st.typing_run = false; }
+            let mut before_caret = st.caret;
             let mut edited = false;
             let mut typed_now = false;
 
@@ -300,17 +367,21 @@ impl Ui<'_, '_> {
             };
             let insert = |st: &mut EditState, text: &mut String, s: &str| {
                 delete_selection(st, text);
-                let mut s = s.to_string();
-                if !style.multiline {
-                    s = s.replace(['\r', '\n'], " ");
-                } else {
-                    s = s.replace("\r\n", "\n").replace('\r', "\n");
-                }
+                // Most keystrokes need no normalization or extra allocation.
+                let normalized;
+                let mut s = if s.contains(['\r', '\n']) {
+                    normalized = if style.multiline {
+                        s.replace("\r\n", "\n").replace('\r', "\n")
+                    } else {
+                        s.replace(['\r', '\n'], " ")
+                    };
+                    normalized.as_str()
+                } else { s };
                 if style.max_chars > 0 {
                     let room = style.max_chars.saturating_sub(text.chars().count());
-                    s = s.chars().take(room).collect();
+                    if let Some((end, _)) = s.char_indices().nth(room) { s = &s[..end]; }
                 }
-                text.insert_str(st.caret, &s);
+                text.insert_str(st.caret, s);
                 st.caret += s.len();
                 st.anchor = st.caret;
             };
@@ -318,7 +389,9 @@ impl Ui<'_, '_> {
             let keys = std::mem::take(&mut self.input.keys);
             let mut left_over = Vec::new();
             for k in keys {
-                if matches!((k.vk, k.ctrl), (vk::X | vk::V, true) | (vk::BACK | vk::DELETE | vk::ENTER, _)) {
+                let line_break = style.multiline && (k.shift || (!style.enter_submits && !k.ctrl));
+                if matches!((k.vk, k.ctrl), (vk::X | vk::V, true) | (vk::BACK | vk::DELETE, _))
+                    || (k.vk == vk::ENTER && line_break) {
                     before.get_or_insert_with(|| text.clone());
                 }
                 let extend = k.shift;
@@ -353,12 +426,8 @@ impl Ui<'_, '_> {
                         continue;
                     }
                     (vk::C, true) | (vk::X, true) => {
-                        let (a, b) = st.selection();
-                        if a != b && !style.secret {
-                            set_clipboard_text(&text[a..b]);
-                            if k.vk == vk::X {
-                                edited |= delete_selection(&mut st, text);
-                            }
+                        if !secret && copy_selection(text, &st, k.vk == vk::X, set_clipboard_text) {
+                            edited |= delete_selection(&mut st, text);
                         }
                         continue;
                     }
@@ -369,23 +438,19 @@ impl Ui<'_, '_> {
                         }
                         continue;
                     }
-                    (vk::Z, true) => {
-                        if let Some((t, c)) = st.undo.pop() {
-                            st.redo.push((std::mem::replace(text, t), st.caret));
-                            st.caret = c.min(text.len());
-                            st.anchor = st.caret;
+                    (vk::Z | vk::Y, true) => {
+                        // Several key events can arrive between two frames.
+                        if let Some(saved) = before.take().filter(|v| !secret && edited && v != text) {
+                            st.history.record(&saved, text, before_caret);
+                        }
+                        edited = false;
+                        if let Some(c) = st.history.step(text, st.caret, k.vk == vk::Y) {
+                            st.caret = c;
+                            st.anchor = c;
+                            st.clamp(text);
                             out.changed = true;
                         }
-                        st.typing_run = false;
-                        continue;
-                    }
-                    (vk::Y, true) => {
-                        if let Some((t, c)) = st.redo.pop() {
-                            st.undo.push((std::mem::replace(text, t), st.caret));
-                            st.caret = c.min(text.len());
-                            st.anchor = st.caret;
-                            out.changed = true;
-                        }
+                        before_caret = st.caret;
                         st.typing_run = false;
                         continue;
                     }
@@ -408,9 +473,8 @@ impl Ui<'_, '_> {
                         edited = true;
                         continue;
                     }
-                    (vk::ENTER, ctrl) => {
-                        let newline = style.multiline && (k.shift || (!style.enter_submits && !ctrl));
-                        if newline {
+                    (vk::ENTER, _) => {
+                        if line_break {
                             let continued = if !k.shift && !st.has_selection() {
                                 style.continue_line.and_then(|f| f(text, st.caret))
                             } else { None };
@@ -449,8 +513,17 @@ impl Ui<'_, '_> {
                 if !typed.is_empty() {
                     self.st.edit_cue = Some(if typed.ends_with(' ') { "space" } else { "letter" });
                     out.typed = typed.chars().count() as u32;
-                    before.get_or_insert_with(|| text.clone());
+                    let append = before.is_none() && st.typing_run && !st.has_selection()
+                        && st.history.undo.last().is_some_and(|change| change.end == st.caret);
+                    if !append { before.get_or_insert_with(|| text.clone()); }
+                    let previous = st.caret;
                     insert(&mut st, text, &typed);
+                    if append && st.caret != previous {
+                        if let Some(change) = st.history.undo.last_mut() { change.end = st.caret; }
+                        st.history.expected = Some(History::stamp(text));
+                        st.blink_from = time;
+                        out.changed = true;
+                    }
                     edited = true;
                     typed_now = true;
                 }
@@ -459,14 +532,7 @@ impl Ui<'_, '_> {
 
             if let Some(before) = before.filter(|value| edited && text != value) {
                 if !typed_now && !self.input.ctrl && text.len() < before.len() { self.st.edit_cue = Some("back"); }
-                // a run of typed letters is one undo step
-                if !secret && !(typed_now && st.typing_run) {
-                    st.undo.push((before, before_caret));
-                    if st.undo.len() > 100 {
-                        st.undo.remove(0);
-                    }
-                }
-                st.redo.clear();
+                if !secret { st.history.record(&before, text, before_caret); }
                 st.typing_run = typed_now;
                 st.blink_from = time;
                 out.changed = true;
@@ -551,6 +617,71 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_clipboard_write_cannot_cut_the_selection() {
+        let mut st = EditState::default();
+        st.select_all("你好");
+        assert!(!copy_selection("你好", &st, true, |_| false));
+        assert!(!copy_selection("你好", &st, false, |_| true));
+        assert!(copy_selection("你好", &st, true, |s| s == "你好"));
+    }
+
+    #[test]
+    fn history_preserves_unicode_and_rejects_a_reused_editor() {
+        for (before, after) in [("fête","fête🚲"), ("aé☀", "aè☀"), ("🚲", "🌲"), ("", "新"), ("aaab", "ab")] {
+            let mut h = History::default();
+            let mut text = after.to_string();
+            h.record(before, after, before.len());
+            assert_eq!(h.step(&mut text, after.len(), false), Some(before.len()));
+            assert_eq!(text, before);
+            assert_eq!(h.step(&mut text, before.len(), true), Some(after.len()));
+            assert_eq!(text, after);
+            assert!(!h.sync("different document"));
+            assert!(h.step(&mut text, 0, false).is_none());
+        }
+    }
+
+    #[test]
+    fn backspace_history_keeps_only_the_deleted_bytes() {
+        let mut h = History::default();
+        let mut text = "x".repeat(100_000);
+        for _ in 0..110 {
+            h.record(&text, &text[..text.len()-1], text.len());
+            text.pop();
+        }
+        assert_eq!(h.undo.len(), 100);
+        assert_eq!(h.undo.iter().map(|c| c.replacement.len()).sum::<usize>(),100);
+    }
+
+    #[test]
+    fn typing_across_frames_undoes_as_one_step() {
+        use crate::{Gfx, Input, KeyPress, UiState};
+        crate::win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(200, 80, 1.).unwrap();
+        let mut state = UiState::default();
+        let mut input = Input { focused: true, ..Input::default() };
+        let style = EditStyle::new(TextStyle::new(12., crate::white(1.)));
+        let mut text = String::from("abc");
+        for (frame, expected) in ["abcé", "abcé世", "abcé世🎵", "abc", "abcé世🎵"].iter().enumerate() {
+            if frame < 3 {
+                input.text = ["é", "世", "🎵"][frame].into();
+            } else {
+                input.keys.push(KeyPress { vk: if frame == 3 { vk::Z } else { vk::Y },
+                    ctrl: true, shift: false, alt: false, repeat: false });
+            }
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+            if frame == 0 {
+                ui.set_focus(1);
+                ui.edit_state(1).to_end(&text);
+            }
+            assert!(ui.edit(1, rect(0., 0., 190., 70.), &mut text, &style).changed);
+            assert_eq!(text, *expected);
+            surface.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+        }
+    }
 
     #[test]
     fn reading_a_focused_note_keeps_scroll_until_editing_resumes() {

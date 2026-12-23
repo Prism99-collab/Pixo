@@ -76,18 +76,23 @@ impl NotePanel {
     }
     fn poll(&mut self) {
         if let Some(rx) = &self.loading {
-            if let Ok(store) = rx.try_recv() {
-                self.store = Some(store);
-                self.loading = None;
+            match rx.try_recv() {
+                Ok(store) => self.store = Some(store),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
+            self.loading = None;
         }
     }
     pub fn enter(&mut self, w: Wake) {
-        self.wake = Some(w.clone());
         self.poll();
-        if self.loading.is_none() {
-            self.store.get_or_insert_with(|| Notes::load(w));
-        }
+        self.prepare(w);
+    }
+
+    // Offscreen captures have no event loop to wait for the background loader.
+    pub fn load_fixture(&mut self) {
+        assert!(pixo_core::paths::is_test_copy());
+        self.store = Some(Notes::load(pixo_core::no_wake()));
     }
     pub fn hits(&mut self, q: &str) -> &[notes::NoteHit] {
         self.poll();
@@ -126,11 +131,17 @@ impl NotePanel {
     pub fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         self.poll();
         let Some(n) = &self.store else {
-            ui.cv.text(
-                &t("Loading notes…"),
-                r,
-                &cx.th.text_dim(12.).middle().center(),
-            );
+            if self.loading.is_some() {
+                ui.cv.text(&t("Loading notes…"), r, &cx.th.text_dim(12.).middle().center());
+                ui.wake_in(0.5);
+            } else {
+                let button = rect(r.x + (r.w - 170.) * 0.5, r.y + (r.h - 30.) * 0.5, 170., 30.);
+                if capsule(ui, cx.th, id("note.retry"), button, &t("Retry loading notes"), Tone::Plain).clicked {
+                    if let Some(wake) = self.wake.clone() {
+                        self.prepare(wake);
+                    }
+                }
+            }
             return;
         };
         let th = cx.th;
@@ -468,6 +479,11 @@ fn delete_requires_confirmation_and_undo_restores_text() {
     input.mouse_in = true;
     let mut panel = NotePanel::default();
     panel.enter(pixo_core::no_wake());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while panel.loading.is_some() && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        panel.poll();
+    }
     let store = panel.store.as_ref().unwrap().clone();
     let key = store.new_note(now_unix());
     store.edit(&key, "Plan", "Remember this", now_unix());
@@ -513,6 +529,11 @@ fn quick_note_to_reader_toggle_and_list_continuation() {
     let off = g.offscreen(396, 168, 1.).unwrap();
     let mut panel = NotePanel::default();
     panel.enter(pixo_core::no_wake());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while panel.loading.is_some() && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        panel.poll();
+    }
     let body = notes::quick_note_text("note: [ ] a first task").unwrap();
     assert!(panel.quick(body));
     let key = panel.hits("first")[0].id.clone();

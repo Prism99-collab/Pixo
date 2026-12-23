@@ -21,6 +21,13 @@ enum Update {
     Limits(usize, State),
     Cost(Vec<Entry>),
 }
+struct History {
+    provider: String,
+    label: String,
+    start: i64,
+    points: Vec<(i64, f64)>,
+}
+
 #[derive(Default)]
 pub struct UsagePage {
     wake: Option<Wake>,
@@ -31,6 +38,8 @@ pub struct UsagePage {
     found: [bool; 6],
     states: [State; 2],
     rows: Option<Vec<Entry>>,
+    costs: Option<Box<Costs>>,
+    pace_history: Option<Box<History>>,
     tab: usize,
     choose: bool,
     projection: bool,
@@ -180,8 +189,14 @@ impl UsagePage {
                     self.projection = projection;
                     self.ready = true;
                 }
-                Ok(Update::Limits(i, state)) => self.states[i] = state,
-                Ok(Update::Cost(rows)) => self.rows = Some(rows),
+                Ok(Update::Limits(i, state)) => {
+                    self.pace_history = None;
+                    self.states[i] = state;
+                }
+                Ok(Update::Cost(rows)) => {
+                    self.costs = None;
+                    self.rows = Some(rows);
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(_) => self.rx = None,
             }
@@ -598,16 +613,28 @@ impl UsagePage {
         let (reading, w, reset) = all[selected];
         let span = (w.hours * 3600.).round() as i64;
         let start = reset.saturating_sub(span);
+        if self.pace_history.as_ref().is_some_and(|h| {
+            h.provider != reading.id || h.label != w.label || h.start != start
+        }) {
+            self.pace_history = None;
+        }
+        let sample;
         let history = if self.wake.is_some() {
-            limits::history(&reading.id, &w.label, start)
+            &self.pace_history.get_or_insert_with(|| Box::new(History {
+                provider: reading.id.clone(),
+                label: w.label.clone(),
+                start,
+                points: limits::history(&reading.id, &w.label, start),
+            })).points[..]
         } else {
             let elapsed = (reading.read_at - start).max(0);
-            vec![
+            sample = [
                 (start + elapsed / 4, w.used * 0.2),
                 (start + elapsed / 2, w.used * 0.65),
-            ]
+            ];
+            &sample[..]
         };
-        pace::draw(ui, th, r, reading, w, reset, now, self.projection, &history);
+        pace::draw(ui, th, r, reading, w, reset, now, self.projection, history);
     }
     fn cost(&mut self, ui: &mut Ui, cx: &Cx, r: Rect) {
         let th = cx.th;
@@ -632,6 +659,7 @@ impl UsagePage {
             }
         }
         let index = keys.iter().position(|v| *v == self.provider).unwrap_or(0);
+        self.provider = keys[index];
         if names.len() > 5 {
             names = keys
                 .iter()
@@ -667,13 +695,20 @@ impl UsagePage {
             );
         };
         let day = today();
-        let rows = filtered(data, &self.visible, self.provider, day);
+        let key = (day, self.visible, self.provider);
+        if self.costs.as_ref().is_some_and(|c| c.key != key) {
+            self.costs = None;
+            self.offset = 0;
+        }
+        let costs = self.costs.get_or_insert_with(|| {
+            Box::new(Costs::build(data, day, self.visible, self.provider))
+        });
         let width = (r.w - 88.) / 2.;
         let periods = rect(r.x, r.y + 29., 2. * width + 5., 40.);
         let period = pixo_kit::wheel_selection(ui, id("cost.periods"), periods, 2, usize::from(!self.daily));
         let tabs_motion = pixo_kit::TabStrip::new(id("cost.periods"), periods, usize::from(!self.daily));
         for (i, daily) in [true, false].into_iter().enumerate() {
-            let amount = ledger::sum(rows.iter().copied().filter(|e| !daily || e.day == day));
+            let amount = if daily { &costs.days[6] } else { &costs.week };
             let a = rect(r.x + i as f32 * (width + 5.), r.y + 29., width, 40.);
             let resp = ui.interact(mix(id("cost-period"), i as u64), a);
             let active = self.daily == daily;
@@ -726,11 +761,8 @@ impl UsagePage {
             pixo_sound::play("Tap");
         }
         let a = rect(r.x, r.y + 73., r.w, r.h - 90.);
-        let visible: Vec<_> = rows
-            .into_iter()
-            .filter(|e| !self.daily || e.day == day)
-            .collect();
-        if visible.is_empty() {
+        let models = &costs.models[self.daily as usize];
+        if models.is_empty() {
             return empty(
                 ui,
                 cx,
@@ -742,16 +774,9 @@ impl UsagePage {
                 },
             );
         }
-        let total = ledger::sum(visible.iter().copied());
+        let total = if self.daily { &costs.days[6] } else { &costs.week };
         if self.chart {
-            let days: [_; 7] = std::array::from_fn(|i| {
-                ledger::sum(
-                    visible
-                        .iter()
-                        .copied()
-                        .filter(|e| e.day == day - 6 + i as i32),
-                )
-            });
+            let days = &costs.days;
             let value = |s: &ledger::Summary| {
                 if total.usd > 0. {
                     s.usd
@@ -804,22 +829,6 @@ impl UsagePage {
                 );
             }
         } else {
-            let mut groups = std::collections::BTreeMap::new();
-            for e in visible {
-                groups
-                    .entry((&e.provider, &e.model))
-                    .or_insert_with(Vec::new)
-                    .push(e);
-            }
-            let mut models: Vec<_> = groups
-                .into_iter()
-                .map(|(key, list)| (key, ledger::sum(list.iter().copied()), list))
-                .collect();
-            models.sort_by(|a, b| {
-                b.1.usd
-                    .total_cmp(&a.1.usd)
-                    .then_with(|| b.1.tokens.cmp(&a.1.tokens))
-            });
             let wheel = ui.wheel_over(a);
             let count = ((a.h / 24.).floor().max(1.) as usize).min(models.len());
             self.offset = self
@@ -827,22 +836,24 @@ impl UsagePage {
                 .saturating_add_signed((-wheel.clamp(-1., 1.).round()) as isize)
                 .min(models.len().saturating_sub(count));
             let h = (a.h / count as f32).min(40.);
-            for (i, ((provider, model), summary, list)) in
+            for (i, item) in
                 models.iter().skip(self.offset).take(count).enumerate()
             {
                 let b = rect(a.x, a.y + h * i as f32, a.w, h);
                 let resp = ui.interact(mix(id("cost-model"), i as u64), b);
-                let sum = |f: fn(&Entry) -> i64| list.iter().map(|e| f(e)).sum::<i64>();
+                let Entry { provider, model, .. } = &data[item.index];
+                let summary = &item.summary;
+                let [input, output, cached, writes] = item.breakdown;
                 ui.tip(
                     &resp,
                     b,
                     &format!(
                         "{provider} · {model} · {} tokens\n{} input · {} output · {} cached · {} writes",
                         summary.tokens,
-                        sum(|e| e.input),
-                        sum(|e| e.output),
-                        sum(|e| e.cached),
-                        sum(|e| e.writes)
+                        input,
+                        output,
+                        cached,
+                        writes
                     ),
                 );
                 if resp.hovered {
@@ -917,25 +928,70 @@ impl UsagePage {
         );
     }
 }
-fn filtered<'a>(
-    data: &'a [Entry],
-    visible: &[bool; 6],
-    provider: Option<usize>,
-    day: i32,
-) -> Vec<&'a Entry> {
-    data.iter()
-        .filter(|e| {
-            (day - 6..=day).contains(&e.day)
-                && COST_PROVIDERS.iter().enumerate().any(|(i, (key, _))| {
-                    visible[i] && provider.is_none_or(|n| n == i) && *key == e.provider
-                })
-        })
-        .collect()
+// Model indices refer to the current immutable ledger. A new snapshot drops
+// this cache before replacing its rows. Scrolling never sorts or scans the ledger.
+#[derive(Default)]
+struct ModelCost {
+    index: usize,
+    summary: ledger::Summary,
+    breakdown: [i64; 4],
 }
+
+struct Costs {
+    key: (i32, [bool; 6], Option<usize>),
+    days: [ledger::Summary; 7],
+    week: ledger::Summary,
+    models: [Vec<ModelCost>; 2],
+}
+
+impl Costs {
+    fn build(data: &[Entry], day: i32, visible: [bool; 6], provider: Option<usize>) -> Self {
+        let mut days: [ledger::Summary; 7] = Default::default();
+        let mut week = ledger::Summary::default();
+        let mut groups = std::collections::BTreeMap::new();
+        for (index, row) in data.iter().enumerate() {
+            if !(day - 6..=day).contains(&row.day)
+                || !COST_PROVIDERS.iter().enumerate().any(|(i, (key, _))| {
+                    visible[i] && provider.is_none_or(|n| n == i) && *key == row.provider
+                })
+            {
+                continue;
+            }
+            days[(row.day - (day - 6)) as usize].add_entry(row);
+            week.add_entry(row);
+            let pair = groups.entry((&row.provider, &row.model))
+                .or_insert_with(<[Option<ModelCost>; 2]>::default);
+            for part in pair.iter_mut().take(if row.day == day { 2 } else { 1 }) {
+                let item = part.get_or_insert_with(|| ModelCost { index, ..Default::default() });
+                item.summary.add_entry(row);
+                let fields = [row.input, row.output, row.cached, row.writes];
+                for (sum, value) in item.breakdown.iter_mut().zip(fields) {
+                    *sum = sum.saturating_add(value);
+                }
+            }
+        }
+        let mut models = [Vec::new(), Vec::new()];
+        for pair in groups.into_values() {
+            for (list, item) in models.iter_mut().zip(pair) {
+                list.extend(item);
+            }
+        }
+        for list in &mut models {
+            list.sort_by(|a, b| {
+                b.summary.usd.total_cmp(&a.summary.usd)
+                    .then_with(|| b.summary.tokens.cmp(&a.summary.tokens))
+            });
+        }
+        Self { key: (day, visible, provider), days, week, models }
+    }
+}
+
 impl Page for UsagePage {
     fn shown(&mut self, _: &mut Cx) {
         self.poll();
-        self.refresh()
+        if time::now_unix() >= self.next {
+            self.refresh()
+        }
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         self.poll();
@@ -1119,9 +1175,28 @@ mod tests {
             provider: key.into(),
             ..Default::default()
         });
-        assert_eq!(filtered(&rows, &[true; 6], None, 10).len(), 2);
-        assert_eq!(filtered(&rows, &[true; 6], Some(1), 10), [&rows[2]]);
-        assert!(filtered(&rows, &[false; 6], Some(1), 10).is_empty());
+        let all = Costs::build(&rows, 10, [true; 6], None);
+        assert_eq!(all.models[0].len(), 2);
+        assert_eq!(all.models[1].len(), 1);
+        let single = Costs::build(&rows, 10, [true; 6], Some(1));
+        assert_eq!(single.models[0][0].index, 2);
+        assert!(Costs::build(&rows, 10, [false; 6], Some(1)).models[0].is_empty());
+    }
+
+    #[test]
+    fn cost_rollup_preserves_partial_pricing_and_model_breakdown() {
+        let rows = [(4, None), (10, Some(0.75)), (11, Some(3.0))]
+            .map(|(day, usd)| Entry {
+                provider: "claude".into(), day, usd, tokens: 12, input: 8, output: 4,
+                ..Default::default()
+            });
+        let costs = Costs::build(&rows, 10, [true; 6], None);
+        assert_eq!(costs.week, ledger::sum(&rows[..2]));
+        assert_eq!(costs.days[6], ledger::sum(&rows[1..2]));
+        assert_eq!(costs.models[0][0].breakdown, [16, 8, 0, 0]);
+        assert_eq!(costs.models[1][0].breakdown, [8, 4, 0, 0]);
+        let next = Costs::build(&rows, 11, [true; 6], None);
+        assert_eq!(next.week, ledger::sum(&rows[1..]));
     }
     #[test]
     fn stale_and_disabled_projections_are_suppressed() {

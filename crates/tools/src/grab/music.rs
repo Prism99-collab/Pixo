@@ -279,6 +279,12 @@ fn words_of(title: &str) -> Vec<String> {
     }
 }
 
+/// A bilingual title can use a dash on one service and parentheses on
+/// another. Match the complete subtitle before dropping parenthesized tags.
+fn full_title(title: &str) -> Vec<String> {
+    words_of(&title.replace(['(', ')', '[', ']', '（', '）', '【', '】'], " "))
+}
+
 /// A typed search may contain artist and title in either order. Require each
 /// requested word, including repeats, before auto-selecting a recording.
 fn same_song(want: &str, got: &str) -> bool {
@@ -345,6 +351,7 @@ fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
     let artist = song.artist.split(',').next().unwrap_or("").trim();
     let artist_words = words_of(artist);
     let title_words = words_of(&song.title);
+    let full = full_title(&song.title);
     let rank = |hit: &Hit| -> Option<(bool, u64)> {
         let bare_title = hit.title.split_once(" - ")
             .filter(|(prefix, _)| !artist_words.is_empty() &&
@@ -353,7 +360,11 @@ fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
         if other_version(&song.title, bare_title) {
             return None;
         }
-        let title = words_of(bare_title);
+        let title = if !full.is_empty() && full == full_title(bare_title) {
+            title_words.clone()
+        } else {
+            words_of(bare_title)
+        };
         let mut credit = words_of(&hit.credit);
         if let Some(last) = credit.last_mut() {
             *last = last.trim_end_matches("vevo").to_owned();
@@ -512,7 +523,14 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
         let hit = match search {
             Ok(Some(hit)) => hit,
             Err(e) if e.cancelled || songs.single => return Err(e),
-            Ok(None) if songs.single => return Err(fail("No matching recording found. Try another title or a direct audio link.")),
+            Ok(None) if songs.single => {
+                let message = if spotify::track_url(&link.as_string()).is_some() {
+                    "No exact match. Click to choose a version."
+                } else {
+                    "No matching recording found. Try another title or a direct audio link."
+                };
+                return Err(fail(message));
+            }
             _ => {
                 missed += 1;
                 log!("grab: no recording found for a song ({}/{total})", i + 1);
@@ -627,6 +645,23 @@ mod tests {
     }
 
     #[test]
+    fn translated_titles_keep_the_subtitle_across_separators() {
+        let song = Song {
+            title: "5000 years - 五千年的烟火".into(),
+            artist: "嘿人李逵Noisemakers".into(),
+            seconds: 173.,
+            ..Default::default()
+        };
+        let hit = |title: &str| Hit {
+            title: title.into(), credit: song.artist.clone(), seconds: 173., url: String::new(),
+        };
+        for title in ["5000 years (五千年的烟火)", "5000 years（五千年的烟火）"] {
+            assert_eq!(best_hit(&song, vec![hit(title)]), Some(hit(title)));
+        }
+        assert!(best_hit(&song, vec![hit("5000 years (不同)"), hit("5000 years (五千年的烟火) Remix")]).is_none());
+    }
+
+    #[test]
     fn stop_before_search_and_during_tagging_preserves_original() {
         let dir = crate::test_dir("music-stop");
         let path = dir.join("song.mp3");
@@ -738,6 +773,21 @@ mod tests {
             assert!(probe.status.success() && tags.contains("Night Drive") && tags.contains("Lumen Coast"), "{tags}");
             fs::remove_file(&file).unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "public search metadata with preinstalled yt-dlp in an isolated profile"]
+    fn public_bilingual_recording() {
+        assert!(pixo_core::paths::is_test_copy() && heavy::is_ready(Tool::YtDlp));
+        let song = Song {
+            title: "5000 years - 五千年的烟火".into(),
+            artist: "嘿人李逵Noisemakers".into(),
+            seconds: 173.,
+            ..Default::default()
+        };
+        let hit = find(&song, &heavy::tool_path(Tool::YtDlp), &new_cancel()).unwrap().unwrap();
+        assert!(hit.title.contains("五千年的烟火"));
+        assert!(hit.credit.to_lowercase().contains("noisemakers"));
     }
 
     #[test]

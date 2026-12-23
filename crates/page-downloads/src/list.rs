@@ -109,7 +109,7 @@ fn detail(j: &Job, s: &Settings) -> String {
 }
 fn empty(mode: Mode) -> &'static str {
     match mode {
-        Mode::Auto => "SoundCloud, Spotify matches, social videos and direct files",
+        Mode::Auto => "Download anything here !",
         Mode::Video => "Public videos from YouTube, Facebook, Reddit and more",
         Mode::Audio => "The sound of a video or a song, as an MP3 or M4A with its cover",
         Mode::Images => "Every picture on a page, in a folder named after it",
@@ -271,18 +271,18 @@ impl DownloadsPage {
         let (glyph, color) = style(j.kind, th);
         let active = j.status == Status::Running;
         let gone = j.status == Status::Done && self.missing.contains(&j.id);
+        let choose_version = j.status == Status::Failed && j.mode == Mode::Audio
+            && grab::spotify::track_url(&j.url).is_some();
         let buttons: &[Action] = if gone {
             actions(Status::Stopped)
-        } else if j.status == Status::Failed && j.mode == Mode::Audio
-            && grab::spotify::track_url(&j.url).is_some()
-        {
+        } else if choose_version {
             &[Action::Versions, Action::Retry, Action::Remove]
         } else {
             actions(j.status)
         };
         let controls = buttons.len() as f32 * 26.;
         let hit = ui.interact(key, rect(r.x, r.y, r.w - controls - 6., r.h));
-        if hit.hovered && j.status == Status::Done && !gone {
+        if hit.hovered && (choose_version || (j.status == Status::Done && !gone)) {
             ui.cursor(pixo_ui::Cursor::Hand);
         }
         let hot = ui.feedback(mix(key, 88), &hit, 0.78);
@@ -324,6 +324,11 @@ impl DownloadsPage {
             detail(j, cx.settings)
         };
         ui.tip(&hit, r, &format!("{title}\n{detail}"));
+        let detail = if choose_version && hit.hovered {
+            t("Choose a matching recording")
+        } else {
+            detail
+        };
         ui.cv.text(
             title,
             rect(x, r.y + 5., end - x, 18.),
@@ -380,6 +385,11 @@ impl DownloadsPage {
                     prev = Some(p);
                 }
             }
+        }
+        if choose_version && hit.clicked && self.grab.is_some() {
+            self.keyboard(ui, cx, false);
+            self.sources = Some(sources::Picker::start(&j.url, self.wake.clone()));
+            return;
         }
         let Some(g) = &self.grab else {
             for (i, action) in buttons.iter().enumerate() {

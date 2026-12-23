@@ -496,8 +496,7 @@ impl Gfx {
             let shown_h = if s.max_lines > 0 && s.wrap { m.height.min(raw.GetMaxHeight()) } else { m.height };
             let layout = TextLayout { raw, size: size(m.width.min(box_w), shown_h), lines: m.lineCount, left: m.left };
             let mut c = self.caches.borrow_mut();
-            let frame = c.frame;
-            c.layouts.insert(key, (layout.clone(), frame));
+            c.cache_layout(key, layout.clone(), text.len());
             Some(layout)
         }
     }

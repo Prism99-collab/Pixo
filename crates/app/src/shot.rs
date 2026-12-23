@@ -88,7 +88,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     settings.search_page_notes=fixture;
     if args.get(3).is_some_and(|s| s == "private") { settings.work_recent_hidden = true; }
     let mut view = View::new(settings);
-    view.set_page(pixo_kit::pages::SEARCH, Box::new(if fixture {crate::search_page::SearchPage::new(pixo_core::no_wake())}else{crate::search_page::SearchPage::default()}));
+    view.set_page(pixo_kit::pages::SEARCH, Box::new(if fixture {crate::search_page::SearchPage::notes_fixture()}else{crate::search_page::SearchPage::default()}));
     view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
     let mut hardware = pixo_page_hardware::HardwarePage::sample(pixo_page_hardware::Sample::Busy);
     use pixo_page_hardware::View as HardwareView;
@@ -203,5 +203,64 @@ fn sample_page_frames() {
         times[1..].sort_unstable();
         let name = if page == pages::HOME { "Home" } else { name };
         eprintln!("{name}: first {} us, warm median {} us", times[0], times[5]);
+    }
+}
+
+/// Exercise the actual layout, hover and wheel paths without interacting with
+/// the desktop, invoking commands, or requesting live user data.
+#[test]
+#[ignore = "requires isolated PIXO_DATA and Windows offscreen rendering"]
+fn page_layouts_and_subviews() {
+    assert!(pixo_core::paths::is_test_copy());
+    pixo_ui::win::init_com();
+    let g = Gfx::new(true).unwrap();
+    let win = pixo_ui::size(660., shape::WINDOW.h);
+    let off = g.offscreen(win.w as u32, win.h as u32, 1.).unwrap();
+    let check = |page: usize, mode: &str, size: &str, theme: &str| {
+        let mut view = sample_view(&[
+            String::new(), theme.into(), page.to_string(), mode.into(), size.into(),
+        ]).unwrap();
+        view.fit_panel(pixo_ui::size(1920., 1080.));
+        view.measure_parts(&g);
+        let body = view.body_target(win.w);
+        assert!(body.x >= 0. && body.right() <= win.w && body.y >= 0.
+            && body.bottom() <= win.h && body.w > 0. && body.h > 0.,
+            "invalid panel on {page} {mode} {size}");
+        let (mut input, mut state) = (Input::default(), UiState::default());
+        input.mouse_in = true;
+        input.mouse = pt(win.w * 0.5, body.y + body.h * 0.52);
+        for (i, wheel) in [0., -1., 1.].into_iter().enumerate() {
+            input.wheel = wheel;
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64 / 60.);
+            view.draw(&mut ui, win);
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+            if i == 0 {
+                state.settle();
+                view.shape.snap(shape::Target {
+                    w: view.shape.w.target, h: view.shape.h.target, r: view.shape.r.target,
+                });
+            }
+        }
+    };
+    for page in 0..pages::NAMES.len() {
+        for ((key, _, _), theme) in pixo_page_settings::shape_prefs::PANEL_SIZES
+            .into_iter().zip(["mono", "neon", "crystal", "neon"])
+        {
+            check(page, "", key, theme);
+        }
+    }
+    for (page, modes) in [
+        (pages::HARDWARE, &["apps", "alerts", "overlay"][..]),
+        (pages::DESKS, &["desk-edit", "desk-empty"]),
+        (pages::AI_USAGE, &["cost", "chart"]),
+        (pages::TOOLBOX, &["pictures", "video", "empty", "options"]),
+        (pages::SETTINGS, &["behaviour", "smart"]),
+        (pages::SEARCH, &["launcher", "launcher-results", "chat", "notes"]),
+        (pages::HOME, &["update-welcome", "update-offer", "update-progress"]),
+    ] {
+        for mode in modes {
+            check(page, mode, "compact", "neon");
+        }
     }
 }

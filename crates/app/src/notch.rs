@@ -616,7 +616,8 @@ impl Notch {
             self.show_device_notice(notice);
         }
         let live = self.services.live(self.view.settings.show_media_activity);
-        if self.view.mode==Mode::Slim && self.view.settings.line_progress && (self.view.live.song.is_some() || live.song.is_some()) {
+        if self.view.mode == Mode::Slim && self.view.sizes.style == ClosedStyle::Line
+            && self.view.settings.line_progress && (self.view.live.song.is_some() || live.song.is_some()) {
             self.dirty=true;
         }
         // Cover images can arrive well after playback starts. Only a changed
@@ -1281,6 +1282,7 @@ impl Notch {
                         // at this instant, discard the inactive pages' resources.
                         if self.st.animating {
                             self.view.release_page_graphics();
+                            self.g.trim_inactive();
                             continue;
                         }
                         // Release real resources. Forcing Windows to empty the working

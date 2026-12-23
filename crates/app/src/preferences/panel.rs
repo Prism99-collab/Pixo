@@ -581,7 +581,7 @@ impl Form<'_, '_, '_> {
             self.label(rect(b.x + 28., b.y, b.w - 28., b.h), name, "", 182.);
             for (off, delta, icon) in [(185., -1, "\u{E70E}"), (151., 1, "\u{E70D}")] {
                 let dest = i.checked_add_signed(delta);
-                if let Some(dest) = dest.filter(|j| *j < order.len()) {
+                if let Some(dest) = dest.filter(|j| i != 0 && *j != 0 && *j < order.len()) {
                     if pixo_kit::circle_button(
                         self.ui,
                         self.th,

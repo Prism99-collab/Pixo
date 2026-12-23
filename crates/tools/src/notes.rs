@@ -15,12 +15,15 @@ use std::sync::{Arc, Mutex};
 /// A list saved by Pixo. `(items, unreadable)`: `unreadable` means the file is there but couldn't be understood
 /// (and has no good backup): it's kept as it is and must not be saved over this session. Blocks (a short read).
 pub(crate) fn load_list<T: serde::de::DeserializeOwned>(name: &str) -> (Vec<T>, bool) {
-    match store::load::<Vec<T>>(name) {
+    load_list_at(&pixo_core::paths::data(name))
+}
+
+fn load_list_at<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> (Vec<T>, bool) {
+    match store::load_path::<Vec<T>>(path) {
         Some(items) => (items, false),
         None => {
-            let path = pixo_core::paths::data(name);
             let blank = |b: Vec<u8>| b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b).iter().all(u8::is_ascii_whitespace);
-            (Vec::new(), path.exists() && !std::fs::read(&path).is_ok_and(blank))
+            (Vec::new(), path.exists() && !std::fs::read(path).is_ok_and(blank))
         }
     }
 }
@@ -569,8 +572,12 @@ pub struct Notes {
 impl Notes {
     /// Reads notes.json. BLOCKS for the read (milliseconds; up to half a second when another program holds the file).
     pub fn load(wake: Wake) -> Arc<Notes> {
-        let (notes, unreadable) = load_list::<Note>("notes.json");
-        Arc::new(Notes { state: Mutex::new(State { notes, unreadable, ..Default::default() }), io: Mutex::new(None), wake, file: pixo_core::paths::data("notes.json") })
+        Self::load_at(pixo_core::paths::data("notes.json"), wake)
+    }
+
+    fn load_at(file: PathBuf, wake: Wake) -> Arc<Notes> {
+        let (notes, unreadable) = load_list_at::<Note>(&file);
+        Arc::new(Notes { state: Mutex::new(State { notes, unreadable, ..Default::default() }), io: Mutex::new(None), wake, file })
     }
 
     pub fn unreadable(&self) -> bool { lock(&self.state).unreadable }
@@ -614,8 +621,19 @@ impl Notes {
     }
 
     /// Which note the editor shows (it's kept even while empty; the others are dropped when left empty). Instant.
-    pub fn set_open(&self, id: Option<&str>) {
-        lock(&self.state).open = id.map(str::to_string);
+    pub fn set_open(self: &Arc<Self>, id: Option<&str>) {
+        let mut s = lock(&self.state);
+        if s.open.as_deref() == id { return; }
+        let old = std::mem::replace(&mut s.open, id.map(str::to_string));
+        // A blank draft may already have autosaved. Leaving it must advance
+        // the revision even if the user never types another character.
+        if let Some(i) = old.and_then(|key| s.notes.iter().position(|n|
+            n.id == key && n.title.trim().is_empty() && n.body.trim().is_empty())) {
+            s.notes.remove(i);
+            s.edits += 1;
+            drop(s);
+            self.changed();
+        }
     }
 
     /// A new, empty note, open. Returns its id. Instant.
@@ -648,7 +666,10 @@ impl Notes {
     /// Typed into: the note follows at once and is saved half a second after the last edit. Instant.
     pub fn edit(self: &Arc<Self>, id: &str, title: &str, body: &str, now: i64) -> bool {
         self.change(id, |n| {
-            (n.title, n.body, n.updated) = (title.to_string(), body.to_string(), now);
+            // Reuse the allocations during live edits, especially for long bodies.
+            if n.title != title { title.clone_into(&mut n.title); }
+            if n.body != body { body.clone_into(&mut n.body); }
+            n.updated = now;
             Some(())
         })
         .is_some()
@@ -896,12 +917,12 @@ mod tests {
 
     #[test]
     fn store_round_trip() {
-        let _ = crate::test_dir("notes-store");
-        let file = pixo_core::paths::data("notes.json");
+        let dir = crate::test_dir("notes-store");
+        let file = dir.join("notes.json");
         let _ = std::fs::remove_file(&file);
         let woke = Arc::new(AtomicU64::new(0));
         let w = woke.clone();
-        let notes = Notes::load(Arc::new(move || {
+        let notes = Notes::load_at(file.clone(), Arc::new(move || {
             w.fetch_add(1, Ordering::Relaxed);
         }));
         assert!(notes.snapshot().notes.is_empty() && !notes.snapshot().unreadable);
@@ -915,9 +936,11 @@ mod tests {
         assert!(woke.load(Ordering::Relaxed) >= 5);
         let empty = notes.new_note(400); // open and empty: kept
         notes.flush();
-        let read = || Notes::load(pixo_core::no_wake()).snapshot().notes;
+        let read = || Notes::load_at(file.clone(), pixo_core::no_wake()).snapshot().notes;
         assert_eq!(read().len(), 4);
         notes.set_open(None);
+        notes.flush();
+        assert_eq!(read().len(), 3, "autosaved empty draft was removed on close");
         assert!(notes.set_body(&a, "first line\nsecond!", 500));
         notes.flush();
         let saved = read();
@@ -935,16 +958,22 @@ mod tests {
         }
         notes.flush();
         assert!(read().is_empty());
-        assert!(std::fs::read_to_string(pixo_core::paths::data("notes.json.daily")).unwrap().contains("buy milk"));
+        assert!(std::fs::read_to_string(dir.join("notes.json.daily")).unwrap().contains("buy milk"));
         // the background save lands by itself
         let d = notes.quick_note("later", 600);
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            let s = lock(&notes.state);
+            if s.edits == s.saved_edits { break; }
+            drop(s);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(read().iter().any(|n| n.id == d));
 
         // a file that can't be read is never saved over
         std::fs::write(&file, "[{\"Title\": 5").unwrap();
-        let _ = std::fs::remove_file(pixo_core::paths::data("notes.json.bak"));
-        let broken = Notes::load(pixo_core::no_wake());
+        let _ = std::fs::remove_file(dir.join("notes.json.bak"));
+        let broken = Notes::load_at(file.clone(), pixo_core::no_wake());
         assert!(broken.snapshot().unreadable);
         broken.quick_note("typed anyway", 700);
         broken.flush();
@@ -964,8 +993,8 @@ mod tests {
         assert_eq!(snippet_of(&note("T", "")), Snippet::Updated(1_795_369_620));
         assert_eq!(word_count(" one  two\nthree "), 3);
 
-        let _ = crate::test_dir("notes-search");
-        let notes = Notes::load(pixo_core::no_wake());
+        let file = crate::test_dir("notes-search").join("notes.json");
+        let notes = Notes::load_at(file, pixo_core::no_wake());
         let a = notes.new_note(1);
         notes.edit(&a, "Lisbon trip", "Book the FLIGHT", 1);
         let b = notes.quick_note("flight numbers for lisbon", 2);
@@ -1071,8 +1100,8 @@ mod tests {
         assert!(wants_auto_title(&note("", "one two three four five six")) && !wants_auto_title(&note("", "one two")) && !wants_auto_title(&note("T", "one two three four five six")));
         assert_eq!((next_tag(""), next_tag("work"), next_tag("ideas"), next_tag("odd")), ("work", "personal", "", "work"));
 
-        let _ = crate::test_dir("notes-ai");
-        let notes = Notes::load(pixo_core::no_wake());
+        let file = crate::test_dir("notes-ai").join("notes.json");
+        let notes = Notes::load_at(file, pixo_core::no_wake());
         let id = notes.quick_note("one two three four five six", 1);
         assert!(notes.begin_auto_title(&id) && !notes.begin_auto_title(&id), "asked once");
         assert_eq!(notes.finish_auto_title(&id, "\"Counting\""), Some("Counting".into()));

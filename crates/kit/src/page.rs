@@ -41,7 +41,9 @@ pub mod pages {
 
     /// The saved order made whole: every page once, unknown numbers dropped, new pages in their default place.
     pub fn order(saved: &[i32]) -> Vec<usize> {
+        // Normalize old saved orders too, before inserting any newly added pages.
         let mut out: Vec<usize> = Vec::with_capacity(COUNT);
+        out.push(HOME);
         for p in saved {
             let p = *p as usize;
             if p < COUNT && !out.contains(&p) {
@@ -179,7 +181,8 @@ mod tests {
         assert_eq!(order(&[]), DEFAULT_ORDER.to_vec());
         let o = order(&[5, 0, 99, 5, 13]);
         assert_eq!(o.len(), COUNT);
-        assert_eq!(&o[..2], &[5, 0]);
+        assert_eq!(o[0], HOME);
+        assert!(o.iter().position(|&p| p == 5) < o.iter().position(|&p| p == 13));
         let mut sorted = o.clone();
         sorted.sort();
         assert_eq!(sorted, (0..COUNT).collect::<Vec<_>>());

@@ -91,17 +91,23 @@ impl Summary {
     }
 }
 
+impl Summary {
+    pub fn add_entry(&mut self, row: &Entry) {
+        self.tokens = self.tokens.saturating_add(row.tokens);
+        match row.usd {
+            Some(value) => {
+                self.usd += value;
+                self.has_price = true;
+            }
+            None => self.missing = true,
+        }
+    }
+}
+
 pub fn sum<'a>(rows: impl IntoIterator<Item = &'a Entry>) -> Summary {
     let mut s = Summary::default();
     for row in rows {
-        s.tokens += row.tokens;
-        match row.usd {
-            Some(value) => {
-                s.usd += value;
-                s.has_price = true;
-            }
-            None => s.missing = true,
-        }
+        s.add_entry(row);
     }
     s
 }
