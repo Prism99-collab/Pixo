@@ -491,7 +491,7 @@ impl Page for SettingsPage {
         let track = rect(x - widths.iter().sum::<f32>() - 2.0, head.cy() - 12.0, widths.iter().sum::<f32>(), 24.0);
         let mut tx = track.x;
         let mut go_tab = pixo_kit::wheel_selection(ui, id("settings.tabs"), track, labels.len(), self.tab);
-        let tabs_motion = pixo_kit::TabStrip::new(id("settings.tabs"), track, self.tab);
+        let tabs_motion = pixo_kit::TabStrip::new(th, id("settings.tabs"), track, self.tab);
         for (i, label) in labels.iter().enumerate() {
             let cell = rect(tx, track.y, widths[i], 24.0);
             tx += widths[i];

@@ -1,4 +1,5 @@
 //! Subscription limits, pace and local model spend. Service reads start only on entry.
+mod cost;
 mod pace;
 use pixo_ai::{
     ledger::{self, Entry},
@@ -636,297 +637,6 @@ impl UsagePage {
         };
         pace::draw(ui, th, r, reading, w, reset, now, self.projection, history);
     }
-    fn cost(&mut self, ui: &mut Ui, cx: &Cx, r: Rect) {
-        let th = cx.th;
-        let mut keys = vec![None];
-        let mut names = vec!["All"];
-        for (i, (_, name)) in COST_PROVIDERS.iter().enumerate() {
-            if self.visible[i] {
-                keys.push(Some(i));
-                names.push(name)
-            }
-        }
-        let add = keys.len() <= 5 && !self.visible[..2].iter().all(|v| *v);
-        let width = if add { r.w - 32. } else { r.w };
-        if add {
-            let a = rect(r.right() - 26., r.y, 26., 25.);
-            let resp = circle_button(ui, th, id("usage-add"), a, "\u{E710}", 13.);
-            ui.tip(&resp, a, "Choose providers, including Claude and ChatGPT");
-            if resp.clicked {
-                self.choose = true;
-                pixo_sound::play("Tap");
-                ui.wake_in(0.);
-            }
-        }
-        let index = keys.iter().position(|v| *v == self.provider).unwrap_or(0);
-        self.provider = keys[index];
-        if names.len() > 5 {
-            names = keys
-                .iter()
-                .map(|k| {
-                    k.map_or("All", |i| {
-                        ["Claude", "GPT", "Gemini", "Groq", "Router", "Code"][i]
-                    })
-                })
-                .collect()
-        }
-        if let Some(i) = tab_segment(
-            ui,
-            th,
-            id("cost-provider"),
-            rect(r.x, r.y, width, 25.),
-            &names,
-            index,
-        ) {
-            self.provider = keys[i];
-            self.offset = 0;
-            pixo_sound::play("Tap");
-        }
-        let Some(data) = &self.rows else {
-            return empty(
-                ui,
-                cx,
-                rect(r.x, r.y + 30., r.w, r.h - 30.),
-                if self.rx.is_some() {
-                    "Reading local usage…"
-                } else {
-                    "Usage unavailable. Refresh to retry."
-                },
-            );
-        };
-        let day = today();
-        let key = (day, self.visible, self.provider);
-        if self.costs.as_ref().is_some_and(|c| c.key != key) {
-            self.costs = None;
-            self.offset = 0;
-        }
-        let costs = self.costs.get_or_insert_with(|| {
-            Box::new(Costs::build(data, day, self.visible, self.provider))
-        });
-        let width = (r.w - 88.) / 2.;
-        let periods = rect(r.x, r.y + 29., 2. * width + 5., 40.);
-        let period = pixo_kit::wheel_selection(ui, id("cost.periods"), periods, 2, usize::from(!self.daily));
-        let tabs_motion = pixo_kit::TabStrip::new(id("cost.periods"), periods, usize::from(!self.daily));
-        for (i, daily) in [true, false].into_iter().enumerate() {
-            let amount = if daily { &costs.days[6] } else { &costs.week };
-            let a = rect(r.x + i as f32 * (width + 5.), r.y + 29., width, 40.);
-            let resp = ui.interact(mix(id("cost-period"), i as u64), a);
-            let active = self.daily == daily;
-            let tint = pixo_kit::tab_tint(th, i);
-            let hover = ui.feedback(mix(id("cost-period-hover"), i as u64), &resp, 0.78);
-            if resp.hovered {
-                ui.cursor(pixo_ui::Cursor::Hand);
-            }
-            let color = if active { tint.mix(th.ink, 0.36) } else { th.dim.mix(tint, 0.25) };
-            tabs_motion.draw(ui, i, a, tint, hover);
-            let label = if daily { "Today" } else { "7 days" };
-            ui.cv.text(
-                label,
-                rect(a.x + 7., a.y + 2., a.w - 14., 14.),
-                &th.text(10.5).color(color).middle(),
-            );
-            let price = amount.amount();
-            let size = if price.len() > 10 || width < 117. {
-                13.
-            } else {
-                16.
-            };
-            ui.cv.text(
-                &price,
-                rect(a.x + 7., a.y + 15., a.w - 14., 23.),
-                &th.number(size).middle().trim(),
-            );
-            ui.tip(&resp, a, &format!("{price} · {} tokens", amount.tokens));
-            if resp.clicked || period == Some(i) {
-                self.daily = daily;
-                ui.animate();
-                self.chart = false;
-                self.offset = 0;
-                pixo_sound::play("Tap");
-            }
-        }
-        if capsule(
-            ui,
-            th,
-            id("cost-mode"),
-            rect(r.right() - 78., r.y + 34., 78., 30.),
-            if self.chart { "Models" } else { "Chart" },
-            Tone::Plain,
-        )
-        .clicked
-        {
-            self.chart = !self.chart;
-            self.daily = false;
-            self.offset = 0;
-            pixo_sound::play("Tap");
-        }
-        let a = rect(r.x, r.y + 73., r.w, r.h - 90.);
-        let models = &costs.models[self.daily as usize];
-        if models.is_empty() {
-            return empty(
-                ui,
-                cx,
-                a,
-                if self.daily {
-                    "No recorded tokens today. Try 7 days."
-                } else {
-                    "No local records this week. Web chats don’t report tokens here."
-                },
-            );
-        }
-        let total = if self.daily { &costs.days[6] } else { &costs.week };
-        if self.chart {
-            let days = &costs.days;
-            let value = |s: &ledger::Summary| {
-                if total.usd > 0. {
-                    s.usd
-                } else {
-                    s.tokens as f64
-                }
-            };
-            let max = days.iter().map(value).fold(0.001, f64::max);
-            let w = a.w / 7.;
-            for (i, d) in days.iter().enumerate() {
-                let b = rect(a.x + i as f32 * w, a.y, w, a.h);
-                let h = (value(d) / max) as f32 * (a.h - 33.).max(1.);
-                let date = ledger::day_text(day - 6 + i as i32);
-                let resp = ui.interact(mix(id("cost-day"), i as u64), b);
-                ui.tip(
-                    &resp,
-                    b,
-                    &format!("{date}   {}   {} tokens", d.amount(), d.tokens),
-                );
-                let label = if total.usd > 0. {
-                    d.amount()
-                } else {
-                    compact(d.tokens)
-                };
-                if value(d) > 0. {
-                    ui.cv.text(
-                        &label,
-                        rect(b.x, b.bottom() - 33. - h, w, 15.),
-                        &th.number(if label.len() > 7 { 9. } else { 10.5 })
-                            .middle()
-                            .center()
-                            .trim(),
-                    );
-                }
-                fill_shape(
-                    ui,
-                    th,
-                    rect(b.x + 9., b.bottom() - 18. - h, w - 18., h.max(1.)),
-                    4.,
-                    if i == 6 || resp.hovered {
-                        th.accent
-                    } else {
-                        th.accent.a(0.45)
-                    },
-                );
-                ui.cv.text(
-                    &date[5..],
-                    rect(b.x, b.bottom() - 17., w, 17.),
-                    &th.text_dim(10.5).middle().center(),
-                );
-            }
-        } else {
-            let wheel = ui.wheel_over(a);
-            let count = ((a.h / 24.).floor().max(1.) as usize).min(models.len());
-            self.offset = self
-                .offset
-                .saturating_add_signed((-wheel.clamp(-1., 1.).round()) as isize)
-                .min(models.len().saturating_sub(count));
-            let h = (a.h / count as f32).min(40.);
-            for (i, item) in
-                models.iter().skip(self.offset).take(count).enumerate()
-            {
-                let b = rect(a.x, a.y + h * i as f32, a.w, h);
-                let resp = ui.interact(mix(id("cost-model"), i as u64), b);
-                let Entry { provider, model, .. } = &data[item.index];
-                let summary = &item.summary;
-                let [input, output, cached, writes] = item.breakdown;
-                ui.tip(
-                    &resp,
-                    b,
-                    &format!(
-                        "{provider} · {model} · {} tokens\n{} input · {} output · {} cached · {} writes",
-                        summary.tokens,
-                        input,
-                        output,
-                        cached,
-                        writes
-                    ),
-                );
-                if resp.hovered {
-                    pixo_kit::faded_surface(ui, b, th.ink, 0.075, false)
-                }
-                let frac = if total.usd > 0. {
-                    summary.usd / total.usd
-                } else {
-                    summary.tokens as f64 / total.tokens.max(1) as f64
-                };
-                let index = COST_PROVIDERS
-                    .iter()
-                    .position(|(key, _)| *key == provider.as_str())
-                    .unwrap_or(0);
-                let tint = provider_color(th, index);
-                let line = h - 6.;
-                let model_w = b.w - 176.;
-                ui.cv.fill_circle(pt(b.x + 6., b.y + line * 0.5), 3., tint);
-                ui.cv.text(
-                    model,
-                    rect(b.x + 15., b.y, model_w - 17., line),
-                    &th.title(11.5).middle().trim(),
-                );
-                ui.cv.text(
-                    &format!("{} tokens", compact(summary.tokens)),
-                    rect(b.right() - 175., b.y, 81., line),
-                    &th.text_dim(10.5).middle().right().trim(),
-                );
-                ui.cv.text(
-                    &summary.amount(),
-                    rect(b.right() - 91., b.y, 84., line),
-                    &th.number(12.).middle().right().trim(),
-                );
-                let bar = rect(b.x + 3., b.bottom() - 5., b.w - 10., 3.);
-                ui.cv.fill_rrect(bar, 1.5, th.track);
-                if frac > 0. {
-                    ui.cv.fill_rrect(
-                        Rect {
-                            w: bar.w * frac.clamp(0., 1.) as f32,
-                            ..bar
-                        },
-                        1.5,
-                        tint,
-                    );
-                }
-            }
-            if models.len() > count {
-                let unit = a.h / models.len() as f32;
-                fill_shape(
-                    ui,
-                    th,
-                    rect(
-                        a.right() - 2.,
-                        a.y + unit * self.offset as f32,
-                        2.,
-                        unit * count as f32,
-                    ),
-                    1.,
-                    th.accent,
-                )
-            }
-        }
-        let note = if total.missing {
-            "Some prices unknown · ≥ shows the known cost"
-        } else {
-            "Local usage · API equivalent, not a subscription bill"
-        };
-        ui.cv.text(
-            note,
-            rect(r.x, r.bottom() - 17., r.w, 17.),
-            &th.text_dim(10.5).middle().center().trim(),
-        );
-    }
 }
 // Model indices refer to the current immutable ledger. A new snapshot drops
 // this cache before replacing its rows. Scrolling never sorts or scans the ledger.
@@ -976,10 +686,16 @@ impl Costs {
                 list.extend(item);
             }
         }
-        for list in &mut models {
+        // Sort by the same metric as the visible shares. Yesterday's missing
+        // rate should not change the order of a fully priced Today view.
+        for (list, total) in models.iter_mut().zip([&week, &days[6]]) {
             list.sort_by(|a, b| {
-                b.summary.usd.total_cmp(&a.summary.usd)
-                    .then_with(|| b.summary.tokens.cmp(&a.summary.tokens))
+                let by_tokens = b.summary.tokens.cmp(&a.summary.tokens);
+                if total.missing || total.usd <= 0. {
+                    by_tokens
+                } else {
+                    b.summary.usd.total_cmp(&a.summary.usd).then(by_tokens)
+                }
             });
         }
         Self { key: (day, visible, provider), days, week, models }
@@ -1181,6 +897,17 @@ mod tests {
         let single = Costs::build(&rows, 10, [true; 6], Some(1));
         assert_eq!(single.models[0][0].index, 2);
         assert!(Costs::build(&rows, 10, [false; 6], Some(1)).models[0].is_empty());
+    }
+
+    #[test]
+    fn cost_order_follows_the_metric_for_each_period() {
+        let rows = [("A", 9, None, 90), ("A", 10, Some(0.5), 50), ("B", 10, Some(1.), 20)]
+            .map(|(model, day, usd, tokens)| Entry {
+                provider: "claude".into(), model: model.into(), day, usd, tokens, ..Default::default()
+            });
+        let costs = Costs::build(&rows, 10, [true; 6], None);
+        assert_eq!(rows[costs.models[0][0].index].model, "A");
+        assert_eq!(rows[costs.models[1][0].index].model, "B");
     }
 
     #[test]

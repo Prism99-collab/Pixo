@@ -540,7 +540,7 @@ impl Theme {
             }
             "neon" => Theme {
                 family: Family::Cut,
-                body: v(&[stop(0.0, NEON_NIGHT), stop(1.0, rgb(0x04101A))]),
+                body: v(&[stop(0.0, NEON_NIGHT), stop(0.48, rgb(0x05091A)), stop(1.0, rgb(0x040E1B))]),
                 top: NEON_NIGHT,
                 rim: NEON_CYAN,
                 rim_idle: 0.45,

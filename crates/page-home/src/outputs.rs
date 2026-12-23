@@ -68,7 +68,7 @@ impl HomePage {
         let mut x = area.x + 6.0;
         let strip = rect(x, area.y + 2., area.w - 12., 24.);
         let wheel = pixo_kit::wheel_selection(ui, id("home.out.tabs"), strip, tabs.len(), self.dev_tab as usize);
-        let tabs_motion = pixo_kit::TabStrip::new(id("home.out.tabs"), strip, self.dev_tab as usize);
+        let tabs_motion = pixo_kit::TabStrip::new(th, id("home.out.tabs"), strip, self.dev_tab as usize);
         for (i, (glyph, name)) in tabs.iter().enumerate() {
             let label = t(name);
             let st = th.text(11.5).middle();

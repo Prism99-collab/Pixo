@@ -20,6 +20,7 @@ pub(super) fn background(ui: &mut Ui, th: &Theme, r: Rect, rail: f32) {
         .fill_rect(rect(0., 0., rail, r.h), Color::BLACK.a(0.24));
     ui.cv
         .fill_rect(rect(rail - 1., 0., 1., r.h), th.ink.a(0.07));
+    crate::ambient::neon_header(ui, th, rect(0., 0., rail, 60.), 1.);
     let mark = rect(18., 17., 31., 31.);
     fill_shape(ui, th, mark, 9., th.accent);
     for dx in [-4., 4.] {

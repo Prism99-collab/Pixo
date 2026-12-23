@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.4.2] — 2026-12-23
+
+### Neon
+
+The Japanese rain stays brighter at the edges and fades behind the text. Tabs are easier to tell apart, and a brief split of color follows you from page to page. Turn on reduced motion to skip the effect.
+
+### AI usage
+
+Open **AI usage → Cost** to see today’s estimate or the last seven days. Choose a provider to compare models, or select **Chart** for a day-by-day view.
+
+If a price is missing, Pixo shows the known minimum when available and compares token counts instead. The estimate covers local usage at API rates and excludes subscriptions.
+
 ## [3.4.1] — 2026-12-23
 
 ### Flow

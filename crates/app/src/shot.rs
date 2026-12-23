@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -243,6 +243,18 @@ fn page_layouts_and_subviews() {
                 });
             }
         }
+        if mode == "cost" && theme == "neon" {
+            // Exercise the header and marker when a swipe reverses in flight.
+            for frame in 3..20 {
+                if frame == 3 { assert!(view.go_page(pages::FLOW)); }
+                if frame == 9 { assert!(view.go_page(pages::AI_USAGE)); }
+                state.reduce_motion = frame == 19;
+                let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, frame as f64 / 60.);
+                view.draw(&mut ui, win);
+                off.end(&g, ui.end()).unwrap();
+                input.end_frame();
+            }
+        }
     };
     for page in 0..pages::NAMES.len() {
         for ((key, _, _), theme) in pixo_page_settings::shape_prefs::PANEL_SIZES
@@ -255,6 +267,7 @@ fn page_layouts_and_subviews() {
     for (page, modes) in [
         (pages::FLOW, &["flow-chats", "flow-activity", "flow-projects", "flow-inbox"][..]),
         (pages::DOWNLOADS, &["download-preview", "download-error"][..]),
+        (pages::AI_USAGE, &["cost", "chart"][..]),
     ] {
         for mode in modes {
             for (key, _, _) in pixo_page_settings::shape_prefs::PANEL_SIZES {
@@ -265,7 +278,6 @@ fn page_layouts_and_subviews() {
     for (page, modes) in [
         (pages::HARDWARE, &["apps", "alerts", "overlay"][..]),
         (pages::DESKS, &["desk-edit", "desk-empty"]),
-        (pages::AI_USAGE, &["cost", "chart"]),
         (pages::TOOLBOX, &["pictures", "video", "empty", "options"]),
         (pages::SETTINGS, &["behaviour", "smart"]),
         (pages::SEARCH, &["launcher", "launcher-results", "chat", "notes"]),

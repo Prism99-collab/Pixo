@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/ui", "crates/core", "crates/kit", "crates/osd", "crates/page-hardware", "crates/page-settings", "crates/page-home", "crates/page-music", "crates/audio", "crates/media", "crates/sound", "crates/hw", "crates/power", "crates/notify", "crates/search", "crates/tools", "crates/ai", "crates/docs", "crates/page-terminal", "crates/page-converter", "crates/page-weather", "crates/page-clipboard", "crates/page-toolbox", "crates/page-downloads", "crates/page-calls", "crates/page-flow", "crates/page-desks", "crates/page-usage", "crates/app"]
 
 [workspace.package]
-version = "3.4.1"
+version = "3.4.2"
 edition = "2021"
 authors = ["Prism"]
 license = "LicenseRef-PolyForm-Strict-1.0.0"

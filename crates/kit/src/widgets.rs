@@ -241,9 +241,23 @@ pub fn segment_track(ui: &mut Ui, th: &Theme, _r: Rect, lit: Rect) {
     let tint = selected_tint(th);
     let tile = lit.inset_xy(1.75, 1.5);
     if tile.w <= 0. || tile.h <= 0. { return; }
-    tab_surface(ui, tile, tint, 1., 0.);
+    tab_surface(ui, tile, tint, 1., 0., th.is_neon());
     let w = (tile.w * 0.36).min(36.);
-    ui.cv.fill_rrect(rect(tile.cx() - w * 0.5, tile.bottom() - 1.4, w, 1.8), 0.9, tint.mix(Color::WHITE, 0.32));
+    tab_marker(ui, tile.cx() - w * 0.5, tile.bottom() - 1.4, w, tint, th.is_neon());
+}
+
+// The short cuts are part of the sliding marker. No extra animation clock.
+fn tab_marker(ui: &mut Ui, x: f32, y: f32, w: f32, tint: Color, neon: bool) {
+    let light = tint.mix(Color::WHITE, 0.32);
+    if !neon || w < 16. {
+        ui.cv.fill_rrect(rect(x, y, w, 1.8), 0.9, light);
+        return;
+    }
+    ui.cv.fill_rect(rect(x, y, w - 8., 1.8), light);
+    for dx in [6., 2.5] {
+        ui.cv.line(pt(x + w - dx, y + 2.), pt(x + w - dx + 1.3, y - 0.3),
+            light, &pixo_ui::Stroke::new(1.7));
+    }
 }
 
 /// Keep a stable accent per slot, including when a translated label changes.
@@ -255,8 +269,9 @@ pub fn tab_tint(th: &Theme, index: usize) -> Color {
     let slot = index % 6;
     if th.is_neon() && th.pills.is_none() {
         match slot {
+            0 => return base,
             1 => return NEON_CYAN,
-            2 => return NEON_YELLOW,
+            2 => return pixo_ui::rgb(0xff599b),
             _ => {}
         }
     }
@@ -268,14 +283,15 @@ pub fn tab_tint(th: &Theme, index: usize) -> Color {
 /// Keep the labels and hit targets stationary. Crossfade the two surfaces
 /// while a single accent travels between them, even across uneven tabs.
 pub struct TabStrip {
+    neon: bool,
     key: Id,
     track: Rect,
     selected: usize,
 }
 
 impl TabStrip {
-    pub fn new(key: Id, track: Rect, selected: usize) -> Self {
-        Self { key, track, selected }
+    pub fn new(th: &Theme, key: Id, track: Rect, selected: usize) -> Self {
+        Self { neon: th.is_neon(), key, track, selected }
     }
 
     pub fn draw(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32) {
@@ -293,11 +309,11 @@ impl TabStrip {
         let level = ui.spring_fine(key, if on { 1. } else { 0. }, 0.16, 1.).clamp(0., 1.);
         let tile = cell.inset_xy(1.75, 1.5);
         if tile.w <= 0. || tile.h <= 0. { return; }
-        tab_surface(ui, tile, tint, level, hover);
+        tab_surface(ui, tile, tint, level, hover, self.neon);
         if on {
             let (x, w) = self.indicator(ui, tile);
             let y = if above { tile.y - 0.4 } else { tile.bottom() - 1.4 };
-            ui.cv.fill_rrect(rect(x, y, w, 1.8), 0.9, tint.mix(Color::WHITE, 0.32));
+            tab_marker(ui, x, y, w, tint, self.neon);
         }
     }
 
@@ -314,9 +330,9 @@ impl TabStrip {
     }
 }
 
-fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32) {
+fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32, neon: bool) {
     let hot = hover.clamp(0., 1.);
-    let radius = 5.0_f32.min(tile.h * 0.26);
+    let radius = (if neon { 3.5_f32 } else { 5. }).min(tile.h * 0.26);
     let fill = 0.076 + hot * 0.09;
     let line = 0.19 + hot * 0.18;
     let edge = tint.mix(Color::WHITE, 0.32);
@@ -330,6 +346,11 @@ fn tab_accents_follow_theme_and_keep_mono_neutral() {
     let mut colors = std::collections::HashSet::new();
     for slot in 0..6 {
         assert!(colors.insert(tab_tint(&th, slot).to_hex()));
+    }
+    let neon = Theme::for_key("neon", 12);
+    colors.clear();
+    for slot in 0..6 {
+        assert!(colors.insert(tab_tint(&neon, slot).to_hex()));
     }
     let mono = Theme::for_key("mono", 12);
     assert!((0..6).all(|i| tab_tint(&mono, i).to_hsv().1 < 0.01));
@@ -345,7 +366,7 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
     let n = labels.len().max(1);
     let w = r.w / n as f32;
     let selected = selected.min(n - 1);
-    let strip = TabStrip::new(id, r, selected);
+    let strip = TabStrip::new(th, id, r, selected);
     let mut picked = None;
     for (i, label) in labels.iter().enumerate() {
         let cell = rect(r.x + i as f32 * w, r.y, w, r.h);
@@ -538,7 +559,7 @@ fn segment_stays_in_track_and_reduced_motion_stops_it_immediately() {
         let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 / 60.);
         let track = rect(12., 0., 216., 24.);
         let selected = match frame { 0 | 3 | 39 => 0, _ => 2 };
-        let strip = TabStrip::new(1, track, selected);
+        let strip = TabStrip::new(&Theme::for_key("neon", 12), 1, track, selected);
         let tile = rect(track.x + selected as f32 * 72., 0., 72., 24.);
         let (left, w) = strip.indicator(&mut ui, tile);
         assert!(left >= track.x && left + w <= track.right());

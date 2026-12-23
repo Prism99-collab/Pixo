@@ -847,6 +847,7 @@ impl View {
             }
         }
         // ── status line: the clock, the page's name, the battery
+        crate::ambient::neon_header(ui, &self.th, rect(panel.x, panel.y, panel.w, STATUS_H), self.page_progress.value);
         let status = rect(panel.x + 24.0, panel.y, panel.w - 48.0, STATUS_H);
         let clock = format!("{:02}:{:02}", now.hour, now.minute);
         ui.wake_in(60.0 - now.second as f64 + 0.05);
@@ -989,6 +990,17 @@ impl View {
             let width = (dot_w - 2.).min(30.);
             let lit = rect(center - width * 0.5, row.cy() - 8.5, width, 17.);
             let tint = accent.mix(self.th.ink, 0.25);
+            if neon && !ui.st.reduce_motion {
+                // A tiny split in the travelling underline, never in the icon itself.
+                let shift = ((pos - end) * dot_w * 0.4).clamp(-4., 4.);
+                let alpha = shift.abs() * 0.13;
+                if alpha > 0.01 {
+                    ui.cv.fill_rect(rect(center - width * 0.3 + shift, lit.bottom() - 2., width * 0.6, 1.),
+                        self.th.rim.a(alpha));
+                    ui.cv.fill_rect(rect(center - width * 0.3 - shift, lit.bottom(), width * 0.6, 1.),
+                        pixo_ui::rgb(0xff398d).a(alpha));
+                }
+            }
             ui.cv.fill_rrect(lit, 4., tint.a(0.21));
             ui.cv.fill_rrect(rect(center - width * 0.3, lit.bottom() - 1., width * 0.6, 1.7), 0.85, tint);
         }

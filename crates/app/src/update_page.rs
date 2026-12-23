@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E8B7}",
-        "Pick up where you left off",
-        "Flow puts recent files, projects and unread chats together.",
+        "\u{E790}",
+        "A new look for Neon",
+        "Softer rain and a flash of color as you switch pages.",
     ),
     (
-        "\u{E896}",
-        "Check a download",
-        "Click a thumbnail to preview a file or fix a broken link.",
+        "\u{E9D9}",
+        "Compare AI costs",
+        "See each model’s share of the total in AI usage.",
     ),
     (
-        "\u{E8D6}",
-        "Better song matches",
-        "Spotify links now match more titles and artist credits.",
+        "\u{E9D2}",
+        "Your week at a glance",
+        "Open Chart to compare the last seven days.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.4.1",
+        VERSION, "3.4.2",
         "Refresh the three welcome highlights before shipping"
     );
 }

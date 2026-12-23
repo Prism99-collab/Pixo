@@ -13,7 +13,7 @@ fn palette(th: &Theme) -> Option<(Color, Color, usize)> {
         "abyss" => (rgb(0x39efce), rgb(0x80caff), 38),
         "g6" => (th.signature, rgb(0xffae67), 31),
         "coffee" => (th.accent, rgb(0xffcf95), 26),
-        "neon" => (rgb(0x00ebff), rgb(0xff2782), 18),
+        "neon" => (rgb(0x00ebff), rgb(0xff2782), 16),
         _ => return None,
     })
 }
@@ -108,7 +108,7 @@ pub fn draw(
     let strength = match th.key {
         "original" | "minimal" => 0.055,
         "liquid" | "g6" => 0.19,
-        "neon" => 0.12,
+        "neon" => 0.155,
         _ => 0.14,
     };
     ui.cv.fill_ellipse(
@@ -163,7 +163,8 @@ pub fn draw(
         } else {
             b
         };
-        let alpha = amount * (if edge { 0.77 } else { 0.40 }) * (0.78 + 0.22 * wave);
+        let alpha = amount * (if edge { 0.77 } else if neon { 0.24 } else { 0.40 })
+            * (0.78 + 0.22 * wave);
         let size = 0.85 + depth * 0.31;
         match motif {
             "Stars" => ui.cv.fill_path(
@@ -298,6 +299,50 @@ pub fn draw(
     }
 }
 
+// The two traces sit in the gap below the status row, behind the content.
+// Use the page spring directly: no idle timer, no sampling the screen and
+// no movement of text or hit targets when a swipe is interrupted.
+fn split_strength(progress: f32, reduced: bool) -> f32 {
+    if reduced || progress <= 0.04 || progress >= 0.8 { return 0.; }
+    let pulse = (1. - (progress - 0.42).abs() / 0.38).max(0.);
+    pulse * pulse * (3. - 2. * pulse)
+}
+
+pub(super) fn neon_header(ui: &mut Ui, th: &Theme, bar: Rect, progress: f32) {
+    if !th.is_neon() || bar.w < 120. { return; }
+    let split = split_strength(progress, ui.st.reduce_motion);
+    let y = bar.bottom() - 3.5;
+    let length = (bar.w * 0.27).min(126.);
+    let fine = Stroke::new(1.);
+    let edge = th.rim;
+    let warm = rgb(0xff398d);
+    for (x, dir, tint, echo) in [(bar.x, 1., edge, warm), (bar.right(), -1., warm, edge)] {
+        let at = |dx: f32, dy: f32| pt(x + dir * dx, y + dy);
+        ui.cv.line(at(2., -3.), at(17., -3.), tint.a(0.58), &fine);
+        ui.cv.line(at(17., -3.), at(20., 0.), tint.a(0.48), &fine);
+        ui.cv.line(at(20., 0.), at(length, 0.), tint.a(0.28), &fine);
+        for (d, opacity) in [(4., 0.63), (8., 0.37), (12., 0.20)] {
+            ui.cv.line(at(length + d, 1.), at(length + d + 2., -2.),
+                th.accent.a(opacity), &Stroke::new(1.7));
+        }
+        if split > 0.001 {
+            let dx = 5. * split;
+            ui.cv.line(at(20. + dx, 1.5), at(46. + dx, 1.5), echo.a(0.52 * split), &fine);
+            ui.cv.line(at(length - 24. - dx, -1.5), at(length - dx, -1.5),
+                tint.a(0.7 * split), &fine);
+        }
+    }
+}
+
+#[test]
+fn neon_split_stays_inside_the_transition_and_obeys_reduced_motion() {
+    for p in [-0.1, 0., 0.04, 0.8, 1., 1.1] {
+        assert_eq!(split_strength(p, false), 0.);
+    }
+    assert_eq!(split_strength(0.42, false), 1.);
+    assert_eq!(split_strength(0.42, true), 0.);
+}
+
 fn rain(ui: &mut Ui, r: Rect, t: f64, cyan: Color, pink: Color, amount: f32) {
     // A fixed vocabulary keeps DirectWrite's layout cache bounded, with one
     // changing head per column and softer Japanese characters behind it.
@@ -313,7 +358,9 @@ fn rain(ui: &mut Ui, r: Rect, t: f64, cyan: Color, pink: Color, amount: f32) {
         let x = r.x + 8. + (r.w - 16.) * i as f32 / 17.;
         let head = r.y - 6. + cycle(t, i, speed) * (r.h + 106.);
         let tint = if i % 5 == 2 { pink } else { cyan };
-        let alpha = amount * if edge { 0.78 } else { 0.25 + 0.05 * depth };
+        // Keep the rain luminous at the margins and quiet under the text.
+        let margin = i <= 2 || i >= 15;
+        let alpha = amount * if edge { 0.72 } else if margin { 0.36 } else { 0.14 + 0.04 * depth };
         for j in 0..(6 + i % 4) {
             let y = head - (glyph_size + 1.) * j as f32;
             if y < r.y - 7. || y > r.bottom() + 7. {

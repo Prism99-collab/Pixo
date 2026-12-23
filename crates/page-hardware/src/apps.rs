@@ -44,7 +44,7 @@ impl HardwarePage {
         ];
         let sort_bar = rect(r.x, r.y, 332., 27.);
         let wheel = pixo_kit::wheel_selection(ui, id("hw.sort.tabs"), sort_bar, 3, st.sort);
-        let tabs_motion = pixo_kit::TabStrip::new(id("hw.sort.tabs"), sort_bar, st.sort);
+        let tabs_motion = pixo_kit::TabStrip::new(th, id("hw.sort.tabs"), sort_bar, st.sort);
         for (by, label) in ["CPU", "GPU", "RAM"].iter().enumerate() {
             let rr = rect(r.x + by as f32 * 112., r.y, 108., 27.);
             let b = ui.interact(mix(id("hw.sort"), by as u64), rr);
