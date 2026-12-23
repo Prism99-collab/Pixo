@@ -134,6 +134,8 @@ pub trait Page {
     /// A nested horizontal scroller gets first use of swipes inside its bounds.
     fn horizontal_region(&self, _page: Rect) -> Option<Rect> { None }
 
+    /// Review one failed job, without retrying it or opening a downloaded file.
+    fn show_download_issue(&mut self, _id: u64) -> bool { false }
     /// Focus a reply only for this exact, still available history record.
     fn open_reply(&mut self, _entry_id: &str) -> bool { false }
     /// Enter the transient keyboard launcher without changing the saved search tab.

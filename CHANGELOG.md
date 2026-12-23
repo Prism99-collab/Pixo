@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.4.1] — 2026-12-23
+
+### Flow
+
+Open **Resume** to pick up a recent file, jump into a project or catch up on unread chats. Choose **Activity** for the seven-day chart. You can pin a project from the list and see how many items are in it.
+
+Opening Chats keeps unread conversations marked until you open them. This count belongs to the current Flow session. It leaves the read status in your other apps alone.
+
+### Downloads
+
+- See how much has transferred, the current speed and the time left when available.
+- Click a thumbnail to preview a file. If a link expires, open the failed download to edit the link or try again.
+- A failed download notification takes you straight to that job. Artwork and media details load separately so the next download can start sooner.
+
+### Music and performance
+
+- Spotify links recognize more spellings and featured artists. Long playlists show how many entries Spotify made available. Pixo looks for matching public recordings and lets you choose a version if an exact match is missing.
+- Scrolling past files cancels unnecessary icon lookups. Text and image caches hold less old data, and clicks and page slides start more smoothly after a delayed frame.
+
 ## [3.1.0] — 2026-12-23
 
 ### Put your pages in order

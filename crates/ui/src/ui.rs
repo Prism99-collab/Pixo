@@ -180,6 +180,7 @@ impl Scroll {
         if delta != 0. && (delta * (self.target - self.y) < 0. || delta * self.spring.velocity < 0.) {
             self.jump(self.y);
         }
+        let dt = interaction_delta(dt, delta != 0. && self.y == self.target);
         self.go(self.target + delta);
         if reduced {
             self.jump(self.target);
@@ -343,16 +344,21 @@ impl UiState {
     /// Drops motion state of widgets that haven't been drawn for a while.
     fn collect(&mut self) {
         let now = self.frame;
-        self.springs.retain(|_, k| now - k.used < 600);
-        self.tweens.retain(|_, k| now - k.used < 600);
-        self.flags.retain(|_, k| now - k.used < 600);
+        // Give back unusually large buckets after a list/search session.
+        // Leave ordinary allocations warm for the next page switch.
+        fn prune<T>(map: &mut HashMap<Id, Kept<T>>, now: u64, age: u64) {
+            map.retain(|_, k| now - k.used < age);
+            if map.capacity() > map.len().max(128) * 3 {
+                map.shrink_to(128);
+            }
+        }
+        prune(&mut self.springs, now, 600);
+        prune(&mut self.tweens, now, 600);
+        prune(&mut self.flags, now, 600);
         // Preserve ordinary page positions. Long sessions can also create
         // one-off scroll areas for individual files, conversations and notes.
         if self.scrolls.len() > 128 {
-            self.scrolls.retain(|_, k| now - k.used < 3600);
-            if self.scrolls.capacity() > self.scrolls.len().max(128) * 3 {
-                self.scrolls.shrink_to(128);
-            }
+            prune(&mut self.scrolls, now, 3600);
         }
     }
 
@@ -401,6 +407,12 @@ pub struct Ui<'a, 'g> {
 // after a stall, and never apply time spent idle to a new interaction.
 fn frame_delta(animating: bool, elapsed: f32) -> f32 {
     if animating { elapsed.clamp(1. / 400., 1. / 15.) } else { 1. / 120. }
+}
+
+/// A delayed repaint predates a newly received input. Don't let it consume
+/// most of the first click, slide or scroll. In-flight motion keeps real time.
+pub fn interaction_delta(dt: f32, starting: bool) -> f32 {
+    if starting { dt.min(1. / 60.) } else { dt }
 }
 
 impl<'a, 'g> Ui<'a, 'g> {
@@ -734,11 +746,13 @@ impl<'a, 'g> Ui<'a, 'g> {
             s.snap(target);
             return target;
         }
+        let mut dt = st.dt;
         if s.target != target {
+            dt = interaction_delta(dt, s.value == s.target && s.velocity == 0.);
             configure(s);
             s.target = target;
         }
-        let settled = if fine { s.step_fine(st.dt) } else { s.step(st.dt) };
+        let settled = if fine { s.step_fine(dt) } else { s.step(dt) };
         if !settled {
             st.animating = true;
         }
@@ -797,12 +811,13 @@ impl<'a, 'g> Ui<'a, 'g> {
             k.v = Tween::rest(target);
             return target;
         }
+        let dt = interaction_delta(st.dt, k.v.to != target && k.v.done());
         if fresh {
             k.v.go_after(target, seconds, delay, ease);
         } else {
             k.v.go(target, seconds, ease);
         }
-        if !k.v.step(st.dt) {
+        if !k.v.step(dt) {
             st.animating = true;
         }
         k.v.value()
@@ -954,6 +969,46 @@ mod tests {
             if frame == 19 { assert!(!ui.st.animating); }
             surface.end(&gfx, ui.end()).unwrap();
         }
+    }
+
+    #[test]
+    fn delayed_repaint_preserves_first_input_frame_and_running_motion() {
+        crate::win::init_com();
+        let gfx = crate::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(24, 24, 1.).unwrap();
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        let mut scroll = Scroll { content: 600., viewport: 150., ..Default::default() };
+        for frame in 0..3 {
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 * 0.06);
+            let t = ui.tween(1, if frame == 0 { 0. } else { 1. }, 0.1, Ease::Linear);
+            let press = ui.feedback(2, &Response { held: frame > 0, ..Default::default() }, 0.6);
+            scroll.advance(if frame == 1 { -1. } else { 0. }, ui.st.dt, false);
+            if frame == 1 {
+                assert!((t - 1. / 6.).abs() < 0.001);
+                assert!(press > 0. && press < 0.7);
+                assert!(scroll.y > 0. && scroll.y < 10.);
+            } else if frame == 2 {
+                assert!((t - (1. / 6. + 0.6)).abs() < 0.001);
+                assert!(press > 0.98);
+                assert!(scroll.y > 28.);
+            }
+            ui.animate();
+            surface.end(&gfx, ui.end()).unwrap();
+        }
+    }
+
+    #[test]
+    fn motion_storage_shrinks_when_a_large_list_is_gone() {
+        let mut st = UiState::default();
+        for i in 1..=512 { st.tweens.insert(i, Kept { v: Tween::rest(1.), used: 1 }); }
+        let peak = st.tweens.capacity();
+        st.tweens.get_mut(&1).unwrap().used = 999;
+        st.frame = 1000;
+        st.collect();
+        assert_eq!(st.tweens.len(), 1);
+        assert_eq!(st.tweens[&1].v.value(), 1.);
+        assert!(st.tweens.capacity() < peak / 2);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The six ways to save a link. Grab owns the queue and the persisted history.
 mod folder;
+mod inspector;
 mod list;
 mod previews;
 mod sources;
@@ -76,6 +77,8 @@ pub struct DownloadsPage {
     hint: sources::Hint,
     sources: Option<sources::Picker>,
     draft: String,
+    inspect: Option<u64>,
+    repair: Option<String>,
     typing: bool,
     focus_reset: bool,
     visible: bool,
@@ -109,6 +112,8 @@ impl DownloadsPage {
             hint: sources::Hint::default(),
             sources: None,
             draft: String::new(),
+            inspect: None,
+            repair: None,
             typing: false,
             focus_reset: false,
             visible: false,
@@ -129,6 +134,9 @@ impl DownloadsPage {
         }
     }
     pub fn sample() -> Self {
+        Self::sample_view("")
+    }
+    pub fn sample_view(view: &str) -> Self {
         let state = State {
             done: 43_500_000,
             total: 75_000_000,
@@ -149,6 +157,8 @@ impl DownloadsPage {
             Job {
                 id: 2,
                 title: "Midnight Drive.mp3".into(),
+                file: r"C:\Downloads\Midnight Drive.mp3".into(),
+                url: "https://soundcloud.com/example/midnight-drive".into(),
                 kind: Kind::Audio,
                 status: Status::Done,
                 duration: 215.,
@@ -158,12 +168,14 @@ impl DownloadsPage {
             Job {
                 id: 3,
                 title: "Travel guide.pdf".into(),
+                url: "https://example.org/guide.pdf".into(),
+                error: "This link has expired. Get a new link from the site and try again.".into(),
                 kind: Kind::Page,
-                status: Status::Stopped,
+                status: Status::Failed,
                 ..Default::default()
             },
         ];
-        Self::build(
+        let mut page = Self::build(
             pixo_core::no_wake(),
             None,
             Snapshot {
@@ -174,7 +186,14 @@ impl DownloadsPage {
                 bytes: 43_500_000.,
                 share: Some(0.58),
             },
-        )
+        );
+        page.samples.insert(1, [1.2, 1.7, 2.9, 2.3, 4.2, 3.9, 4.5, 3.8, 4.2, 4.5].map(|v| v * 1_000_000.).into());
+        page.inspect = match view {
+            "download-preview" => Some(2),
+            "download-error" => Some(3),
+            _ => None,
+        };
+        page
     }
     // A delayed-render clipboard can wait on another process. Only one read
     // may run at a time, even if the page is closed and reopened meanwhile.
@@ -212,7 +231,7 @@ impl DownloadsPage {
             return;
         }
         self.typing = on;
-        if !on && ui.st.focus == id("dl.url") {
+        if !on && (ui.st.focus == id("dl.url") || ui.st.focus == id("dl.repair")) {
             ui.set_focus(0);
         }
         cx.cmds.push(Cmd::WantKeyboard(on));
@@ -330,9 +349,10 @@ impl DownloadsPage {
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
+        ui.cv.text("\u{E8B7}", rect(folder.x, folder.y, 20., folder.h), &pixo_ui::TextStyle::icon(11., th.dim));
         ui.cv.text(
-            &t("Saves to {0}").replace("{0}", &name),
-            folder.inset_xy(5., 0.),
+            &name,
+            folder.margin(23., 0., 4., 0.),
             &th.text_dim(10.5).middle().trim(),
         );
         ui.tip(
@@ -355,13 +375,12 @@ impl DownloadsPage {
             });
         }
         if self.snap.running > 0 {
-            let summary = if self.snap.bytes <= 0. && self.snap.speed <= 0. {
-                pixo_core::loc::fmt("{0} downloading", &[&self.snap.running])
-            } else if self.snap.speed <= 0. {
-                grab::size_text(self.snap.bytes)
-            } else {
-                format!("{}  ·  {}/s", grab::size_text(self.snap.bytes), grab::size_text(self.snap.speed))
-            };
+            let mut summary = pixo_core::loc::fmt("{0} active", &[&self.snap.running]);
+            if self.snap.speed > 0. {
+                summary.push_str(&format!("  ·  {}/s", grab::size_text(self.snap.speed)));
+            } else if self.snap.bytes > 0. {
+                summary.push_str(&format!("  ·  {}", grab::size_text(self.snap.bytes)));
+            }
             ui.cv.text(
                 &summary,
                 rect(folder.right(), folder.y, r.w - folder.w, 23.),
@@ -528,6 +547,22 @@ impl DownloadsPage {
 impl Page for DownloadsPage {
     fn picker_open(&self) -> bool { self.picker.is_some() }
 
+    fn show_download_issue(&mut self, job: u64) -> bool {
+        if let Some(g) = &self.grab {
+            g.refresh(&mut self.snap);
+        }
+        if !self.snap.jobs.iter().any(|j| j.id == job && j.status == Status::Failed) {
+            return false;
+        }
+        self.prefs = false;
+        self.sources = None;
+        self.drag = None;
+        self.focus_reset = true;
+        self.repair = None;
+        self.inspect = Some(job);
+        true
+    }
+
     fn release_graphics(&mut self) {
         self.thumbs.clear();
     }
@@ -596,6 +631,13 @@ impl Page for DownloadsPage {
         if self.sources.is_some() {
             self.sources(ui, cx, body);
             return;
+        }
+        if let Some(job) = self.inspect {
+            if let Some(j) = self.snap.jobs.iter().find(|j| j.id == job).cloned() {
+                self.inspector(ui, cx, body, &j);
+                return;
+            }
+            self.close_inspector(ui, cx);
         }
         if self.prefs {
             self.settings(ui, cx, body);

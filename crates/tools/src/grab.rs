@@ -390,7 +390,12 @@ pub fn url_from_text(text: &str) -> Option<String> {
 /// "spotify:album:4aawyAB9vmqN3uQ7FjRGTy" as the web address it stands for.
 fn spotify_address(text: &str) -> Option<String> {
     let mut parts = text.trim().strip_prefix("spotify:")?.split(':');
-    let (kind, id) = (parts.next()?, parts.next()?);
+    let mut kind = parts.next()?;
+    if kind == "user" {
+        parts.next().filter(|name| !name.is_empty())?;
+        kind = parts.next().filter(|kind| *kind == "playlist")?;
+    }
+    let id = parts.next()?;
     (matches!(kind, "track" | "album" | "playlist" | "artist") && id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric()) && parts.next().is_none())
         .then(|| format!("https://open.spotify.com/{kind}/{id}"))
 }
@@ -2178,6 +2183,12 @@ impl Grab {
         let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id && matches!(e.job.status, Status::Failed | Status::Stopped)) else { return };
         e.options = Options::from_settings(settings, e.job.mode);
         e.job.status = Status::Waiting;
+        // A retry may wait behind other jobs. Don't show stale error text,
+        // transfer totals or a delayed failure notice from the last attempt.
+        e.job.error.clear();
+        e.job.state = State::default();
+        e.thumb_asked = false;
+        q.finished.retain(|job| job.id != id);
         drop(q);
         pump(&self.0);
         (self.0.wake)();
@@ -2190,6 +2201,7 @@ impl Grab {
             c.store(true, Ordering::Relaxed);
         }
         q.jobs.retain(|e| e.job.id != id);
+        q.finished.retain(|job| job.id != id);
         drop(q);
         save_soon(&self.0);
         (self.0.wake)();
@@ -2199,6 +2211,7 @@ impl Grab {
     pub fn clear(&self) {
         let mut q = lock(&self.0.queue);
         q.clear_before_load = !q.loaded;
+        q.finished.clear();
         q.jobs.retain(|e| matches!(e.job.status, Status::Waiting | Status::Running));
         drop(q);
         save_soon(&self.0);
@@ -2236,7 +2249,8 @@ impl Grab {
             let q = lock(&self.0.queue);
             let Some(e) = q.jobs.iter().find(|e| e.job.id == id && e.job.status == Status::Done && !e.thumb_asked) else { return };
             let media = e.job.count == 0 && matches!(e.job.kind, Kind::Video | Kind::Audio);
-            (e.job.file.clone(), media && e.job.duration <= 0.0, e.job.thumb.is_empty())
+            let missing = e.job.duration <= 0.0 || (e.job.kind == Kind::Video && e.job.height <= 0);
+            (e.job.file.clone(), media && missing, e.job.thumb.is_empty())
         };
         if !(need_info || need_thumb) || !Path::new(&file).exists() || is_cancelled(cancel) { return; }
         let info = need_info.then(|| media_info(Path::new(&file), cancel));
@@ -2246,8 +2260,8 @@ impl Grab {
         let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) else { return };
         e.thumb_asked = true;
         if let Some((d, h)) = info {
-            e.job.duration = d;
-            if e.job.height <= 0 { e.job.height = h; }
+            if e.job.duration <= 0. && d > 0. { e.job.duration = d; }
+            if e.job.height <= 0 && h > 0 { e.job.height = h; }
         }
         if let Some(p) = pic {
             e.job.thumb = p.to_string_lossy().into_owned();
@@ -2334,7 +2348,7 @@ fn pump(inner: &Arc<Inner>) {
 }
 
 // Optional remote previews can outlive a fast download. Above this cap
-// the normal completion path still generates the final thumbnail.
+// the visible row will request local artwork through the backfill worker.
 static REMOTE_PREVIEWS: AtomicUsize = AtomicUsize::new(0);
 struct PreviewPermit;
 impl PreviewPermit {
@@ -2362,9 +2376,15 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
             let _ = std::thread::Builder::new().name("pixo-grab-thumb".into()).spawn(move || {
                 let _permit = permit;
                 if let Some(p) = thumb(&page, &pic, &stop) {
-                    if let Some(e) = lock(&inner.queue).jobs.iter_mut().find(|e| e.job.id == id && e.job.thumb.is_empty()) {
-                        e.job.thumb = p.to_string_lossy().into_owned();
+                    let mut q = lock(&inner.queue);
+                    let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id && e.job.thumb.is_empty()) else { return };
+                    if is_cancelled(&stop) || e.cancel.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &stop)) {
+                        return;
                     }
+                    let completed = e.job.status == Status::Done;
+                    e.job.thumb = p.to_string_lossy().into_owned();
+                    drop(q);
+                    if completed { save_soon(&inner); }
                     (inner.wake)();
                 }
             });
@@ -2379,32 +2399,28 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
     let result = run(url, options, &mut report, cancel);
 
     // what it became, read before the list is touched (a folder of pictures can be big, or on a network drive)
-    let said = lock(&inner.queue).jobs.iter().find(|e| e.job.id == id).map(|e| (e.job.state.clone(), e.job.thumb.clone()));
     let facts = result.as_ref().ok().map(|path| {
-        let (state, had_thumb) = said.clone().unwrap_or_default();
+        let (files, done, duration, height) = lock(&inner.queue).jobs.iter()
+            .find(|e| e.job.id == id)
+            .map(|e| {
+                let st = &e.job.state;
+                (st.files, st.done, st.duration, st.height)
+            }).unwrap_or((0, 0, -1., -1));
         let kind = kind_of(path, options.mode);
         // Music folders can already contain files from an earlier download.
         // Use this job's totals and avoid probing a folder as an audio file.
-        let album = kind == Kind::Audio && state.files > 0 && path.is_dir();
+        let album = kind == Kind::Audio && files > 0 && path.is_dir();
         let (count, size) = if album {
-            (state.files, state.done.max(0) as u64)
+            (files, done.max(0) as u64)
         } else if path.is_dir() {
             fs::read_dir(path).map(|d| d.flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).fold((0u32, 0u64), |(n, s), m| (n + 1, s + m.len()))).unwrap_or_default()
         } else {
             (0, fs::metadata(path).map_or(0, |m| m.len()))
         };
-        let (mut duration, mut height) = (state.duration, state.height);
-        if !album && matches!(kind, Kind::Video | Kind::Audio) && (duration <= 0.0 || (kind == Kind::Video && height <= 0)) {
-            let (d, h) = media_info(path, cancel);
-            if duration <= 0.0 {
-                duration = d;
-            }
-            if height <= 0 {
-                height = h;
-            }
-        }
-        let pic = if !is_cancelled(cancel) && (had_thumb.is_empty() || !Path::new(&had_thumb).is_file()) { thumb(&path.to_string_lossy(), &state.thumb_url, cancel).map(|p| p.to_string_lossy().into_owned()) } else { None };
-        (kind, count, size, duration, height, pic)
+        // The transfer has finished. A visible row can fill missing metadata
+        // or artwork later, without holding the download slot or blocking
+        // completion on an external probe or a second remote cover request.
+        (kind, count, size, duration, height)
     });
 
     let cancelled = is_cancelled(cancel);
@@ -2413,7 +2429,7 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
     let in_list = if let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) {
         let job = &mut e.job;
         match (&result, facts) {
-            (Ok(path), Some((kind, count, size, duration, height, pic))) => {
+            (Ok(path), Some((kind, count, size, duration, height))) => {
                 job.status = Status::Done;
                 job.file = path.to_string_lossy().into_owned();
                 job.title = if kind == Kind::Audio && count > 0 && !job.state.title.is_empty() {
@@ -2422,9 +2438,6 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
                     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
                 };
                 (job.kind, job.count, job.size, job.duration, job.height) = (kind, count, size, duration, height);
-                if let Some(p) = pic {
-                    job.thumb = p;
-                }
                 if !cancelled && matches!(options.then.as_str(), "open" | "folder") {
                     then_open = Some((path.clone(), options.then == "folder"));
                 }
@@ -2442,6 +2455,9 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
         }
         job.at = pixo_core::time::now_unix();
         e.cancel = None;
+        // A remote cover request can fail. Allow local metadata/artwork
+        // backfill for the completed file, independent of that attempt.
+        e.thumb_asked = false;
         let ended = e.job.clone();
         if !cancelled && matches!(ended.status, Status::Done | Status::Failed) {
             q.finished.push(ended);
@@ -2486,6 +2502,29 @@ mod tests {
         assert!(!cleared.request_save());
         assert!(cleared.finish_load(vec![Job::default()]));
         assert!(cleared.jobs.is_empty());
+    }
+
+    #[test]
+    fn queued_retry_clears_previous_progress_error_and_pending_notice() {
+        let failed = Job {
+            id: 2, status: Status::Failed, error: "Lost connection".into(),
+            state: State { done: 700, total: 1000, ..Default::default() },
+            ..Default::default()
+        };
+        let mut q = Queue { loaded: true, next_id: 1, ..Default::default() };
+        q.finish_load(vec![Job { status: Status::Running, ..Default::default() }, failed.clone()]);
+        q.jobs[1].thumb_asked = true;
+        q.finished.push(failed);
+        let grab = Grab(Arc::new(Inner {
+            wake: pixo_core::no_wake(), queue: Mutex::new(q), saving: Mutex::new(()),
+        }));
+        grab.retry(2, &Settings { dl_at_once: 1, dl_folder: "test".into(), ..Settings::default() });
+        assert!(grab.take_finished().is_empty());
+        let q = lock(&grab.0.queue);
+        let row = &q.jobs[1];
+        assert_eq!(row.job.status, Status::Waiting);
+        assert!(row.job.error.is_empty() && !row.thumb_asked);
+        assert_eq!(row.job.state.fraction(), None);
     }
 
     fn link(s: &str) -> Link {

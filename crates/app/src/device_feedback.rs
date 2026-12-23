@@ -11,6 +11,7 @@ pub enum Action {
     Reply(String),
     Snooze(pixo_tools::reminders::Fired),
     ShowFile(std::path::PathBuf),
+    DownloadIssue(u64),
     DownloadsFolder,
     TaskManager,
 }
@@ -18,6 +19,7 @@ impl Action {
     pub fn available(&self, order: &[usize]) -> bool {
         match self {
             Self::Page(page) => order.contains(page),
+            Self::DownloadIssue(_) => order.contains(&pages::DOWNLOADS),
             Self::Reply(_) => order.contains(&pages::FLOW),
             Self::DownloadsFolder | Self::Settings(_) | Self::TaskManager | Self::Snooze(_) => true,
             Self::ShowFile(path) => path.is_absolute(),
@@ -33,6 +35,7 @@ pub enum Kind {
     Connection(bool),
     Launch,
     Download,
+    DownloadFailed(u64),
     Strain,
     Copy,
     BatteryLow,
@@ -47,6 +50,7 @@ impl Kind {
     pub fn history_kind(self) -> Option<&'static str> {
         Some(match self {
             Self::Download => "download",
+            Self::DownloadFailed(_) => "download-failed",
             Self::Strain => "strain",
             Self::BatteryLow => "battery",
             Self::Full => "full-charge",
@@ -64,6 +68,7 @@ impl Kind {
             Self::Connection(good) => (if good { 2.5 } else { 5. }, Some(Page(pages::HARDWARE))),
             Self::Launch => (1.8, None),
             Self::Download => (5., None),
+            Self::DownloadFailed(id) => (5., Some(Action::DownloadIssue(id))),
             Self::Strain => (
                 if s.neon || s.theme == "neon" { 5. } else { 4.5 },
                 Some(Action::TaskManager),
@@ -500,6 +505,10 @@ mod tests {
         assert_eq!(Kind::Copy.presentation(&s).0, 1.5);
         assert_eq!(Kind::Download.presentation(&s).0, 4.);
         assert_eq!(Kind::BatteryLow.presentation(&s).0, 5.);
+        assert_eq!(Kind::Download.history_kind(), Some("download"));
+        assert_eq!(Kind::DownloadFailed(47).history_kind(), Some("download-failed"));
+        assert!(!Action::DownloadIssue(47).available(&[pages::HOME]));
+        assert!(Action::DownloadIssue(47).available(&[pages::DOWNLOADS]));
         assert_eq!(Kind::Copy.history_kind(), None);
         assert_eq!(Kind::SmartDrain.history_kind(), Some("smart-drain"));
         s.calm_alerts = false;
@@ -507,6 +516,7 @@ mod tests {
         let cases = [
             (Kind::Copy, 1.4, Some(Page(pages::CLIPBOARD))),
             (Kind::Download, 5., None),
+            (Kind::DownloadFailed(47), 5., Some(Action::DownloadIssue(47))),
             (Kind::Strain, 4.5, Some(Action::TaskManager)),
             (Kind::Launch, 1.8, None),
             (Kind::Power, 2.2, Some(Page(pages::HARDWARE))),

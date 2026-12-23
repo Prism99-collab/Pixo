@@ -78,7 +78,8 @@ pub struct FlowPage {
     last_flush: u64,
     saving: Option<std::thread::JoinHandle<bool>>,
     visible: bool,
-    new_chats: usize,
+    unread_heads: std::collections::HashSet<usize>,
+    opened_chats: std::collections::HashMap<String, i64>,
     thread_indices: Vec<usize>,
     results: Vec<usize>,
     results_dirty: bool,
@@ -95,8 +96,9 @@ pub struct FlowPage {
     history_stamp: Option<(u64, usize)>,
     saved_threads: Vec<(usize, String)>,
     body_id: String,
+    chat_body: Option<inbox::ChatBody>,
     waiting: Vec<Entry>,
-    seen_ms: i64,
+    session_start_ms: i64,
     filter: usize,
     query: String,
     reply: String,
@@ -113,7 +115,12 @@ impl FlowPage {
         {
             let mut page = Self::default();
             page.wake = Some(wake);
-            page.seen_ms = (now_unix() - 1800) * 1000;
+            // History is not an app read receipt. Only conversations arriving
+            // this session (and live unread rows) are new to Flow.
+            page.session_start_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
             page
         }
     }
@@ -151,6 +158,34 @@ impl FlowPage {
         page.log.preview_week();
         page
     }
+    /// Synthetic content only, for the isolated offscreen renderer.
+    pub fn sample_mode(mode: &str) -> Self {
+        let mut page = Self::sample();
+        let now = now_unix() * 1000;
+        page.entries = [
+            ("Maya Chen", "Teams", "Ready to review the brief?", 2),
+            ("Sam Rivera", "Discord", "I added the new artwork.", 14),
+            ("Jordan Lee", "WhatsApp", "See you on Friday!", 45),
+        ].into_iter().map(|(name, app, text, age)| Entry {
+            app: app.into(), title: name.into(), body: text.into(),
+            id: format!("demo-{age}"), at_ms: now - age * 60_000,
+        }).collect();
+        page.thread_indices = vec![0, 1, 2];
+        page.unread_heads.extend([0, 1]);
+        match mode {
+            "flow-chats" => page.switch(1),
+            "flow-activity" => page.dashboard.activity = true,
+            "flow-projects" => {
+                page.log.projects[0].pinned = true;
+                let next = page.log.create("Editorial calendar".into());
+                page.log.projects[next].stage = 1;
+                page.switch(2);
+            }
+            "flow-inbox" => page.switch(3),
+            _ => {}
+        }
+        page
+    }
     fn load(&mut self) {
         if !self.loaded {
             self.log = Log::load();
@@ -181,6 +216,8 @@ impl FlowPage {
         }
     }
     fn leave_detail(&mut self) {
+        self.chat_body = None;
+        self.body_id.clear();
         if let Some(thread) = self.reply_key.take() {
             if !self.reply.is_empty() {
                 self.drafts.insert(thread, std::mem::take(&mut self.reply));
@@ -374,7 +411,10 @@ impl FlowPage {
             .filter_map(|(i, p)| (!p.hidden).then_some(i))
             .collect();
         list.reverse();
-        list.sort_by_key(|i| !self.log.projects[*i].pinned);
+        list.sort_by_key(|i| {
+            let project = &self.log.projects[*i];
+            (!project.pinned, project.stage == 2)
+        });
         if list.is_empty() {
             self.empty_work(ui, cx, r);
             return;
@@ -400,41 +440,43 @@ impl FlowPage {
         for (j, index) in list.iter().skip(self.offset).take(4).enumerate() {
             let p = &self.log.projects[*index];
             let y = 32. + j as f32 * 39.;
-            let rr = at(0., y, 323., 35.);
-            let resp = ui.interact(id(&format!("flow.project{index}")), rr);
-            let c = if p.pinned { visual::accent(th) } else { th.dim };
-            if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
-            tile(ui, th, rr, resp.hovered);
-            visual::mark(
-                ui,
-                at(3., y, 30., 35.),
-                if p.pinned { "\u{e718}" } else { "\u{e8b7}" }, c, 15.,
+            let rr = at(0., y, 290., 35.);
+            let key = id(&format!("flow.project.{}", p.id));
+            let resp = pixo_kit::row_button(ui, th, key, rr);
+            let tint = visual::accent(th);
+            let stage = p.stage.min(2);
+            let c = if p.pinned || resp.hovered { tint } else { th.dim };
+            if p.pinned { ui.cv.fill_rrect(rr, 7., tint.a(0.07)); }
+            visual::mark(ui, at(2., y, 30., 35.), "\u{E8B7}", c, 15.);
+            let name = if p.name.is_empty() { t("Untitled") } else { p.name.clone() };
+            ui.cv.text(&name, at(35., y, 166., 19.), &th.text(12.).semibold().middle().trim());
+            let mut description = pixo_core::loc::fmt(
+                if p.keys.len() == 1 { "{0} item" } else { "{0} items" }, &[&p.keys.len()],
             );
-            ui.cv.text(
-                if p.name.is_empty() {
-                    "Untitled"
-                } else {
-                    &p.name
-                },
-                at(36., y, 190., 35.),
-                &th.text(12.).middle().trim(),
-            );
-            ui.cv.text(
-                &format!(
-                    "{} · {}",
-                    p.keys.len(),
-                    t(["Working", "Review", "Done"][p.stage.min(2)])
-                ),
-                at(226., y, 91., 35.),
-                &th.text_dim(10.5).right().middle().trim(),
-            );
+            if !p.note.is_empty() {
+                description.push_str("  ·  ");
+                description.push_str(&p.note);
+            }
+            ui.cv.text(&description, at(35., y + 18., 166., 16.), &th.text_dim(10.).middle().trim());
+            ui.tip(&resp, rr, &format!("{name}\n{description}"));
+            visual::mark(ui, at(204., y, 18., 35.),
+                ["\u{E916}", "\u{E890}", "\u{E73E}"][stage], if stage == 2 { tint } else { th.dim }, 11.);
+            ui.cv.text(&t(["Working", "Review", "Done"][stage]), at(224., y, 65., 35.),
+                &th.text_dim(11.).middle().trim());
+            let pin_area = at(294., y + 3., 29., 29.);
+            let pin = circle_button(ui, th, pixo_ui::mix(key, 4), pin_area,
+                if p.pinned { "\u{E77A}" } else { "\u{E718}" }, 12.);
+            ui.tip(&pin, pin_area, &t(if p.pinned { "Unpin" } else { "Pin" }));
             if resp.clicked {
                 self.pick(*index);
                 break;
             }
-            if resp.right_clicked {
+            if (pin.clicked || resp.right_clicked) && !self.log.readonly {
                 self.log.projects[*index].pinned = !p.pinned;
-                self.dirty = true
+                self.dirty = true;
+                self.offset = 0;
+                ui.animate();
+                return;
             }
         }
     }
@@ -463,20 +505,22 @@ impl Page for FlowPage {
             self.active = log::foreground();
         }
         self.visible = true;
-        self.new_chats = self.unread();
     }
     fn hidden(&mut self) {
         self.manage = None;
         self.visible = false;
         self.dashboard.confirming = false;
+        self.dashboard.options = false;
         self.rail = RailWheel::default();
         self.focus_reply = false;
         self.thread_indices.clear();
+        self.unread_heads.clear();
         self.results.clear();
         self.results_dirty = true;
         self.history_stamp = None;
         self.saved_threads.clear();
         self.entries.clear();
+        self.chat_body = None;
         self.waiting.clear();
         self.flush()
     }
@@ -493,7 +537,6 @@ impl Page for FlowPage {
             if self.tab == 3 && self.filter != 0 ||
                 self.thread_indices.last().is_some_and(|&i| self.entries[i].at_ms < cutoff) {
                 self.refresh(s);
-                self.new_chats = self.unread();
             }
         }
         if !s.work_paused {
@@ -585,7 +628,6 @@ impl Page for FlowPage {
                 || self.notifications.as_ref().is_some_and(|n|n.dm_revision()!=self.dm_revision)
             {
                 self.refresh(cx.settings);
-                self.new_chats = self.unread();
             }
             if let Some(rx) = &self.reopening {
                 match rx.try_recv() {
@@ -695,7 +737,13 @@ fn recent_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item, seconds:u32) -> pixo_u
         _ => "\u{ECAA}",
     };
     let c = if resp.hovered { visual::accent(th) } else { th.dim };
-    visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, c, 14.);
+    if r.h >= 35. {
+        let tint = visual::accent(th);
+        ui.cv.fill_rrect(rect(r.x, r.cy() - 13., 26., 26.), 7., tint.a(0.09));
+        visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, tint, 14.);
+    } else {
+        visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, c, 14.);
+    }
     if r.h < 35. {
         let end = if seconds > 0 { 57. } else { 3. };
         ui.cv.text(

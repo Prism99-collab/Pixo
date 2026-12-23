@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E8FD}",
-        "Put your pages in order",
-        "Open the three dots, choose Reorder and drag a page.",
+        "\u{E8B7}",
+        "Pick up where you left off",
+        "Flow puts recent files, projects and unread chats together.",
     ),
     (
         "\u{E896}",
-        "Music downloads",
-        "Better Spotify matches and SoundCloud audio downloads.",
+        "Check a download",
+        "Click a thumbnail to preview a file or fix a broken link.",
     ),
     (
-        "\u{E70F}",
-        "Lighter notes",
-        "Undo uses less memory when you edit long notes.",
+        "\u{E8D6}",
+        "Better song matches",
+        "Spotify links now match more titles and artist credits.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.1.0",
+        VERSION, "3.4.1",
         "Refresh the three welcome highlights before shipping"
     );
 }

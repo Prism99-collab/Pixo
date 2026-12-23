@@ -204,13 +204,14 @@ impl FlowPage {
         let chats = self.tab == 1;
         let searching = !self.query.is_empty();
         let waiting = !chats && self.filter == 1;
+        let unread = chats && self.filter == 1;
         let empty = self.results.is_empty();
         if empty {
             let unavailable = self
                 .notifications
                 .as_ref()
                 .is_some_and(|n| !n.available() && n.status() != "starting");
-            let blocked = if self.preview || searching || waiting {
+            let blocked = if self.preview || searching || waiting || unread {
                 None
             } else {
                 pixo_notify::permissions::blocked_senders()
@@ -221,6 +222,8 @@ impl FlowPage {
                     "Nothing matches",
                     "Try a sender, an app or a few words from the message.",
                 )
+            } else if unread {
+                ("\u{E73E}", "All caught up", "No new chats to review in Flow. Other apps keep their own read status.")
             } else if unavailable {
                 ("\u{E7BA}","Notification access unavailable","Allow notification access in Windows and enable desktop alerts in your chat app.")
             } else if let Some(reason) = blocked.as_deref() {
@@ -253,9 +256,11 @@ impl FlowPage {
                 ui,
                 th,
                 first,
-                if searching { "\u{E711}" } else { "\u{E7F4}" },
+                if searching { "\u{E711}" } else if unread { "\u{E8BD}" } else { "\u{E7F4}" },
                 if searching {
                     "Clear search"
+                } else if unread {
+                    "All chats"
                 } else {
                     "All notifications"
                 },
@@ -267,7 +272,7 @@ impl FlowPage {
                 self.results_dirty = true;
                 self.offset = 0;
             } else {
-                self.switch(3);
+                self.switch(if unread { 1 } else { 3 });
             }
             ui.set_focus(0);
             cx.cmds.push(Cmd::WantKeyboard(false));

@@ -598,11 +598,16 @@ impl Notch {
         if self.view.settings.dl_notify && !(self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::DOWNLOADS) {
             if let Some(job) = finished.iter().rev().find(|j| matches!(j.status, pixo_tools::grab::Status::Done | pixo_tools::grab::Status::Failed)) {
                 let success = job.status == pixo_tools::grab::Status::Done;
-                let action=success.then(||crate::device_feedback::Action::ShowFile(job.file.clone().into()));
+                use crate::device_feedback::{Action, Kind};
+                let (kind, action) = if success {
+                    (Kind::Download, Some(Action::ShowFile(job.file.clone().into())))
+                } else {
+                    (Kind::DownloadFailed(job.id), None)
+                };
                 self.show_timed_notice(Cmd::Notice {glyph: "\u{E896}".into(),
                     title: pixo_core::loc::t(if success {"Download complete"} else {"Download failed"}),
                     sub: if success {job.title.clone()} else {job.error.clone()}},
-                    crate::device_feedback::Kind::Download, action);
+                    kind, action);
             }
         }
         self.sync_alerts();
@@ -1532,7 +1537,6 @@ impl Notch {
     fn show_timed_notice(&mut self, cmd: Cmd, kind: crate::device_feedback::Kind, target: Option<crate::device_feedback::Action>) {
         if self.session_locked || self.view.settings.locked {return;}
         if let (Some(alerts), Some(key), Cmd::Notice{title,sub,..}) = (&self.alerts,kind.history_kind(),&cmd) {
-            let key=if key=="download" && target.is_none() {"download-failed"} else {key};
             let decision=alerts.service.alert(pixo_notify::center::OwnAlert{
                 kind:key.into(),title:title.clone(),body:sub.clone(),force:false,
             });
@@ -1551,8 +1555,8 @@ impl Notch {
                 Kind::Strain => "Overload",
                 Kind::BatteryLow | Kind::SmartDrain => "Tired",
                 Kind::Full => "Happy",
-                Kind::Download if action.is_some() => "Complete",
-                Kind::Download => "Oops",
+                Kind::Download => "Complete",
+                Kind::DownloadFailed(_) => "Oops",
                 Kind::Copy => "Copy",
                 _ => "Alert",
             };
@@ -1586,6 +1590,12 @@ impl Notch {
             Action::DownloadsFolder => {
                 self.view.set_mode(self.base_mode());
                 std::thread::spawn(crate::device_feedback::open_downloads);
+            }
+            Action::DownloadIssue(id) => {
+                if self.view.prepare_alert_page(pixo_kit::pages::DOWNLOADS) {
+                    self.expand(true);
+                    self.view.show_download_issue(id);
+                }
             }
             Action::ShowFile(path)=>{
                 self.view.set_mode(self.base_mode());

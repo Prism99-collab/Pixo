@@ -420,6 +420,10 @@ impl View {
         if self.mode.is_base() { self.prepare_alert_page(pages::FLOW) } else { self.go_page(pages::FLOW) }
     }
 
+    pub fn show_download_issue(&mut self, id: u64) -> bool {
+        self.page == pages::DOWNLOADS && self.pages[pages::DOWNLOADS].show_download_issue(id)
+    }
+
     pub fn focus_reply(&mut self, entry_id:&str)->bool {
         self.page == pages::FLOW && self.pages[pages::FLOW].open_reply(entry_id)
     }
@@ -880,7 +884,8 @@ impl View {
         }
         // ── the pages: the one in view and, while they slide, its neighbour
         let pager = rect(panel.x, panel.y + STATUS_H, PAGE_W, (panel.h - STATUS_H - (shape::EXPANDED.h - STATUS_H - PAGE_H)).max(0.0));
-        if !self.page_progress.step_fine(ui.st.dt) {
+        let starting = self.page_progress.value == 0. && self.page_progress.velocity == 0.;
+        if !self.page_progress.step_fine(pixo_ui::ui::interaction_delta(ui.st.dt, starting)) {
             ui.animate();
         }
         ui.push_clip(pager);
@@ -1105,6 +1110,7 @@ impl View {
                     let hover = ui.feedback(id("alert.action.hover"), &hit, 0.78);
                     ui.cv.fill_rrect(b,6.,self.th.accent.a(0.14 + 0.12 * hover));
                     let caption = match n.action {
+                        Some(crate::device_feedback::Action::DownloadIssue(_)) => "Review",
                         Some(crate::device_feedback::Action::Reply(_)) => "Reply",
                         Some(crate::device_feedback::Action::Snooze(_)) => "Snooze",
                         _ => "Open",
@@ -1460,6 +1466,23 @@ mod tests {
         view.set_mode(Mode::Expanded);
         assert!(view.reply_page());
         assert_eq!(view.page,pages::FLOW);
+    }
+
+    #[test]
+    fn failed_download_notice_reviews_only_the_failed_job_then_restores_manual_page() {
+        let mut view = View::new(Settings::default());
+        view.set_page(pages::DOWNLOADS, Box::new(pixo_page_downloads::DownloadsPage::sample()));
+        assert!(view.go_page(pages::MUSIC));
+        view.set_mode(Mode::Activity);
+        assert!(view.prepare_alert_page(pages::DOWNLOADS));
+        view.set_mode(Mode::Expanded);
+        assert!(!view.show_download_issue(1)); // running
+        assert!(!view.show_download_issue(2)); // complete
+        assert!(!view.show_download_issue(99)); // already removed
+        assert!(view.show_download_issue(3));
+        view.set_mode(Mode::Idle);
+        assert_eq!(view.page, pages::MUSIC);
+        assert!(!view.show_download_issue(3));
     }
 
     #[test]

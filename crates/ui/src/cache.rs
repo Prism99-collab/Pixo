@@ -63,6 +63,11 @@ pub(crate) struct FontSlot {
     pub private: bool,
 }
 
+// Charge notes, streamed messages and pasted text to a separate source-byte
+// budget. Even a 2 KB edit creates a new DirectWrite layout for every revision.
+const DOCUMENT_MIN: usize = 512;
+const DOCUMENT_BUDGET: usize = 256 * 1024;
+
 pub(crate) struct Caches {
     pub solid: ID2D1SolidColorBrush,
     pub solid_base: ID2D1Brush,
@@ -72,6 +77,7 @@ pub(crate) struct Caches {
     pub layouts: HashMap<u64, (TextLayout, u64)>,
     // Track large retained documents separately from short widget labels.
     long_text: Vec<(u64, usize)>,
+    document_bytes: usize,
     pub paths: HashMap<u64, (ID2D1PathGeometry, Rect, u64)>,
     pub strokes: HashMap<u64, ID2D1StrokeStyle>,
     pub fonts: Vec<FontSlot>,
@@ -95,6 +101,7 @@ impl Caches {
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
                 long_text: Vec::new(),
+                document_bytes: 0,
                 paths: HashMap::new(),
                 strokes: HashMap::new(),
                 fonts,
@@ -107,60 +114,73 @@ impl Caches {
     }
 
     pub fn cache_layout(&mut self, key: u64, layout: TextLayout, bytes: usize) {
-        if bytes >= 4096 {
-            self.long_text.retain(|(k, _)| self.layouts.contains_key(k));
+        // Only called on a layout miss. Prune the index at eviction time,
+        // instead of looking up every document again on every insertion.
+        debug_assert!(!self.layouts.contains_key(&key));
+        if bytes >= DOCUMENT_MIN {
+            self.document_bytes += bytes;
             self.long_text.push((key, bytes));
         }
         self.layouts.insert(key, (layout, self.frame));
     }
 
+    fn prune_document_index(&mut self) {
+        self.long_text.retain(|(key, bytes)| {
+            if self.layouts.contains_key(key) { return true; }
+            self.document_bytes -= bytes;
+            false
+        });
+    }
+
     /// Keep recent versions of a large note out of the 512-label cache budget.
     /// Never evict a layout drawn last frame, including a single huge document.
     fn compact_documents(&mut self) {
-        let mut budget = 256 * 1024usize;
+        let mut budget = DOCUMENT_BUDGET;
         let now = self.frame;
-        self.long_text.retain(|(key, bytes)| {
-            let Some((_, used)) = self.layouts.get(key) else { return false };
-            if now - *used <= 1 {
+        for (key, bytes) in &self.long_text {
+            if now - self.layouts[key].1 <= 1 {
                 budget = budget.saturating_sub(*bytes);
             }
-            true
-        });
+        }
         for (key, bytes) in self.long_text.iter().rev() {
-            if self.layouts.get(key).is_some_and(|(_, used)| now - *used > 1) {
+            if now - self.layouts[key].1 > 1 {
                 if *bytes <= budget { budget -= *bytes; }
                 else { self.layouts.remove(key); }
             }
         }
-        self.long_text.retain(|(k, _)| self.layouts.contains_key(k));
+        self.prune_document_index();
     }
 
     /// Keep the active frame and recently drawn neighbours. Animated colours,
     /// paths and live numbers can otherwise produce thousands of one-use keys.
     pub fn next_frame(&mut self) {
         self.frame += 1;
-        if self.long_text.len() > 1 { self.compact_documents(); }
-        if self.frame % 32 == 0 {
-            let now = self.frame;
-            let periodic = now % 256 == 0;
-            // Font previews and animated text sizes can generate many
-            // transient formats. Layouts retain their own DirectWrite refs.
-            if periodic || self.formats.len() > 128 {
-                let age = if self.formats.len() > 128 { 32 } else { 256 };
-                self.formats.retain(|_, (_, used)| now - *used <= age);
-            }
-            if periodic || self.layouts.len() > 512 {
+        if self.document_bytes > DOCUMENT_BUDGET && self.long_text.len() > 1 {
+            self.compact_documents();
+        }
+        // Spread COM releases over separate frames. Under pressure, clean up
+        // each table once per four frames to avoid large 32-frame bursts.
+        let now = self.frame;
+        let periodic = now % 256 < 4;
+        match now % 4 {
+            0 if periodic || self.layouts.len() > 512 => {
                 let age = if self.layouts.len() > 512 { 8 } else { 256 };
                 self.layouts.retain(|_, (_, used)| now - *used <= age);
+                self.prune_document_index();
             }
-            if periodic || self.gradients.len() > 128 {
+            1 if periodic || self.gradients.len() > 128 => {
                 let age = if self.gradients.len() > 128 { 4 } else { 256 };
                 self.gradients.retain(|_, g| now - g.used <= age);
             }
-            if periodic || self.paths.len() > 256 {
+            2 if periodic || self.paths.len() > 256 => {
                 let age = if self.paths.len() > 256 { 8 } else { 512 };
                 self.paths.retain(|_, (_, _, used)| now - *used <= age);
             }
+            3 if periodic || self.formats.len() > 128 => {
+                let age = if self.formats.len() > 128 { 32 } else { 256 };
+                self.formats.retain(|_, (_, used)| now - *used <= age);
+            }
+            _ => {}
         }
     }
 
@@ -169,7 +189,7 @@ impl Caches {
     pub fn trim_inactive(&mut self) {
         let oldest = self.frame.saturating_sub(3);
         self.layouts.retain(|_, (_, used)| *used >= oldest);
-        self.long_text.retain(|(k, _)| self.layouts.contains_key(k));
+        self.prune_document_index();
         self.gradients.retain(|_, g| g.used >= oldest);
         self.paths.retain(|_, (_, _, used)| *used >= oldest);
         self.formats.retain(|_, (_, used)| *used >= oldest);
@@ -179,6 +199,7 @@ impl Caches {
     pub fn trim(&mut self) {
         self.layouts = HashMap::new();
         self.long_text = Vec::new();
+        self.document_bytes = 0;
         self.gradients = HashMap::new();
         self.paths = HashMap::new();
         self.formats = HashMap::new();
@@ -190,6 +211,7 @@ impl Caches {
     pub fn reset_text(&mut self) {
         self.layouts.clear();
         self.long_text.clear();
+        self.document_bytes = 0;
         self.formats.clear();
     }
 }
@@ -213,6 +235,50 @@ fn hot_layouts_survive_pressure_and_trim_releases_storage() {
     assert!(c.layouts.contains_key(&0));
     c.trim();
     assert_eq!(c.layouts.capacity(), 0);
+}
+
+#[test]
+fn edited_messages_share_a_byte_budget_and_kept_text_stays_hot() {
+    crate::win::init_com();
+    let g = crate::Gfx::new(true).unwrap();
+    let style = crate::TextStyle::new(12., crate::Color::WHITE);
+    let layout = g.layout("active", &style, 120., 20.).unwrap();
+    let mut c = g.caches.borrow_mut();
+    c.cache_layout(1, layout.clone(), 2048);
+    for key in 2..=320 {
+        let now = c.frame;
+        c.layouts.get_mut(&1).unwrap().1 = now;
+        c.cache_layout(key, layout.clone(), 2048);
+        c.next_frame();
+        assert!(c.document_bytes <= DOCUMENT_BUDGET);
+    }
+    assert_eq!(c.long_text.len(), 128);
+    assert!(c.layouts.contains_key(&1));
+    assert!(!c.layouts.contains_key(&192));
+    assert!(c.layouts.contains_key(&320));
+    c.trim_inactive();
+    assert_eq!(c.document_bytes, 4 * 2048);
+    c.reset_text();
+    assert_eq!(c.document_bytes, 0);
+}
+
+#[test]
+fn animated_labels_are_recycled_before_a_long_burst_builds_up() {
+    crate::win::init_com();
+    let g = crate::Gfx::new(true).unwrap();
+    let style = crate::TextStyle::new(12., crate::Color::WHITE);
+    let layout = g.layout("active", &style, 120., 20.).unwrap();
+    let mut c = g.caches.borrow_mut();
+    c.reset_text();
+    // Simulate 24 changing labels/frame using one shared test object.
+    let mut peak = 0;
+    for frame in 0..64 {
+        for i in 0..24 { c.cache_layout(frame * 24 + i, layout.clone(), 10); }
+        peak = peak.max(c.layouts.len());
+        c.next_frame();
+    }
+    assert_eq!(peak, 576);
+    assert!(c.layouts.contains_key(&(63 * 24)));
 }
 
 #[test]

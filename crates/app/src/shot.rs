@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -107,7 +107,8 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         _ => DesksPage::sample(),
     }));
     view.set_page(pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::sample()));
-    view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample()));
+    let mode = args.get(3).map(String::as_str).unwrap_or_default();
+    view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample_mode(mode)));
     let usage = match args.get(3).map(String::as_str) {
         Some("meter") if pixo_core::paths::is_test_copy() => pixo_page_usage::UsagePage::meter_preview(),
         Some("cost") => pixo_page_usage::UsagePage::sample_cost(false),
@@ -129,7 +130,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         _ => pixo_page_toolbox::ToolboxPage::sample(),
     };
     view.set_page(pages::TOOLBOX, Box::new(toolbox));
-    view.set_page(pages::DOWNLOADS, Box::new(pixo_page_downloads::DownloadsPage::sample()));
+    view.set_page(pages::DOWNLOADS, Box::new(pixo_page_downloads::DownloadsPage::sample_view(mode)));
     view.set_page(pages::CONVERTER, Box::new(pixo_page_converter::ConverterPage::sample()));
     view.set_page(pages::MUSIC, Box::new(pixo_page_music::MusicPage::sample()));
     let tab = match args.get(3).map(String::as_str) { Some("behaviour") => 1, Some("smart") => 2, _ => 0 };
@@ -248,6 +249,17 @@ fn page_layouts_and_subviews() {
             .into_iter().zip(["mono", "neon", "crystal", "neon"])
         {
             check(page, "", key, theme);
+        }
+    }
+    // Exercise the shorter text and control boundaries at every panel scale.
+    for (page, modes) in [
+        (pages::FLOW, &["flow-chats", "flow-activity", "flow-projects", "flow-inbox"][..]),
+        (pages::DOWNLOADS, &["download-preview", "download-error"][..]),
+    ] {
+        for mode in modes {
+            for (key, _, _) in pixo_page_settings::shape_prefs::PANEL_SIZES {
+                check(page, mode, key, "neon");
+            }
         }
     }
     for (page, modes) in [

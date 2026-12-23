@@ -31,7 +31,7 @@ fn reopening_keeps_project_inbox_and_chat_despite_new_messages() {
     let sam = h.recent()[0].id.clone();
     show(&mut p);
     assert_eq!(
-        (p.tab, p.project, p.offset, p.new_chats),
+        (p.tab, p.project, p.offset, p.unread_heads.len()),
         (2, Some(0), 1, 1)
     );
 
@@ -222,4 +222,81 @@ fn rail_targets_stay_in_place_when_recent_work_is_hidden_or_disclosed() {
         assert_eq!(s.work_recent_hidden, step < 4);
         assert_eq!(p.project.is_some(), step == 6);
     }
+}
+
+
+#[test]
+fn resume_and_unread_filter_mark_only_the_opened_conversation() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let off = gfx.offscreen(440, 218, 1.).unwrap();
+    let th = Theme::for_key("neon", 12);
+    let mut page = FlowPage::sample_mode("");
+    let mut settings = Settings::default();
+    let mut input = pixo_ui::Input::default();
+    input.mouse_in = true;
+    let mut state = pixo_ui::UiState::default();
+    let mut frame = 0;
+    let mut click = |page: &mut FlowPage, x, y| {
+        input.mouse = pixo_ui::pt(x, y);
+        for phase in 0..4 {
+            input.pressed[0] = phase == 1;
+            input.down[0] = phase == 1;
+            input.released[0] = phase == 2;
+            let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, frame as f64 / 30.);
+            page.draw(&mut ui, &mut Cx {
+                th: &th, settings: &mut settings, cmds: &mut vec![],
+                menu: &mut Default::default(), current: true,
+            }, rect(0., 0., 440., 218.));
+            off.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+            frame += 1;
+        }
+    };
+    click(&mut page, 348., 148.);
+    assert_eq!((page.tab, page.filter, page.unread_heads.len()), (1, 1, 2));
+    assert_eq!(page.results, vec![0, 1]);
+    click(&mut page, 176., 64.);
+    assert_eq!(page.detail.as_deref(), Some("demo-2"));
+    assert_eq!(page.unread_heads.len(), 1);
+    click(&mut page, 112., 26.);
+    assert_eq!(page.results, vec![1]);
+    click(&mut page, 411., 26.);
+    assert!(matches!(page.manage, Some(Manage::Chats)));
+    click(&mut page, 184., 92.);
+    assert!(page.unread_heads.is_empty() && page.results.is_empty());
+    click(&mut page, 127., 28.);
+    assert_eq!(page.results, vec![0, 1, 2]);
+    click(&mut page, 40., 38.);
+    click(&mut page, 155., 147.);
+    assert_eq!((page.tab, page.project), (2, Some(0)));
+}
+
+#[test]
+fn unread_is_per_thread_and_reappears_only_for_a_newer_message() {
+    let dir = std::env::temp_dir().join(format!("pixo-flow-unread-{}-{}", std::process::id(), tick_ms()));
+    let history = Arc::new(History::in_folder(&dir));
+    let mut p = FlowPage::sample().with_history(history.clone());
+    let now = now_unix() * 1000;
+    p.session_start_ms = now - 9000;
+    assert!(history.add(now - 10000, "Teams", "Drew", "From before startup"));
+    assert!(history.add(now - 8000, "Discord", "Lee", "Draft"));
+    assert!(history.add(now - 7000, "Teams", "Lee", "Hello"));
+    show(&mut p);
+    assert_eq!(p.unread_heads.len(), 2);
+    let id = p.entries[0].id.clone();
+    assert!(p.open_reply(&id));
+    assert_eq!(p.unread_heads.len(), 1);
+    p.hidden();
+    show(&mut p);
+    assert_eq!(p.unread_heads.len(), 1);
+    p.switch(0);
+    assert!(history.add(now - 6000, "Teams", "Lee", "Can you review it?"));
+    p.refresh(&Settings::default());
+    assert_eq!(p.unread_heads.len(), 2);
+    assert_eq!(p.tab, 0);
+    assert!(history.flush(2000));
+    drop(p);
+    drop(history);
+    let _ = std::fs::remove_dir_all(dir);
 }

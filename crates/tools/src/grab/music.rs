@@ -20,6 +20,8 @@ pub struct Songs {
     pub name: String,
     pub list: Vec<Song>,
     pub single: bool,
+    /// Items the service listed but didn't identify as searchable music.
+    pub skipped: usize,
 }
 
 /// What YouTube had for a search.
@@ -113,7 +115,11 @@ fn spotify_target(link: &Link, cancel: &Cancel) -> Result<(String, String), Stri
         return named_in(&page, "open.spotify.com", &KINDS, spotify_id).ok_or_else(|| "This Spotify link doesn't lead to a song, album or playlist".into());
     }
     let mut parts = link.path.trim_matches('/').split('/').filter(|p| !p.starts_with("intl-") && *p != "embed");
-    let (kind, id) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let mut kind = parts.next().unwrap_or("");
+    if kind == "user" && parts.next().is_some_and(|name| !name.is_empty()) && parts.next() == Some("playlist") {
+        kind = "playlist";
+    }
+    let id = parts.next().unwrap_or("");
     if !KINDS.contains(&kind) {
         return Err(if matches!(kind, "episode" | "show") { "Podcasts on Spotify can't be saved".into() } else { "Paste a Spotify song, album, playlist or artist".into() });
     }
@@ -136,30 +142,44 @@ fn spotify_songs(html: &str, kind: &str) -> Result<Songs, String> {
     let e = &data["props"]["pageProps"]["state"]["data"]["entity"];
     let text = |v: &serde_json::Value| tidy_text(v.as_str().unwrap_or(""));
     let name = [&e["name"], &e["title"]].into_iter().map(text).find(|s| !s.is_empty()).unwrap_or_default();
-    if kind == "track" {
-        let mut artist = e["artists"].as_array().into_iter().flatten().map(|a| text(&a["name"])).filter(|a| !a.is_empty()).collect::<Vec<_>>().join(", ");
+    let track = |t: &serde_json::Value, title: String| {
+        let mut artist = t["artists"].as_array().into_iter().flatten()
+            .map(|a| text(&a["name"])).filter(|a| !a.is_empty()).collect::<Vec<_>>().join(", ");
         if artist.is_empty() {
-            artist = text(&e["subtitle"]);
+            artist = text(&t["subtitle"]);
         }
-        if name.is_empty() {
+        let seconds = t["duration"].as_f64().unwrap_or(0.) / 1000.;
+        Song { title, artist, seconds, ..Song::default() }
+    };
+    if kind == "track" {
+        let song = track(e, name.clone());
+        if name.is_empty() || song.artist.is_empty() {
             return Err("Spotify didn't say which song this is".into());
         }
-        let seconds = e["duration"].as_f64().unwrap_or(0.) / 1000.;
-        return Ok(Songs { name: name.clone(), list: vec![Song { title: name, artist, album: String::new(), seconds }], single: true });
+        return Ok(Songs { name, list: vec![song], single: true, skipped: 0 });
     }
     let album = if kind == "album" { name.clone() } else { String::new() };
-    let list: Vec<Song> = e["trackList"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|t| Song { title: text(&t["title"]), artist: text(&t["subtitle"]), album: album.clone(), seconds: t["duration"].as_f64().unwrap_or(0.) / 1000. })
-        .filter(|s| !s.title.is_empty())
-        .collect();
+    let rows = e["trackList"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // Don't send local files, podcasts or ambiguous artistless rows to a public search.
+    let list: Vec<_> = rows.iter().filter_map(|t| {
+        if t["entityType"].as_str().is_some_and(|ty| !ty.eq_ignore_ascii_case("track"))
+            || t["uri"].as_str().is_some_and(|uri| !uri.is_empty() && !uri.starts_with("spotify:track:"))
+        {
+            return None;
+        }
+        let title = [&t["title"], &t["name"]].into_iter().map(text).find(|s| !s.is_empty())?;
+        let mut song = track(t, title);
+        song.album.clone_from(&album);
+        (!song.artist.is_empty()).then_some(song)
+    }).collect();
     if list.is_empty() {
+        if !rows.is_empty() {
+            return Err("Spotify didn't list any identifiable songs here".into());
+        }
         return Err("This Spotify list is empty or private".into());
     }
     let name = if kind == "artist" { format!("{name} · top songs") } else { name };
-    Ok(Songs { name, list, single: false })
+    Ok(Songs { name, skipped: rows.len() - list.len(), list, single: false })
 }
 
 // ───────────────────────────── Deezer ─────────────────────────────
@@ -190,14 +210,14 @@ fn deezer(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
     };
     let name = text(&v["title"]);
     if kind == "track" {
-        return Ok(Songs { name, list: vec![song(&v, "")], single: true });
+        return Ok(Songs { name, list: vec![song(&v, "")], single: true, skipped: 0 });
     }
     let album = if kind == "album" { name.clone() } else { String::new() };
     let list: Vec<Song> = v["tracks"]["data"].as_array().into_iter().flatten().map(|t| song(t, &album)).filter(|s| !s.title.is_empty()).collect();
     if list.is_empty() {
         return Err("This Deezer list is empty or private".into());
     }
-    Ok(Songs { name, list, single: false })
+    Ok(Songs { name, list, single: false, skipped: 0 })
 }
 
 // ───────────────────────────── Apple Music ─────────────────────────────
@@ -229,7 +249,7 @@ fn apple(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
         return Err("Apple Music doesn't list this one".into());
     }
     let name = if kind == "album" { results.iter().find(|r| r["wrapperType"] == "collection").map(|r| text(&r["collectionName"])).unwrap_or_default() } else { list[0].title.clone() };
-    Ok(Songs { name, single: kind == "song", list })
+    Ok(Songs { name, single: kind == "song", list, skipped: 0 })
 }
 
 /// The songs a link holds. Blocks on the network.
@@ -245,7 +265,7 @@ fn songs_of(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
         if words.is_empty() {
             return Err("Type the song to look for".into());
         }
-        Ok(Songs { name: words.clone(), list: vec![Song { title: words, ..Default::default() }], single: true })
+        Ok(Songs { name: words.clone(), list: vec![Song { title: words, ..Default::default() }], single: true, skipped: 0 })
     } else {
         deezer(link, cancel)
     }
@@ -253,11 +273,38 @@ fn songs_of(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
 
 // ───────────────────────────── finding a song ─────────────────────────────
 
+/// Only for comparisons. Keep the original spelling in searches, file names and tags.
+/// Compatibility composition joins decomposed accents and normalizes full-width text.
+fn comparison(text: &str) -> String {
+    use windows::Win32::Globalization::{NormalizeString, NormalizationD, NormalizationKC};
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let src: Vec<_> = text.encode_utf16().collect();
+    let mut dst = vec![0; src.len() * 3];
+    let n = unsafe { NormalizeString(NormalizationKC, &src, Some(&mut dst)) };
+    let normalized = if n > 0 { String::from_utf16_lossy(&dst[..n as usize]) } else { text.to_owned() };
+    normalized.chars().flat_map(char::to_lowercase).filter_map(|c| match c {
+        // Drop optional Arabic stretching and vowel marks, never letters.
+        '\u{0640}' | '\u{064b}'..='\u{0652}' | '\u{0670}' | '\u{200e}' | '\u{200f}' => None,
+        '–' | '—' | '−' => Some('-'),
+        // Restrict accent folding to Latin script. Decomposing arbitrary
+        // letters would change Japanese and Korean words into different ones.
+        '\u{00c0}'..='\u{024f}' | '\u{1e00}'..='\u{1eff}' => {
+            let mut chars = [0u16; 8];
+            let n = unsafe { NormalizeString(NormalizationD, &[c as u16], Some(&mut chars)) };
+            Some(if n > 1 && chars[0] < 128 { chars[0] as u8 as char } else { c })
+        }
+        _ => Some(c),
+    }).collect()
+}
+
 /// A title as words to compare: lower case, without "(feat. …)", "[Official Video]", " - 2011 Remaster" and the like.
 fn words_of(title: &str) -> Vec<String> {
+    let title = comparison(title);
     let mut t = String::new();
     let mut depth = 0;
-    for c in title.to_lowercase().chars() {
+    for c in title.chars() {
         match c {
             '(' | '[' => depth += 1,
             ')' | ']' => depth = (depth - 1).max(0),
@@ -273,7 +320,7 @@ fn words_of(title: &str) -> Vec<String> {
     let words: Vec<_> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !matches!(*w, "feat" | "ft" | "the" | "a")).map(str::to_string).collect();
     if words.is_empty() {
         // Some tracks are entirely parenthesized, e.g. "(Intro)".
-        title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+        title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
     } else {
         words
     }
@@ -302,9 +349,10 @@ fn same_song(want: &str, got: &str) -> bool {
 /// A different recording than the one wanted (live, a cover, a remix, sped up…), unless the wanted title says so.
 fn other_version(want: &str, got: &str) -> bool {
     // Mark whole words only. An artist like Oliver is not a live performance.
-    let normalized = |s: &str| format!(" {} ", s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
+    let normalized = |s: &str| format!(" {} ", comparison(s).split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "));
     let (want, got) = (normalized(want), normalized(got));
-    ["live", "cover", "karaoke", "instrumental", "remix", "sped up", "speed up", "slowed", "reverb", "8d", "nightcore", "reaction", "acoustic", "mashup", "1 hour", "loop"]
+    ["live", "cover", "karaoke", "instrumental", "remix", "sped up", "speed up", "slowed", "reverb", "8d", "nightcore", "reaction", "acoustic", "mashup", "1 hour", "loop",
+        "radio edit", "clean version", "en vivo", "ao vivo", "acustico", "acoustique", "现场版", "翻唱", "ライブ", "ريمكس", "مسرعة"]
         .iter()
         .any(|w| {
             let marker = format!(" {w} ");
@@ -345,29 +393,54 @@ fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Result<Vec<Hit>, GrabError> 
     }
 }
 
+/// YouTube may put a guest after the song instead of in the artist line.
+/// Only strip explicit credits when the catalog also names those artists.
+fn without_guests<'a>(title: &'a str, guests: &[String]) -> &'a str {
+    if !guests.is_empty() {
+        for marker in [" ft. ", " feat. ", " ft ", " feat ", " featuring "] {
+            if let Some((name, artists)) = title.rsplit_once(marker) {
+                if words_of(artists) == guests {
+                    return name;
+                }
+            }
+        }
+    }
+    title
+}
+
 /// Both search providers must pass the same checks. A search ranking alone
 /// is never enough to label a recording with another service's metadata.
 fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
     let artist = song.artist.split(',').next().unwrap_or("").trim();
     let artist_words = words_of(artist);
+    let credits = words_of(&song.artist);
+    let guests = song.artist.split_once(',').map(|(_, rest)| words_of(rest)).unwrap_or_default();
     let title_words = words_of(&song.title);
     let full = full_title(&song.title);
-    let rank = |hit: &Hit| -> Option<(bool, u64)> {
-        let bare_title = hit.title.split_once(" - ")
-            .filter(|(prefix, _)| !artist_words.is_empty() &&
-                (words_of(prefix) == artist_words || words_of(prefix) == words_of(&song.artist)))
-            .map_or(hit.title.as_str(), |(_, title)| title);
+    let rank = |hit: &Hit| -> Option<(bool, u64, bool)> {
+        let normalized = comparison(&hit.title);
+        let prefix = normalized.split_once(" - ").filter(|(prefix, _)| {
+            let words = words_of(prefix);
+            !artist_words.is_empty() && (words == artist_words || words == credits)
+        });
+        let bare_title = prefix.map_or(normalized.as_str(), |(_, title)| title);
         if other_version(&song.title, bare_title) {
             return None;
         }
+        let bare_title = without_guests(bare_title, &guests);
         let title = if !full.is_empty() && full == full_title(bare_title) {
             title_words.clone()
         } else {
             words_of(bare_title)
         };
         let mut credit = words_of(&hit.credit);
+        let mut from_artist = false;
+        let single_word = credit.len() == 1;
         if let Some(last) = credit.last_mut() {
-            *last = last.trim_end_matches("vevo").to_owned();
+            if let Some(name) = last.strip_suffix("vevo") {
+                from_artist = !name.is_empty() && single_word && name == artist_words.concat();
+                last.truncate(name.len());
+            }
         }
         if artist_words.is_empty() {
             // A typed query can include the artist even when the title doesn't.
@@ -377,7 +450,8 @@ fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
             }
         } else {
             let credited = |words: &[String]| words.windows(artist_words.len()).any(|w| w == artist_words);
-            if !credited(&credit) && bare_title == hit.title && (title == title_words || !credited(&title)) {
+            from_artist |= credited(&credit);
+            if !from_artist && prefix.is_none() && (title == title_words || !credited(&title)) {
                 return None;
             }
             if title_words.is_empty() || title.is_empty() {
@@ -401,7 +475,7 @@ fn best_hit(song: &Song, results: Vec<Hit>) -> Option<Hit> {
         } else {
             u64::MAX
         };
-        Some((title != title_words, distance))
+        Some((title != title_words, distance, !from_artist))
     };
     results.into_iter().filter_map(|hit| rank(&hit).map(|key| (key, hit))).min_by_key(|(key, _)| *key).map(|(_, hit)| hit)
 }
@@ -490,6 +564,18 @@ fn write_tags(
     if cancelled { Err(stopped()) } else { Ok(()) }
 }
 
+// Spotify's public player can stop at 100 items without reporting a
+// playlist total. Keep that distinction visible, even for a long list name.
+fn list_label(name: &str, spotify: bool, listed: usize, finished: bool) -> String {
+    if spotify && listed >= 100 {
+        format!("{} · {name}", pixo_core::loc::fmt("Spotify preview ({0})", &[&listed]))
+    } else if spotify && finished {
+        format!("{name} · {}", pixo_core::loc::fmt("{0} listed by Spotify", &[&listed]))
+    } else {
+        name.to_owned()
+    }
+}
+
 /// Finds, saves and tags every song a music service's link holds (a list goes into a folder named after it).
 pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
     check_stop(cancel)?;
@@ -499,7 +585,10 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
     check_stop(cancel)?;
     // Resolve the link first. Invalid/private links must not start a large
     // tool installation, and the user should see the song during setup.
-    st.title = songs.name.clone();
+    let from_spotify = !songs.single && spotify::recognizes(link);
+    let listed = songs.list.len() + songs.skipped;
+    let display = list_label(&songs.name, from_spotify, listed, false);
+    st.title.clone_from(&display);
     prepare_tools(&[Tool::YtDlp], st, report, cancel)?;
     let exe = heavy::tool_path(Tool::YtDlp);
     let mut o = o.clone();
@@ -509,13 +598,14 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
         fs::create_dir_all(&o.folder).map_err(|e| fail(format!("The folder can't be written ({e})")))?;
     }
     let total = songs.list.len();
-    let (mut saved, mut missed, mut last) = (0, 0, None);
+    let (mut saved, mut missed, mut last) = (0, songs.skipped, None);
+    let mut last_error = None;
     let mut saved_bytes = 0i64;
     let mut prepared = false;
     for (i, song) in songs.list.iter().enumerate() {
         check_stop(cancel)?;
         let label = if song.artist.is_empty() { song.title.clone() } else { format!("{} – {}", song.artist, song.title) };
-        let label = if songs.single { label } else { format!("{} · {}/{total} · {label}", songs.name, i + 1) };
+        let label = if songs.single { label } else { format!("{display} · {}/{total} · {label}", i + 1) };
         *st = State { stage: Stage::FindSong, title: label.clone(), files: saved, ..State::default() };
         report(st);
         let search = find(song, &exe, cancel);
@@ -531,7 +621,10 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
                 };
                 return Err(fail(message));
             }
-            _ => {
+            result => {
+                if let Err(e) = result {
+                    last_error = Some(e);
+                }
                 missed += 1;
                 log!("grab: no recording found for a song ({}/{total})", i + 1);
                 continue;
@@ -574,6 +667,7 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
                 if songs.single {
                     return Err(e);
                 }
+                last_error = Some(e);
             }
         }
         report(st);
@@ -584,9 +678,9 @@ pub fn download(link: &Link, o: &Options, st: &mut State, report: Report, cancel
         return last.ok_or_else(|| fail("This song wasn't found on YouTube"));
     }
     if saved == 0 {
-        return Err(fail("None of these songs were found on YouTube"));
+        return Err(last_error.unwrap_or_else(|| fail("None of these songs were found on YouTube")));
     }
-    let mut title = songs.name;
+    let mut title = list_label(&songs.name, from_spotify, listed, true);
     if missed > 0 {
         title.push_str(" · ");
         title.push_str(&pixo_core::loc::fmt("{0} skipped", &[&missed]));
@@ -642,6 +736,37 @@ mod tests {
         assert!(best_hit(&typed, vec![hit("Home", "Oliver Lane - Topic", 0.)]).is_some());
         assert!(best_hit(&typed, vec![hit("Other Song", "Oliver Lane", 0.)]).is_none());
         assert!(!same_song("Go Go Go", "Go"));
+    }
+
+    #[test]
+    fn catalogs_compare_local_spellings_without_dropping_version_checks() {
+        let hit = |title: &str, credit: &str| Hit {
+            title: title.into(), credit: credit.into(), seconds: 205., url: String::new(),
+        };
+        for (artist, title, credit, video) in [
+            ("Beyoncé", "Déjà Vu", "BeyonceVEVO", "De\u{301}ja Vu"),
+            ("فيروز", "نَسَّم علينا الهوى", "Label", "فيـروز – نسم علينا الهوى"),
+            ("Lumen Coast", "ＧＬＯＷ", "LumenCoastVEVO", "Glow"),
+            ("Pitbull, TJR", "Don't Stop the Party (feat. TJR)", "Label", "Pitbull - Don't Stop The Party ft. TJR"),
+        ] {
+            let song = Song { title: title.into(), artist: artist.into(), seconds: 205., ..Default::default() };
+            assert_eq!(best_hit(&song, vec![hit(video, credit)]), Some(hit(video, credit)), "{artist}");
+            for version in ["En Vivo", "Ao Vivo", "Acústico", "Radio Edit", "现场版", "ريمكس"] {
+                assert!(best_hit(&song, vec![hit(&format!("{video} ({version})"), credit)]).is_none());
+            }
+        }
+        let song = Song { title: "Home".into(), artist: "Lumen Coast, TJR".into(), seconds: 205., ..Default::default() };
+        assert!(best_hit(&song, vec![hit("Home feat. Someone Else", "Lumen Coast")]).is_none());
+        assert!(best_hit(&song, vec![hit("Home", "LumenCoastFanVEVO")]).is_none());
+        let official = hit("Home", "Lumen Coast");
+        assert_eq!(best_hit(&song, vec![hit("Lumen Coast - Home", "Someone Else"), official.clone()]), Some(official));
+        let live = Song { title: "Home (En Vivo)".into(), ..song };
+        for title in ["Home", "Home (Live)", "Home (Remix)"] {
+            assert!(best_hit(&live, vec![hit(title, "Lumen Coast")]).is_none());
+        }
+        assert!(best_hit(&live, vec![hit("Home (En Vivo)", "Lumen Coast")]).is_some());
+        assert_ne!(words_of("가"), words_of("각"));
+        assert_ne!(words_of("が"), words_of("か"));
     }
 
     #[test]
@@ -803,13 +928,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "public Spotify playlist metadata and public search only"]
+    fn public_spotify_playlist_and_featured_artist() {
+        assert!(pixo_core::paths::is_test_copy() && heavy::is_ready(Tool::YtDlp));
+        let cancel = new_cancel();
+        let fetch = |url| spotify(&Link::parse(url).unwrap(), &cancel).unwrap();
+        let playlist = fetch("https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn");
+        assert!(!playlist.single && !playlist.list.is_empty());
+        assert!(playlist.list.iter().all(|s| !s.artist.is_empty() && !s.title.is_empty()));
+        let album = fetch("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy");
+        let song = album.list.iter().find(|s| s.title.starts_with("Don't Stop the Party")).unwrap();
+        let hit = find(song, &heavy::tool_path(Tool::YtDlp), &cancel).unwrap().unwrap();
+        assert!(hit.title.to_lowercase().contains("don't stop the party"));
+    }
+
+    #[test]
     fn spotify_pages_give_their_songs() {
         let page = |entity: &str| format!(r#"<html><script id="__NEXT_DATA__" type="application/json">{{"props":{{"pageProps":{{"state":{{"data":{{"entity":{entity}}}}}}}}}}}</script></html>"#);
         let track = spotify_songs(&page(r#"{"name":"Night Drive","duration":198000,"artists":[{"name":"Lumen Coast"},{"name":"Lex"}]}"#), "track").unwrap();
-        assert_eq!(track, Songs { name: "Night Drive".into(), list: vec![Song { title: "Night Drive".into(), artist: "Lumen Coast, Lex".into(), album: String::new(), seconds: 198. }], single: true });
+        assert_eq!(track, Songs { name: "Night Drive".into(), list: vec![Song { title: "Night Drive".into(), artist: "Lumen Coast, Lex".into(), album: String::new(), seconds: 198. }], single: true, skipped: 0 });
         let album = spotify_songs(&page(r#"{"name":"Coastlines","trackList":[{"title":"One","subtitle":"Lumen Coast,\u00a0Lex","duration":1000},{"title":"","subtitle":"x"}]}"#), "album").unwrap();
         assert_eq!((album.name.as_str(), album.list.len(), album.list[0].artist.as_str(), album.list[0].album.as_str(), album.single), ("Coastlines", 1, "Lumen Coast, Lex", "Coastlines", false));
         assert!(spotify_songs("<html>login</html>", "album").is_err());
+    }
+
+    #[test]
+    fn spotify_mixed_playlist_counts_unsupported_rows_and_keeps_track_order() {
+        let html = r#"<script id="__NEXT_DATA__">
+        {"props":{"pageProps":{"state":{"data":{"entity":{"name":"Radio","trackList":[
+            {"title":"月","entityType":"track","subtitle":"光","duration":211000},
+            {"title":"Show","subtitle":"Host","entityType":"episode"},
+            {"title":"Private","subtitle":"Owner","uri":"spotify:local:Owner:Private"},
+            {"title":"Unknown artist"},
+            {"name":"Café","artists":[{"name":"Sol"},{"name":"Lune"}],"duration":123000}
+        ]}}}}}}</script>"#;
+        let songs = spotify_songs(html, "playlist").unwrap();
+        assert_eq!(songs.skipped, 3);
+        assert_eq!(list_label("Radio", true, 99, false), "Radio");
+        assert_eq!(list_label("Radio", false, 100, true), "Radio");
+        let preview = list_label("Radio", true, 100, false);
+        assert!(preview.contains("100") && preview.ends_with("Radio"));
+        assert_eq!(preview, list_label("Radio", true, 100, true));
+        assert_eq!(songs.list.len(), 2);
+        assert_eq!(songs.list[0].title, "月");
+        assert_eq!(songs.list[1].title, "Café");
+        assert_eq!(songs.list[1].artist, "Sol, Lune");
+        assert_eq!(songs.list[1].seconds, 123.);
+        let id = "37i9dQZF1DXcBWIGoYBM5M";
+        let uri = format!("spotify:user:spotify:playlist:{id}");
+        assert_eq!(spotify_address(&uri), Some(format!("https://open.spotify.com/playlist/{id}")));
+        let link = Link::parse(&format!("https://open.spotify.com/user/spotify/playlist/{id}")).unwrap();
+        assert_eq!(spotify_target(&link, &new_cancel()), Ok(("playlist".into(), id.into())));
     }
 
     #[test]

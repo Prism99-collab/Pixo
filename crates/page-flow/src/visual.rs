@@ -20,7 +20,7 @@ impl FlowPage {
         ui.cv
             .fill_rrect(rect(x + 81., y + 2., 1., 182.), 0.5, th.ink.a(0.07));
         for (i, (name, glyph)) in [
-            ("Overview", "\u{E9D2}"),
+            ("Resume", "\u{E9D2}"),
             ("Chats", "\u{E8BD}"),
             ("Projects", "\u{E8B7}"),
             ("Inbox", "\u{E715}"),
@@ -36,6 +36,11 @@ impl FlowPage {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
             let nested = self.dashboard.live
+                || self.dashboard.options
+                || self.dashboard.activity
+                || self.dashboard.confirming
+                || self.filter != 0
+                || !self.query.is_empty()
                 || self.project.is_some()
                 || self.detail.is_some()
                 || self.manage.is_some()
@@ -64,7 +69,7 @@ impl FlowPage {
                 ui.cv
                     .fill_rrect(rect(rr.x, rr.cy() - h * 0.5, 2.5, h), 1.25, tint);
                 ui.cv
-                    .fill_rrect(rr.inset_xy(2., 3.), 8., tint.a(0.07 + 0.05 * emphasis));
+                    .fill_rrect(rr.inset_xy(2., 3.), 8., tint.a(0.11 + 0.06 * emphasis));
             } else if hot > 0. {
                 ui.cv
                     .fill_rrect(rr.inset_xy(2., 3.), 8., th.ink.a(hot * 0.07));
@@ -72,22 +77,23 @@ impl FlowPage {
             let icon = rect(rr.x + 2., rr.y + 4., 24., 35.);
             let size = 14. + if ui.st.reduce_motion { 0. } else { 1.6 * hot };
             mark(ui, icon, glyph, c, size);
-            let text = rect(rr.x + 27., rr.y, rr.w - 29., rr.h);
+            let unseen = self.unread_heads.len();
+            let badge = i == 1 && unseen > 0;
+            let text = rect(rr.x + 26., rr.y, if badge { 36. } else { rr.w - 28. }, rr.h);
             let style = if on {
                 th.text(11.5).semibold()
             } else {
-                th.text(11.).color(th.dim.mix(th.ink, hot))
+                th.text(11.).color(th.dim.mix(th.ink, 0.22 + hot * 0.78))
             };
             ui.cv.text(&t(name), text, &style.middle().trim());
-            ui.tip(&hit, rr, &t(name));
-            if i == 1 && !on && self.new_chats > 0 {
-                let badge = rect(rr.x + 11., rr.y - 1., 20., 14.);
-                ui.cv.fill_rrect(badge, 7., th.accent);
-                ui.cv.text(
-                    &self.new_chats.min(99).to_string(),
-                    badge,
-                    &th.number(10.).center().middle().color(th.on_accent),
-                );
+            if badge {
+                let count = if unseen > 99 { "99+".to_owned() } else { unseen.to_string() };
+                let dot = rect(rr.right() - 23., rr.cy() - 8., 21., 16.);
+                ui.cv.fill_rrect(dot, 7., th.accent);
+                ui.cv.text(&count, dot, &th.number(10.).center().middle().color(th.on_accent).trim());
+                ui.tip(&hit, rr, &format!("{} · {unseen} {}", t(name), t("unread in Flow")));
+            } else {
+                ui.tip(&hit, rr, &t(name));
             }
         }
     }

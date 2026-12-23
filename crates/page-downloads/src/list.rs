@@ -1,8 +1,8 @@
 use super::*;
 use pixo_kit::{circle_button_in, fill_shape, Theme};
-use pixo_ui::{pt, rgb, Color, Fit, Paint, Stroke, TextStyle};
+use pixo_ui::{pt, rgb, stop, Color, Fit, Paint, Stroke, TextStyle};
 
-fn style(kind: Kind, th: &Theme) -> (&'static str, Color) {
+pub(super) fn style(kind: Kind, th: &Theme) -> (&'static str, Color) {
     let (glyph, hue) = match kind {
         Kind::Video => ("\u{E714}", 0xFF7A6B),
         Kind::Audio => ("\u{E8D6}", 0xB794FF),
@@ -10,9 +10,16 @@ fn style(kind: Kind, th: &Theme) -> (&'static str, Color) {
         Kind::Page => ("\u{E774}", 0xF5C26B),
         Kind::File => ("\u{E8A5}", 0x6AB0FF),
     };
-    (glyph, if th.is_neon() { th.accent } else { rgb(hue) })
+    (
+        glyph,
+        if th.is_neon() {
+            th.accent.mix(th.ink, 0.35)
+        } else {
+            th.c(rgb(hue))
+        },
+    )
 }
-fn detail(j: &Job, s: &Settings) -> String {
+pub(super) fn detail(j: &Job, s: &Settings) -> String {
     match j.status {
         Status::Failed => {
             if j.error.is_empty() {
@@ -72,7 +79,11 @@ fn detail(j: &Job, s: &Settings) -> String {
                         Step::Downloading => {
                             let done = grab::size_text(st.done.max(0) as f64);
                             match st.fraction() {
-                                Some(f) => format!("{:.0}% · {done} / {}", f * 100., grab::size_text(st.total as f64)),
+                                Some(f) => format!(
+                                    "{} · {done} / {}",
+                                    percentage(f as f32, st),
+                                    grab::size_text(st.total as f64)
+                                ),
                                 None => done,
                             }
                         }
@@ -81,32 +92,93 @@ fn detail(j: &Job, s: &Settings) -> String {
                 }
                 Stage::None => {}
             }
-            let mut parts = Vec::new();
-            if j.mode == Mode::Images && st.total > 0 {
-                parts.push(format!("{} / {}", st.done.max(0), st.total));
-            } else {
-                if let Some(p) = st.fraction() {
-                    parts.push(format!("{:.0}%", 100. * p));
-                }
-                if st.total > 0 {
-                    parts.push(grab::size_text(st.total as f64));
-                } else if st.done > 0 {
-                    parts.push(grab::size_text(st.done as f64));
-                }
-                if st.speed > 0. {
-                    parts.push(format!("{}/s", grab::size_text(st.speed)));
-                }
+            let line = transfer_line(j);
+            match progress(j) {
+                Some(f) => format!("{} · {line}", percentage(f, &j.state)),
+                None => line,
             }
-            if st.eta >= 0. {
-                parts.push(grab::time_left_text(st.eta));
-            }
-            if parts.is_empty() {
-                parts.push(t("Starting…"));
-            }
-            parts.join("  ·  ")
         }
     }
 }
+/// A finished transfer can still have its last byte count while it is converting.
+fn progress(j: &Job) -> Option<f32> {
+    if j.status == Status::Running
+        && matches!(
+            j.state.stage,
+            Stage::None | Stage::Tools(_, pixo_tools::heavy::Step::Downloading)
+        )
+    {
+        j.state.fraction().map(|v| v as f32)
+    } else {
+        None
+    }
+}
+
+fn percentage(p: f32, st: &State) -> String {
+    // For multi-gigabyte files the last few bytes can round up to 1.0.
+    // Only the original counters can establish that the transfer finished.
+    if st.total > 0 && st.done >= st.total {
+        "100%".into()
+    } else {
+        format!("{}%", (p * 100.).round().min(99.) as u32)
+    }
+}
+
+fn transfer_line(j: &Job) -> String {
+    let st = &j.state;
+    let mut parts = Vec::new();
+    if j.mode == Mode::Images {
+        if st.total > 0 {
+            parts.push(format!("{} / {} {}", st.done.max(0), st.total, t("Images")));
+        }
+    } else {
+        if st.done >= 0 && st.total > 0 {
+            parts.push(format!(
+                "{} / {}",
+                grab::size_text(st.done as f64),
+                grab::size_text(st.total as f64)
+            ));
+        } else if st.done > 0 {
+            parts.push(grab::size_text(st.done as f64));
+        }
+        if st.speed.is_finite() && st.speed > 0. {
+            parts.push(format!("{}/s", grab::size_text(st.speed)));
+        }
+    }
+    if st.eta.is_finite() && st.eta > 0. {
+        parts.push(pixo_core::loc::fmt(
+            "{0} left",
+            &[&grab::time_left_text(st.eta)],
+        ));
+    }
+    if parts.is_empty() {
+        t("Starting…")
+    } else {
+        parts.join("  ·  ")
+    }
+}
+
+pub(super) fn title(j: &Job) -> &str {
+    if j.status == Status::Running && !j.state.title.is_empty() {
+        &j.state.title
+    } else if !j.title.is_empty() {
+        &j.title
+    } else if !j.file.is_empty() {
+        Path::new(&j.file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+    } else {
+        j.url.split(['?', '#']).next().unwrap_or("")
+    }
+}
+
+pub(super) fn versions(j: &Job) -> bool {
+    matches!(j.status, Status::Failed | Status::Stopped)
+        && j.mode == Mode::Audio
+        && grab::spotify::track_url(&j.url).is_some()
+}
+
 fn empty(mode: Mode) -> &'static str {
     match mode {
         Mode::Auto => "Download anything here !",
@@ -147,7 +219,7 @@ fn actions(status: Status) -> &'static [Action] {
 }
 impl DownloadsPage {
     /// Check only visible results. A sleeping drive must not block the notch.
-    fn check_results(&mut self, top: f32, height: f32, y: f32, now: f64) {
+    pub(super) fn check_results(&mut self, top: f32, height: f32, y: f32, now: f64) {
         if !self.visible || self.grab.is_none() {
             return;
         }
@@ -180,8 +252,9 @@ impl DownloadsPage {
             .enumerate()
             .filter_map(|(i, j)| {
                 let row = y + i as f32 * 56.;
-                (row + 52. > top
-                    && row < top + height
+                (self
+                    .inspect
+                    .map_or(row + 52. > top && row < top + height, |job| j.id == job)
                     && j.status == Status::Done
                     && !j.file.is_empty())
                 .then(|| (j.id, j.file.clone()))
@@ -191,23 +264,28 @@ impl DownloadsPage {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.checking = Some(rx);
         let wake = self.wake.clone();
-        std::thread::spawn(move || {
-            let result = files
-                .into_iter()
-                .map(|(id, path)| (id, matches!(Path::new(&path).try_exists(), Ok(false))))
-                .collect();
-            if tx.send(result).is_ok() {
-                wake();
-            }
-        });
+        if std::thread::Builder::new()
+            .name("download-check".into())
+            .spawn(move || {
+                let result = files
+                    .into_iter()
+                    .map(|(id, path)| (id, matches!(Path::new(&path).try_exists(), Ok(false))))
+                    .collect();
+                if tx.send(result).is_ok() {
+                    wake();
+                }
+            })
+            .is_ok()
+        {
+            self.checking = Some(rx);
+        }
     }
     pub(super) fn list(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         self.thumbs.poll(ui);
         let now = ui.st.time;
-        if self.snap.running > 0 && now - self.last_sample >= 0.5 {
+        if self.grab.is_some() && self.snap.running > 0 && now - self.last_sample >= 0.5 {
             self.last_sample = now;
             for j in self
                 .snap
@@ -219,7 +297,11 @@ impl DownloadsPage {
                 if values.len() >= 28 {
                     values.pop_front();
                 }
-                values.push_back(j.state.speed.max(0.));
+                if j.state.speed >= 0. {
+                    values.push_back(j.state.speed);
+                } else {
+                    values.clear();
+                }
             }
             ui.wake_in(0.5);
         }
@@ -256,6 +338,10 @@ impl DownloadsPage {
         }
         self.check_results(top, r.h, y, now);
         for i in 0..self.snap.jobs.len() {
+            if y >= top + r.h {
+                y += (self.snap.jobs.len() - i) as f32 * 56.;
+                break;
+            }
             if y + 52. > top && y < top + r.h {
                 let j = self.snap.jobs[i].clone();
                 self.row(ui, cx, rect(r.x, y, r.w - 6., 52.), &j);
@@ -265,14 +351,98 @@ impl DownloadsPage {
         let content = (y - r.y - 4.).max(0.);
         ui.scroll_end(sid, r, content, &Paint::from(th.dim.a(0.45)));
     }
+    pub(super) fn artwork(
+        &mut self,
+        ui: &mut Ui,
+        th: &Theme,
+        pic: Rect,
+        j: &Job,
+        gone: bool,
+        large: bool,
+    ) {
+        let (glyph, color) = style(j.kind, th);
+        let path = inspector::picture(j, gone);
+        // Give the native decoder first chance at pictures. Only ask for a
+        // separate preview if the user's codec can't display that format.
+        let need_thumb = j.thumb.is_empty() && (path.is_empty() || self.thumbs.decode_failed(path));
+        let need_media = j.count == 0
+            && matches!(j.kind, Kind::Video | Kind::Audio)
+            && (j.duration <= 0. || (j.kind == Kind::Video && j.height <= 0));
+        if self.visible
+            && !gone
+            && j.status == Status::Done
+            && (need_thumb || need_media)
+            && !self.asked.contains(&j.id)
+            && self
+                .grab
+                .as_ref()
+                .is_some_and(|g| self.thumbs.backfill(g, j.id, &self.wake))
+        {
+            self.asked.insert(j.id);
+        }
+        let image = self.thumbs.get(path, &self.wake);
+        let alpha = image.map_or(0., |(_, at)| {
+            if ui.st.reduce_motion {
+                1.
+            } else {
+                pixo_ui::Ease::OutCubic.at(((ui.st.time - at) / 0.14).clamp(0., 1.) as f32)
+            }
+        });
+        let radius = if large { 14. } else { 9. };
+        fill_shape(
+            ui,
+            th,
+            pic,
+            radius,
+            Paint::diagonal(&[stop(0., color.a(0.22)), stop(1., color.a(0.045))]),
+        );
+        if alpha < 1. {
+            let mut symbol = pic;
+            let tint = color.fade(1. - alpha);
+            if large {
+                let ext = Path::new(&j.file)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .filter(|e| {
+                        j.count == 0 && e.len() <= 7 && e.chars().all(|v| v.is_ascii_alphanumeric())
+                    });
+                if let Some(ext) = ext {
+                    symbol.y -= 9.;
+                    ui.cv.text(
+                        &ext.to_ascii_uppercase(),
+                        rect(pic.x, pic.cy() + 14., pic.w, 17.),
+                        &th.text(11.).semibold().middle().center().color(tint),
+                    );
+                }
+            }
+            ui.cv.text(
+                glyph,
+                symbol,
+                &TextStyle::icon(if large { 31. } else { 16. }, tint),
+            );
+        }
+        if let Some((img, _)) = image {
+            ui.cv.image(
+                img,
+                pic,
+                radius,
+                alpha,
+                if large { Fit::Contain } else { Fit::Cover },
+            );
+            if alpha < 1. {
+                ui.animate();
+            }
+        }
+    }
+
     fn row(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, j: &Job) {
         let th = cx.th;
         let key = mix(id("dl.row"), j.id);
-        let (glyph, color) = style(j.kind, th);
+        let (_, color) = style(j.kind, th);
         let active = j.status == Status::Running;
+        let failed = j.status == Status::Failed;
         let gone = j.status == Status::Done && self.missing.contains(&j.id);
-        let choose_version = j.status == Status::Failed && j.mode == Mode::Audio
-            && grab::spotify::track_url(&j.url).is_some();
+        let choose_version = versions(j);
         let buttons: &[Action] = if gone {
             actions(Status::Stopped)
         } else if choose_version {
@@ -280,143 +450,209 @@ impl DownloadsPage {
         } else {
             actions(j.status)
         };
-        let controls = buttons.len() as f32 * 26.;
-        let hit = ui.interact(key, rect(r.x, r.y, r.w - controls - 6., r.h));
-        if hit.hovered && (choose_version || (j.status == Status::Done && !gone)) {
+        let end = r.right() - buttons.len() as f32 * 27. - 7.;
+        let pic = rect(r.x + 7., r.cy() - 19., 40., 38.);
+        let tile = ui.interact(mix(key, 91), rect(r.x, r.y, 51., r.h));
+        let hit = ui.interact(key, rect(r.x + 51., r.y, end - r.x - 51., r.h));
+        if hit.hovered || tile.hovered {
             ui.cursor(pixo_ui::Cursor::Hand);
         }
         let hot = ui.feedback(mix(key, 88), &hit, 0.78);
-        fill_shape(ui, th, r, th.radius(11.), th.ink.a(0.048 + hot * 0.045));
-        let pic = rect(r.x + 8., r.cy() - 17., 36., 34.);
-        if self.visible && !gone && j.status == Status::Done
-            && (j.thumb.is_empty() || (j.count == 0 && matches!(j.kind, Kind::Video | Kind::Audio) && j.duration <= 0.))
-            && !self.asked.contains(&j.id)
-            && self.grab.as_ref().is_some_and(|g| self.thumbs.backfill(g, j.id, &self.wake))
-        {
-            self.asked.insert(j.id);
-        }
-        let image = self.thumbs.get(&j.thumb, &self.wake);
-        let alpha = image.map_or(0., |(_, at)| {
-            if ui.st.reduce_motion { 1. } else {
-                pixo_ui::Ease::OutCubic.at(((ui.st.time - at) / 0.14).clamp(0., 1.) as f32)
-            }
-        });
-        if alpha < 1. {
-            fill_shape(ui, th, pic, th.radius(8.), color.a(0.13 * (1. - alpha)));
-            ui.cv.text(glyph, pic, &TextStyle::icon(15., color.fade(1. - alpha)));
-        }
-        if let Some((img, _)) = image {
-            ui.cv.image(img, pic, th.radius(7.), alpha, Fit::Cover);
-            if alpha < 1. { ui.animate(); }
-        }
-        let x = pic.right() + 10.;
-        let end = r.right() - controls - 8.;
-        let title = if active && !j.state.title.is_empty() {
-            &j.state.title
-        } else if j.title.is_empty() {
-            &j.url
+        let zoom = ui.feedback(mix(key, 93), &tile, 0.65);
+        let warn = th.c(rgb(0xFF937D));
+        let tint = if failed || gone { warn } else { color };
+        let opacity = if active {
+            0.115
+        } else if failed || gone {
+            0.085
         } else {
-            &j.title
+            0.04
         };
-        let detail = if gone {
-            t("Moved or deleted since")
+        fill_shape(
+            ui,
+            th,
+            r,
+            11.,
+            Paint::horizontal(&[
+                stop(0., tint.a(opacity + hot * 0.05)),
+                stop(1., th.ink.a(0.024 + hot * 0.04)),
+            ]),
+        );
+        self.artwork(ui, th, pic, j, gone, false);
+        if zoom > 0.01 {
+            ui.cv.fill_rrect(pic, 8., Color::BLACK.a(0.5 * zoom));
+            ui.cv
+                .text("\u{E71E}", pic, &TextStyle::icon(14., Color::WHITE.a(zoom)));
+        }
+        let finished = j.status == Status::Done && !gone && !j.file.is_empty();
+        if !active && zoom < 0.99 {
+            let (mark, ink) = match j.status {
+                Status::Done if !gone => ("\u{E73E}", th.c(rgb(0x58DFC1))),
+                Status::Waiting => ("\u{E823}", th.dim),
+                Status::Stopped => ("\u{E71A}", th.dim),
+                _ => ("\u{E7BA}", warn),
+            };
+            let badge = rect(pic.right() - 11., pic.bottom() - 11., 14., 14.);
+            ui.cv
+                .fill_circle(badge.center(), 7., Color::BLACK.a(0.88 * (1. - zoom)));
+            ui.cv
+                .text(mark, badge, &TextStyle::icon(9., ink.fade(1. - zoom)));
+        }
+        let x = pic.right() + 11.;
+        let title = title(j);
+        let info = if gone {
+            t("File moved or deleted")
+        } else if active && matches!(j.state.stage, Stage::None) {
+            transfer_line(j)
         } else {
             detail(j, cx.settings)
         };
-        ui.tip(&hit, r, &format!("{title}\n{detail}"));
-        let detail = if choose_version && hit.hovered {
-            t("Choose a matching recording")
+        if tile.hovered {
+            ui.tip(
+                &tile,
+                pic,
+                &t(if finished {
+                    "Preview file"
+                } else {
+                    "Download details"
+                }),
+            );
+        }
+        if hit.hovered {
+            ui.tip(&hit, r, &format!("{title}\n{info}"));
+        }
+        let pct = if matches!(j.state.stage, Stage::None) {
+            progress(j)
         } else {
-            detail
+            None
+        };
+        let note = if let Some(p) = pct {
+            percentage(p, &j.state)
+        } else if choose_version {
+            t("Versions")
+        } else if gone || failed {
+            t("Details")
+        } else {
+            String::new()
+        };
+        let label_w = if note.is_empty() {
+            0.
+        } else if pct.is_some() {
+            47.
+        } else {
+            68.
         };
         ui.cv.text(
             title,
-            rect(x, r.y + 5., end - x, 18.),
+            rect(
+                x,
+                r.y + if active { 3. } else { 6. },
+                end - x - label_w,
+                18.,
+            ),
             &th.text(12.)
                 .semibold()
                 .middle()
                 .trim()
                 .color(if gone { th.dim } else { th.ink }),
         );
-        let spark = active && self.samples.get(&j.id).is_some_and(|s| s.len() > 1);
-        let mut text = th.text_dim(10.5).middle().trim();
-        if j.status == Status::Failed {
-            text = text.color(th.c(rgb(0xFF7A6B)));
+        if label_w > 0. {
+            ui.cv.text(
+                &note,
+                rect(
+                    end - label_w,
+                    r.y + if active { 3. } else { 6. },
+                    label_w,
+                    18.,
+                ),
+                &th.text(if pct.is_some() { 12. } else { 10.5 })
+                    .semibold()
+                    .right()
+                    .middle()
+                    .trim()
+                    .color(tint),
+            );
         }
+        let spark = active
+            && matches!(j.state.stage, Stage::None)
+            && self
+                .samples
+                .get(&j.id)
+                .is_some_and(|s| s.len() > 1 && s.iter().any(|&n| n > 0.));
+        let text = th.text_dim(10.5).middle().trim();
         ui.cv.text(
-            &detail,
-            rect(x, r.y + 24., end - x - if spark { 50. } else { 0. }, 17.),
-            &text,
+            &info,
+            rect(
+                x,
+                r.y + if active { 21. } else { 26. },
+                end - x - if spark { 50. } else { 0. },
+                17.,
+            ),
+            &if failed || gone {
+                text.color(warn)
+            } else {
+                text
+            },
         );
         if active {
-            let track = rect(x, r.y + 44., end - x, 2.);
-            ui.cv.fill_rrect(track, 1., th.line);
-            if let Some(f) = j.state.fraction() {
-                let progress = ui.tween(mix(key, 65), f as f32, 0.22, pixo_ui::Ease::OutCubic);
-                if progress > 0. {
-                    ui.cv
-                        .fill_rrect(rect(x, track.y, track.w * progress, 2.), 1., color);
-                }
-            } else {
-                let pos = if ui.st.reduce_motion {
-                    0.5
-                } else {
-                    ui.animate();
-                    (ui.st.time as f32 * 3.).sin() * 0.5 + 0.5
-                };
-                ui.cv.fill_rrect(
-                    rect(x + track.w * 0.75 * pos, track.y, track.w * 0.25, 2.),
-                    1.,
-                    color,
-                );
-            }
+            Self::track(ui, th, rect(x, r.y + 41., end - x, 3.), j, color);
             if spark {
                 let values = &self.samples[&j.id];
                 let peak = values.iter().copied().fold(1., f64::max);
                 let mut prev = None;
                 for (i, v) in values.iter().enumerate() {
                     let p = pt(
-                        end - 44. + 44. * i as f32 / (values.len() - 1) as f32,
-                        r.y + 38. - (v / peak) as f32 * 11.,
+                        end - 41. + 39. * i as f32 / (values.len() - 1) as f32,
+                        r.y + 35. - (v / peak) as f32 * 12.,
                     );
                     if let Some(q) = prev {
                         ui.cv.line(q, p, color, &Stroke::round(1.25));
                     }
                     prev = Some(p);
                 }
+                if let Some(p) = prev {
+                    ui.cv.fill_circle(p, 1.75, color);
+                }
             }
         }
-        if choose_version && hit.clicked && self.grab.is_some() {
+        if self.grab.is_some() && finished {
+            for part in [&hit, &tile] {
+                if part.pressed {
+                    self.drag = None;
+                }
+                if part.held
+                    && self.drag != Some(j.id)
+                    && part.drag_total.x.hypot(part.drag_total.y) > 5.
+                {
+                    self.drag = Some(j.id);
+                    cx.cmds.push(Cmd::DragFiles(vec![PathBuf::from(&j.file)]));
+                }
+            }
+        }
+        if (tile.clicked && self.drag != Some(j.id))
+            || hit.right_clicked
+            || (hit.clicked && !finished && !choose_version)
+        {
             self.keyboard(ui, cx, false);
-            self.sources = Some(sources::Picker::start(&j.url, self.wake.clone()));
+            self.inspect = Some(j.id);
+            self.next_check = 0.;
+            ui.st.scroll(id("dl.issue.scroll")).jump(0.);
+            ui.animate();
+            if self.grab.is_some() {
+                pixo_sound::play("Tap");
+            }
             return;
         }
-        let Some(g) = &self.grab else {
-            for (i, action) in buttons.iter().enumerate() {
-                ui.cv.text(
-                    action.info().0,
-                    rect(end + 3. + i as f32 * 26., r.cy() - 13., 26., 26.),
-                    &TextStyle::icon(11., th.dim),
-                );
-            }
-            return;
-        };
-        if j.status == Status::Done && !gone && !j.file.is_empty() {
-            if hit.pressed {
-                self.drag = None;
-            }
-            if hit.held && self.drag != Some(j.id) && hit.drag_total.x.hypot(hit.drag_total.y) > 5.
-            {
-                self.drag = Some(j.id);
-                cx.cmds.push(Cmd::DragFiles(vec![PathBuf::from(&j.file)]));
-            }
-            if hit.clicked && self.drag != Some(j.id) {
+        if self.grab.is_some() && hit.clicked && self.drag != Some(j.id) {
+            if choose_version {
+                self.versions(ui, cx, j);
+            } else if finished {
                 grab::open_result(Path::new(&j.file), false);
             }
         }
         for (i, action) in buttons.iter().enumerate() {
             let (icon, hint) = action.info();
-            let b = rect(end + 3. + i as f32 * 26., r.cy() - 13., 26., 26.);
+            let b = rect(end + 3. + i as f32 * 27., r.cy() - 13., 26., 26.);
             let tint = match action {
                 Action::Stop => th.c(rgb(0xF0B24A)),
                 Action::Retry | Action::Open | Action::Versions => color,
@@ -425,32 +661,48 @@ impl DownloadsPage {
             let button = circle_button_in(ui, th, mix(key, 10 + i as u64), b, icon, 11., tint);
             ui.tip(&button, b, &t(hint));
             if button.clicked {
+                let Some(g) = &self.grab else { return };
                 pixo_sound::play("Tap");
                 match action {
                     Action::Stop => g.stop(j.id),
-                    Action::Open => grab::open_result(Path::new(&j.file), false),
-                    Action::Reveal => grab::open_result(Path::new(&j.file), true),
-                    Action::Retry if gone => {
-                        // Preserve the original format even if the user changed the default.
-                        let mut settings = cx.settings.clone();
-                        settings.dl_kind = j.mode.key().into();
-                        if g.start(&j.url, &settings).is_some() {
-                            g.dismiss(j.id);
-                            ui.st.scroll(id("dl.history")).jump(0.);
-                        }
-                    }
-                    Action::Retry => g.retry(j.id, cx.settings),
-                    Action::Versions => {
-                        self.keyboard(ui, cx, false);
-                        self.sources = Some(sources::Picker::start(&j.url, self.wake.clone()));
-                        return;
-                    }
+                    Action::Open if finished => grab::open_result(Path::new(&j.file), false),
+                    Action::Reveal if finished => grab::open_result(Path::new(&j.file), true),
+                    Action::Open | Action::Reveal => {}
+                    Action::Retry => self.retry(ui, cx, j, gone),
+                    Action::Versions => self.versions(ui, cx, j),
                     Action::Remove => {
                         g.dismiss(j.id);
                         self.clipboard = None;
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn track(ui: &mut Ui, th: &Theme, track: Rect, j: &Job, color: Color) {
+        ui.cv.fill_rrect(track, track.h / 2., th.track);
+        let (x, w) = if let Some(p) = progress(j) {
+            let key = mix(id("dl.progress"), j.id);
+            let value = ui.tween(key, p, 0.15, pixo_ui::Ease::OutCubic).min(p);
+            (track.x, value * track.w)
+        } else {
+            let pos = if ui.st.reduce_motion {
+                0.5
+            } else {
+                ui.animate();
+                (ui.st.time as f32 * 3.).sin() * 0.5 + 0.5
+            };
+            (track.x + track.w * 0.75 * pos, track.w * 0.25)
+        };
+        if w > 0. {
+            ui.cv.fill_rrect(
+                rect(x, track.y, w, track.h),
+                (track.h / 2.).min(w / 2.),
+                Paint::horizontal(&[
+                    stop(0., color.mix(th.accent, 0.32)),
+                    stop(1., color.mix(th.ink, 0.18)),
+                ]),
+            );
         }
     }
 }
@@ -507,6 +759,48 @@ mod tests {
         assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Songs"))));
         job.kind = Kind::Images;
         assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Images"))));
+    }
+
+    #[test]
+    fn unknown_amount_and_conversion_never_report_a_fake_percent() {
+        let mut job = Job {
+            status: Status::Running,
+            ..Job::default()
+        };
+        assert!(progress(&job).is_none());
+        assert_eq!(transfer_line(&job), t("Starting…"));
+        job.state.done = 4096;
+        job.state.speed = f64::NAN;
+        job.state.eta = f64::INFINITY;
+        assert_eq!(transfer_line(&job), grab::size_text(4096.));
+        job.state.total = 8_000_000_000;
+        job.state.done = job.state.total - 1;
+        assert_eq!(percentage(progress(&job).unwrap(), &job.state), "99%");
+        job.state.done = job.state.total;
+        assert_eq!(percentage(progress(&job).unwrap(), &job.state), "100%");
+        job.state.stage = Stage::Join;
+        assert!(progress(&job).is_none());
+        job.state.stage = Stage::TagSong;
+        assert!(progress(&job).is_none());
+    }
+
+    #[test]
+    fn track_alternatives_require_a_single_track_and_an_interrupted_job() {
+        let mut j = Job {
+            mode: Mode::Audio,
+            url: "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT".into(),
+            ..Job::default()
+        };
+        for status in [Status::Done, Status::Waiting, Status::Running] {
+            j.status = status;
+            assert!(!versions(&j));
+        }
+        for status in [Status::Failed, Status::Stopped] {
+            j.status = status;
+            assert!(versions(&j));
+        }
+        j.url = j.url.replace("/track/", "/playlist/");
+        assert!(!versions(&j));
     }
 
     #[test]

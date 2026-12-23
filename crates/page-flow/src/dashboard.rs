@@ -7,6 +7,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Dashboard {
     pub live: bool,
+    pub activity: bool,
+    pub options: bool,
     files: bool,
     day: Option<usize>,
     week: Week,
@@ -15,6 +17,8 @@ pub(super) struct Dashboard {
 impl Dashboard {
     pub(super) fn reset(&mut self) {
         self.live = false;
+        self.activity = false;
+        self.options = false;
         self.confirming = false;
         self.files = false;
         self.day = None;
@@ -119,6 +123,33 @@ fn action(ui: &mut Ui, th: &Theme, r: Rect, key: &str, glyph: &str, tip: &str) -
 }
 
 impl Dashboard {
+    // Keep the weekly detail one click away. The sparkline always uses
+    // the same seven totals as the expanded graph.
+    fn activity_button(&mut self, ui: &mut Ui, th: &Theme, r: Rect) -> bool {
+        let hit = pixo_kit::row_button(ui, th, id("flow.activity"), r);
+        if hit.clicked {
+            self.activity = !self.activity;
+            self.day = None;
+        }
+        let tint = visual::accent(th);
+        let selected = self.activity;
+        ui.cv.fill_rrect(r, 7., if selected { tint.a(0.16) } else { th.ink.a(0.055) });
+        let max = self.week.days.iter().map(|day| day.total).max().unwrap_or(0).max(1);
+        for (i, day) in self.week.days.iter().enumerate() {
+            let h = (14. * day.total as f32 / max as f32).max(2.);
+            let bar = rect(r.x + 8. + 4. * i as f32, r.cy() + 7. - h, 2.7, h);
+            ui.cv.fill_rrect(bar, 1.3, if day.total == 0 { th.faint } else { tint });
+        }
+        ui.cv.text(
+            &t("Activity"), rect(r.x + 40., r.y, r.w - 61., r.h),
+            &th.text(11.5).medium().middle().trim(),
+        );
+        visual::mark(ui, rect(r.right() - 21., r.y, 18., r.h),
+            if selected { "\u{E70E}" } else { "\u{E70D}" }, th.dim, 10.);
+        ui.tip(&hit, r, &format!("{} · {} {}", t("Tracked time"), t("Today"), duration(self.week.days[6].total)));
+        hit.clicked
+    }
+
     fn chart(&mut self, ui: &mut Ui, th: &Theme, r: Rect, today: LocalTime) -> bool {
         let c = visual::accent(th);
         let mut changed = false;
@@ -233,21 +264,22 @@ impl FlowPage {
             .rev()
             .filter(|(_, p)| !p.hidden)
             .min_by_key(|(_, p)| (!p.pinned, p.stage == 2));
-        let Some((i, project)) = project else {
-            return false;
-        };
+        let Some((i, project)) = project else { return false; };
         let title = if project.name.is_empty() {
             t("Untitled")
         } else {
             project.name.clone()
         };
         let hit = pixo_kit::row_button(ui, th, id("flow.resume.project"), r);
-        visual::mark(ui, rect(r.x, r.y, 23., r.h), "\u{E8B7}", th.dim, 13.);
+        let c = visual::accent(th);
+        ui.cv.fill_rrect(r, 8., th.ink.a(0.05));
+        visual::mark(ui, rect(r.x, r.y, 23., r.h), "\u{E8B7}", c, 13.);
         ui.cv.text(
             &title,
-            rect(r.x + 24., r.y, r.w - 27., r.h),
+            rect(r.x + 25., r.y, r.w - 48., r.h),
             &th.text(11.).medium().middle().trim(),
         );
+        visual::mark(ui, rect(r.right() - 20., r.y, 17., r.h), "\u{E76C}", th.dim, 10.);
         ui.tip(&hit, r, &format!("{} · {}", t("Projects"), title));
         if hit.clicked {
             self.switch(2);
@@ -256,23 +288,47 @@ impl FlowPage {
         hit.clicked
     }
 
+    fn work_options(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let th = cx.th;
+        if action(ui, th, rect(r.x, r.y, 26., 26.), "flow.options.back", "\u{E72B}", "Back") {
+            self.dashboard.options = false;
+            ui.animate();
+            return;
+        }
+        label(ui, th, rect(r.x + 34., r.y, r.w - 34., 26.), "Recent work options");
+        let row = |i: f32| rect(r.x, r.y + 33. + i * 38., r.w, 35.);
+        let paused = cx.settings.work_paused;
+        if hints::link(ui, th, row(0.), if paused { "\u{E768}" } else { "\u{E769}" },
+            if paused { "Resume tracking" } else { "Pause tracking" }) {
+            cx.settings.work_paused = !paused;
+            self.dashboard.options = false;
+            cx.cmds.push(Cmd::SettingsChanged);
+        } else if hints::link(ui, th, row(1.), "\u{ED1A}", "Hide recent work") {
+            self.dashboard.reset();
+            self.offset = 0;
+            cx.settings.work_recent_hidden = true;
+            cx.cmds.push(Cmd::SettingsChanged);
+        } else if hints::link(ui, th, row(2.), "\u{E74D}", "Clear recent work and chart") {
+            self.dashboard.options = false;
+            self.dashboard.confirming = true;
+        } else if hints::link(ui, th, row(3.), "\u{E710}", "Create a project") {
+            self.create_project(ui);
+        } else {
+            return;
+        }
+        ui.animate();
+    }
+
     pub(super) fn dashboard_view(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
         let paused = cx.settings.work_paused;
         let hidden = cx.settings.work_recent_hidden;
-        if action(
-            ui,
-            th,
-            at(if hidden { 130. } else { 196. }, 0., 26., 26.),
-            "flow.quick.new",
-            "\u{E710}",
-            "Create a project",
-        ) {
-            self.create_project(ui);
-            return;
-        }
         if hidden {
+            if action(ui, th, at(130., 0., 26., 26.), "flow.quick.new", "\u{E710}", "Create a project") {
+                self.create_project(ui);
+                return;
+            }
             label(ui, th, at(0., 0., 125., 26.), "Overview");
             if button(
                 ui,
@@ -296,63 +352,8 @@ impl FlowPage {
             self.dashboard.day = None;
             self.offset = 0;
         }
-        if self.dashboard.chart(ui, th, at(0., 32., r.w, 40.), today) {
-            self.offset = 0;
-        }
-        let recent = self
-            .dashboard
-            .day
-            .map_or_else(|| t("Recent"), |i| day_name(today, i));
-        if let Some(filter) = segment(
-            ui,
-            th,
-            id("flow.files"),
-            at(0., 0., 183., 26.),
-            &[&recent, &t("Files")],
-            usize::from(self.dashboard.files),
-        ) {
-            self.dashboard.files = filter == 1;
-            self.offset = 0;
-        }
-        if action(
-            ui,
-            th,
-            at(229., 0., 26., 26.),
-            "flow.pause",
-            if paused { "\u{E768}" } else { "\u{E769}" },
-            if paused {
-                "Resume tracking"
-            } else {
-                "Pause tracking"
-            },
-        ) {
-            cx.settings.work_paused = !paused;
-            cx.cmds.push(Cmd::SettingsChanged);
-        }
-        if action(
-            ui,
-            th,
-            at(262., 0., 26., 26.),
-            "flow.hide",
-            "\u{ED1A}",
-            "Hide recent work",
-        ) {
-            self.dashboard.confirming = false;
-            cx.settings.work_recent_hidden = true;
-            cx.cmds.push(Cmd::SettingsChanged);
-            return;
-        }
-        if action(
-            ui,
-            th,
-            at(295., 0., 26., 26.),
-            "flow.clear",
-            "\u{E894}",
-            "Clear recent work and chart · Keep projects",
-        ) {
-            self.dashboard.confirming = true;
-        }
         if self.dashboard.confirming {
+            label(ui, th, at(5., 20., 310., 26.), "Clear recent work");
             ui.cv.text(
                 &t("Clear recent work and tracked time?"),
                 at(0., 76., r.w, 26.),
@@ -380,8 +381,66 @@ impl FlowPage {
             }
             return;
         }
+        if self.dashboard.options {
+            self.work_options(ui, cx, r);
+            return;
+        }
+        let recent = self.dashboard.day.map_or_else(|| t("Recent"), |i| day_name(today, i));
+        if let Some(filter) = pixo_kit::tab_segment(
+            ui, th, id("flow.files"), at(0., 0., 153., 27.),
+            &[&recent, &t("Files")], usize::from(self.dashboard.files),
+        ) {
+            self.dashboard.files = filter == 1;
+            self.offset = 0;
+        }
+        if self.dashboard.activity_button(ui, th, at(161., 0., 126., 27.)) {
+            self.offset = 0;
+            ui.animate();
+        }
+        if action(ui, th, at(295., 0., 27., 27.), "flow.work.options", "\u{E712}", "Recent work options") {
+            self.dashboard.options = true;
+            self.dashboard.confirming = false;
+            ui.animate();
+            return;
+        }
+        let activity = self.dashboard.activity;
+        if activity && self.dashboard.chart(ui, th, at(0., 32., r.w, 40.), today) {
+            self.offset = 0;
+        }
         let has_project = self.log.projects.iter().any(|p| !p.hidden);
-        if has_project && self.project_shortcut(ui, th, at(0., 161., 125., 27.)) {
+        let first_use = self.dashboard.week.recent.is_empty() && !self.dashboard.files;
+        if !activity && !first_use {
+            let project = at(0., 121., 181., 32.);
+            if has_project {
+                if self.project_shortcut(ui, th, project) {
+                    ui.animate();
+                    return;
+                }
+            } else if hints::link(ui, th, project, "\u{E710}", "New project") {
+                self.create_project(ui);
+                return;
+            }
+            let card = at(189., 121., 134., 32.);
+            let count = self.unread_heads.len();
+            let hit = pixo_kit::row_button(ui, th, id("flow.open.chats"), card);
+            let tint = if count > 0 { visual::accent(th) } else { th.dim };
+            ui.cv.fill_rrect(card, 8., if count > 0 { tint.a(0.14) } else { th.ink.a(0.05) });
+            visual::mark(ui, at(189., 121., 28., 32.), "\u{E8BD}", tint, 13.);
+            let title = if count > 0 {
+                pixo_core::loc::fmt("{0} unread", &[&count])
+            } else { t("Open chats") };
+            ui.cv.text(&title, at(218., 121., 82., 32.), &th.text(11.).semibold().middle().trim());
+            visual::mark(ui, at(302., 121., 17., 32.), "\u{E76C}", th.dim, 10.);
+            ui.tip(&hit, card, &t(if count > 0 { "Unread in Flow" } else { "View conversations" }));
+            if hit.clicked {
+                self.switch(1);
+                self.filter = usize::from(count > 0);
+                ui.animate();
+                return;
+            }
+        }
+        if (activity || first_use) && has_project &&
+            self.project_shortcut(ui, th, at(0., 161., 125., 27.)) {
             ui.animate();
             return;
         }
@@ -405,9 +464,14 @@ impl FlowPage {
             rows
         };
         let count = rows.len();
-        let list = at(0., 76., r.w, 84.);
+        let top = if activity { 76. } else { 32. };
+        let visible = if activity { 3 } else { 2 };
+        let stride = 84. / visible as f32;
+        let list = at(0., top, r.w, 84.);
         if count == 0 {
-            let text = if self.dashboard.day.is_some() {
+            let text = if self.dashboard.files {
+                "No files in this view"
+            } else if self.dashboard.day.is_some() {
                 "No tracked work on this day"
             } else if paused {
                 "Tracking is paused"
@@ -416,14 +480,14 @@ impl FlowPage {
             };
             ui.cv.text(
                 &t(text),
-                at(0., 78., r.w, 24.),
+                at(0., if first_use && !activity { 65. } else { top + 4. }, r.w, 24.),
                 &th.title(13.).middle().center().trim(),
             );
             if self.dashboard.files || self.dashboard.day.is_some() {
                 if button(
                     ui,
                     th,
-                    at(70., 105., 183., 31.),
+                    at(70., top + 35., 183., 31.),
                     "Show all recent work",
                     Tone::Plain,
                 ) {
@@ -435,7 +499,7 @@ impl FlowPage {
             } else if button(
                 ui,
                 th,
-                at(70., 105., 183., 31.),
+                at(70., if activity { 111. } else { 100. }, 183., 31.),
                 "Create a project",
                 Tone::Plain,
             ) {
@@ -453,16 +517,17 @@ impl FlowPage {
                 } else {
                     0
                 })
-                .min(count.saturating_sub(3));
-            for (j, &(i, seconds)) in rows.iter().skip(self.offset).take(3).enumerate() {
+                .min(count.saturating_sub(visible));
+            for (j, &(i, seconds)) in rows.iter().skip(self.offset).take(visible).enumerate() {
                 let item = &self.log.items[i];
-                let y = 76. + j as f32 * 28.;
-                let rr = at(0., y, 259., 27.);
+                let y = top + j as f32 * stride;
+                let rr = at(0., y, 259., stride - 1.);
+                let action_y = y + (stride - 27.) * 0.5;
                 let resp = recent_row(ui, th, rr, item, seconds);
                 let move_item = action(
                     ui,
                     th,
-                    at(262., y, 26., 27.),
+                    at(262., action_y, 26., 27.),
                     &format!("flow.move.{}", item.key),
                     "\u{E8B7}",
                     "Move to project",
@@ -476,7 +541,7 @@ impl FlowPage {
                 if action(
                     ui,
                     th,
-                    at(291., y, 26., 27.),
+                    at(291., action_y, 26., 27.),
                     &format!("flow.ask.{}", item.key),
                     "\u{E8BD}",
                     "Ask about this item",
@@ -495,12 +560,12 @@ impl FlowPage {
                     }
                 }
             }
-            if count > 3 {
-                let h = (list.h * 3. / count as f32).max(12.);
+            if count > visible {
+                let h = (list.h * visible as f32 / count as f32).max(12.);
                 ui.cv.fill_rrect(
                     rect(
                         list.right() - 2.,
-                        list.y + (list.h - h) * self.offset as f32 / (count - 3) as f32,
+                        list.y + (list.h - h) * self.offset as f32 / (count - visible) as f32,
                         2.,
                         h,
                     ),
@@ -509,10 +574,10 @@ impl FlowPage {
                 );
             }
         }
-        let bottom = if has_project {
+        let bottom = if (activity || first_use) && has_project {
             at(130., 161., 193., 27.)
         } else {
-            at(0., 161., r.w, 27.)
+            at(0., 159., r.w, 29.)
         };
         if paused {
             if button(ui, th, bottom, "Resume tracking", Tone::Plain) {
@@ -695,6 +760,8 @@ mod tests {
         event(&mut p, 116., 116., 1.);
         assert_eq!((p.tab, p.offset), (0, 0));
         let mut click = |p: &mut FlowPage, x: f32, y: f32| event(p, x, y, 0.);
+        click(&mut p, 312., 27.);
+        assert!(p.dashboard.activity);
         click(&mut p, 237., 62.);
         assert_eq!(p.dashboard.day, Some(0));
         click(&mut p, 153., 62.);
@@ -703,10 +770,14 @@ mod tests {
         assert!(p.dashboard.files);
         assert_eq!(p.dashboard.week.filtered.len(), 3);
         click(&mut p, 408., 28.);
+        assert!(p.dashboard.options);
+        click(&mut p, 183., 137.);
         assert!(p.dashboard.confirming && p.log.recent_from.is_empty());
         click(&mut p, 191., 167.);
         assert!(!p.dashboard.confirming && p.log.recent_from.is_empty());
         click(&mut p, 408., 28.);
+        assert!(p.dashboard.options);
+        click(&mut p, 183., 137.);
         click(&mut p, 335., 167.);
         assert!(!p.log.recent_from.is_empty());
         assert!(p.log.projects[0].keys.len() >= 3);

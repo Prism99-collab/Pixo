@@ -7,6 +7,7 @@
 use crate::date::wide;
 use crate::shell::Com;
 use std::collections::VecDeque;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -127,7 +128,9 @@ pub fn for_path(path: &str) -> Option<Arc<Icon>> {
     let path = path.to_string();
     cached(&key, move || {
         let large = path.clone();
-        on_sta(move || shell_image(&large, 128, 0x1 | 0x4)).or_else(|| file_info_icon(&path, 0, 0x100))
+        // Ask for a scaled icon. BIGGERSIZEOK can return a much larger
+        // shell bitmap than these small page tiles will ever display.
+        on_sta(move || shell_image(&large, 128, 0x4)).or_else(|| file_info_icon(&path, 0, 0x100))
     })
 }
 
@@ -146,7 +149,7 @@ pub fn shell_thumb(path: &str, px: u32) -> Option<Icon> {
     on_sta(move || shell_image(&path, px, 0x1 | 0x8)) // SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY
 }
 
-/// A picture file made small: `px` wide at most (120 is usual), its shape kept. Read through a copy in memory, so a
+/// A picture file made small: `px` wide at most (120 is usual), its shape kept. The file stays shared, so a
 /// file another program still has open works too. Not kept. Blocks while the picture is decoded (5 to 200 ms).
 pub fn thumbnail(path: &str, px: u32) -> Option<Icon> {
     let path = path.to_string();
@@ -176,8 +179,7 @@ impl Drop for Bitmap {
     }
 }
 
-/// `flags`: SIIGBF_BIGGERSIZEOK (1) with SIIGBF_ICONONLY (4: the app's own icon art, never a stretched small one)
-/// or SIIGBF_THUMBNAILONLY (8).
+/// Request scaled icon art (4) or a thumbnail (8) with larger sizes allowed (1).
 fn shell_image(path: &str, px: u32, flags: i32) -> Option<Icon> {
     let wpath = wide(path);
     // SAFETY: the path is null-terminated; the bitmap is ours until dropped, and its pixels are read within its size.
@@ -275,18 +277,20 @@ unsafe fn icon_pixels(icon: HICON) -> Option<Icon> {
 }
 
 fn decode(path: &str, px: u32) -> Option<Icon> {
-    // (std opens the file sharing everything, as a download just finished may still be held by its browser)
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 256 * 1024 * 1024 {
+    // Decode through the shared handle so a tiny preview doesn't require a
+    // second allocation the size of the entire source file.
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
         return None;
     }
-    let data = std::fs::read(path).ok()?;
-    // SAFETY: plain COM calls; `data` outlives the stream that reads it (both end with this function).
+    // SAFETY: file stays open until the decoder and all derived objects drop.
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = factory.CreateStream().ok()?;
-        stream.InitializeFromMemory(&data).ok()?;
-        let frame = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
+        let decoder = factory.CreateDecoderFromFileHandle(
+            file.as_raw_handle() as usize, std::ptr::null(), WICDecodeMetadataCacheOnDemand,
+        ).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).ok()?;
         if w == 0 || h == 0 {
@@ -425,11 +429,14 @@ mod tests {
         std::fs::write(&file, &bmp).expect("file");
         let path = file.to_string_lossy().into_owned();
         let t = std::time::Instant::now();
+        // A browser or editor can still have the file open for writing.
+        let writer = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
         let small = thumbnail(&path, 120).expect("thumbnail");
         println!("thumbnail: {} × {}, {} ms", small.width, small.height, t.elapsed().as_millis());
         assert!((small.width, small.height) == (120, 60) && ok(&small) && small.bgra[..3] == [10, 200, 30]);
         assert_eq!(for_file(&path).map(|i| i.width), Some(80));
         let t = std::time::Instant::now();
+        drop(writer);
         let shown = shell_thumb(&path, 96);
         println!("shell thumbnail: {:?}, {} ms", shown.as_ref().map(|i| (i.width, i.height)), t.elapsed().as_millis());
         assert!(thumbnail(&format!("{path}.missing"), 120).is_none());

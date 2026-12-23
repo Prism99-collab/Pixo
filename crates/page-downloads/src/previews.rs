@@ -97,6 +97,9 @@ impl Previews {
             self.cache.insert(path, (image, ui.st.time));
         }
     }
+    pub fn decode_failed(&self, path: &str) -> bool {
+        matches!(self.cache.get(path), Some((None, _)))
+    }
     pub fn backfill(&mut self, grab: &Grab, id: u64, wake: &Wake) -> bool {
         if self.probe.result.is_some() {
             return false;

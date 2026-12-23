@@ -74,6 +74,25 @@ fn threads(entries: &[Entry], settings: &Settings, now: i64) -> Vec<usize> {
         })
         .collect()
 }
+/// Rebuild only when the selection or history changes, never on every
+/// animation frame. Keep the six messages shown by this compact view.
+pub(super) struct ChatBody {
+    text: String,
+    latest: usize,
+}
+impl ChatBody {
+    fn build(entries: &[Entry], app: &str, thread: &str) -> Option<Self> {
+        let cutoff = (now_unix() - 3 * 86400) * 1000;
+        let mut items: Vec<_> = entries.iter().enumerate().filter(|(_, e)| {
+            e.at_ms >= cutoff && e.app == app && from_person(e) && key(e) == thread
+        }).collect();
+        items.sort_by_key(|(_, e)| std::cmp::Reverse(e.at_ms));
+        let latest = items.first()?.0;
+        let text = items.into_iter().take(6).rev().map(|(_, e)| e.body.as_str()).collect::<Vec<_>>().join("\n");
+        Some(Self { text, latest })
+    }
+}
+
 impl FlowPage {
     pub(super) fn select_chat(&mut self, entry_id: &str, focus: bool) -> bool {
         let mut candidates = self.entries.iter().filter(|e| e.id == entry_id);
@@ -84,13 +103,14 @@ impl FlowPage {
             return false;
         }
         let thread = key(entry);
-        if !self
-            .thread_indices
-            .iter()
-            .any(|i| key(&self.entries[*i]) == thread)
-        {
+        let Some(&head) = self.thread_indices.iter().find(|&&i| key(&self.entries[i]) == thread) else {
             return false;
-        }
+        };
+        // The detail presents the latest messages from this exact thread,
+        // even when opened from an older notification.
+        self.opened_chats.insert(thread.clone(), self.entries[head].at_ms);
+        self.unread_heads.remove(&head);
+        self.results_dirty = true;
         self.leave_detail();
         self.reply = self.drafts.remove(&thread).unwrap_or_default();
         self.reply_key = Some(thread);
@@ -102,6 +122,7 @@ impl FlowPage {
         if let Some(h) = &self.history {
             let current=self.detail.as_deref().filter(|id|pixo_notify::discord::is_row(id))
                 .and_then(|id|self.entries.iter().find(|e|e.id==id)).cloned();
+            self.chat_body = None;
             self.entries.truncate(self.history_stamp.map_or(0, |(_, n)| n));
             let (reset, added) = h.flow_delta(&mut self.history_stamp);
             let now = now_unix();
@@ -113,11 +134,23 @@ impl FlowPage {
                 let n = added.len();
                 let mut heads: Vec<_> = threads(&added, s, now).into_iter()
                     .map(|i| (i, key(&added[i]))).collect();
-                let replaced: HashSet<_> = heads.iter().map(|(_, k)| k.clone()).collect();
-                heads.extend(self.saved_threads.drain(..)
-                    .filter(|(_, k)| !replaced.contains(k)).map(|(i, k)| (i + n, k)));
-                self.saved_threads = heads;
+                // A delayed notification must not displace a newer reply.
+                let mut inserted: std::collections::HashMap<_, _> = heads.iter().enumerate()
+                    .map(|(pos, (_, k))| (k.clone(), pos)).collect();
+                for (i, k) in self.saved_threads.drain(..) {
+                    if let Some(pos) = inserted.remove(&k) {
+                        if self.entries[i].at_ms > added[heads[pos].0].at_ms {
+                            heads[pos].0 = i + n;
+                        }
+                    } else {
+                        heads.push((i + n, k));
+                    }
+                }
                 self.entries.splice(..0, added);
+                if !heads.is_sorted_by_key(|&(i, _)| std::cmp::Reverse(self.entries[i].at_ms)) {
+                    heads.sort_by_key(|&(i, _)| std::cmp::Reverse(self.entries[i].at_ms));
+                }
+                self.saved_threads = heads;
             }
             let saved = self.entries.len();
             if let Some(n)=&self.notifications {
@@ -148,13 +181,29 @@ impl FlowPage {
             let cutoff = (now - 3 * 86400) * 1000;
             self.saved_threads.retain(|(i, _)| self.entries[*i].at_ms >= cutoff);
             self.thread_indices.clear();
-            self.thread_indices.extend(self.saved_threads.iter().filter_map(|(i, k)| {
-                let cleared = s.chats_cleared.get(k).and_then(|v| parse_at(v));
-                (!cleared.is_some_and(|v| v >= self.entries[*i].at_ms)).then_some(*i)
-            }));
+            self.unread_heads.clear();
+            self.opened_chats.retain(|_, timestamp| *timestamp >= cutoff);
+            // Reuse the same per-conversation keys used by drafts and clearing.
+            // Visiting the list or searching must not mark offscreen rows read.
+            for (i, k) in &self.saved_threads {
+                let timestamp = self.entries[*i].at_ms;
+                if s.chats_cleared.get(k).and_then(|v| parse_at(v)).is_some_and(|v| v >= timestamp) {
+                    continue;
+                }
+                if timestamp > self.session_start_ms && timestamp > self.opened_chats.get(k).copied().unwrap_or(0) {
+                    self.unread_heads.insert(*i);
+                }
+                self.thread_indices.push(*i);
+            }
             if saved < self.entries.len() {
                 let live = threads(&self.entries[saved..], s, now);
-                self.thread_indices.extend(live.into_iter().map(|i| saved + i));
+                for i in live.into_iter().map(|i| saved + i) {
+                    let row = &self.entries[i];
+                    if row.at_ms > self.opened_chats.get(&row.id).copied().unwrap_or(0) {
+                        self.unread_heads.insert(i);
+                    }
+                    self.thread_indices.push(i);
+                }
                 self.thread_indices.sort_by_key(|&i| std::cmp::Reverse(self.entries[i].at_ms));
             }
 
@@ -192,22 +241,53 @@ impl FlowPage {
             _ => false,
         }
     }
-    pub(super) fn unread(&self) -> usize {
-        self.thread_indices
-            .iter()
-            .filter(|i| self.entries[**i].at_ms > self.seen_ms)
-            .count()
+    pub(super) fn chat_options(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let th = cx.th;
+        let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
+        if circle_button(ui, th, id("flow.chats.back"), at(0., 0., 26., 26.), "\u{E72B}", 12.).clicked {
+            ui.animate();
+            return;
+        }
+        label(ui, th, at(34., 0., 280., 26.), "Chat options");
+        let row = |i: f32| at(0., 30. + 35. * i, r.w, 34.);
+        if let Some(&first) = self.thread_indices.first() {
+            if hints::link(ui, th, row(0.), "\u{E70D}", "Open newest chat") {
+                let id = self.entries[first].id.clone();
+                self.select_chat(&id, false);
+                ui.animate();
+                return;
+            }
+            if !self.unread_heads.is_empty() {
+                if hints::link(ui, th, row(1.), "\u{E73E}", "Mark all as read in Flow") {
+                    for i in self.unread_heads.drain() {
+                        let e = &self.entries[i];
+                        self.opened_chats.insert(key(e), e.at_ms);
+                    }
+                    self.results_dirty = true;
+                    self.offset = 0;
+                    ui.animate();
+                    return;
+                }
+            } else {
+                ui.cv.text(&t("All caught up"), row(1.).inset_xy(28., 0.), &th.text_dim(12.).middle().trim());
+            }
+            if hints::link(ui, th, row(2.), "\u{ED1A}", "Hide all chats") {
+                self.manage = Some(Manage::HideChats(self.thread_indices.iter().map(|&i| {
+                    let e = &self.entries[i];
+                    (key(e), e.at_ms)
+                }).collect()));
+                ui.animate();
+                return;
+            }
+        }
+        ui.cv.text(&t("Unread counts chats you haven’t opened in Flow this session. Your apps keep their own read status."),
+            at(4., 141., 315., 47.), &th.text_dim(11.).wrap().max_lines(3).trim());
+        self.manage = Some(Manage::Chats);
     }
     pub(super) fn inbox(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
         let chats = self.tab == 1;
-        if chats && cx.current && self.visible && self.detail.is_none() {
-            self.new_chats = 0;
-            if let Some(i) = self.thread_indices.first() {
-                self.seen_ms = self.seen_ms.max(self.entries[*i].at_ms);
-            }
-        }
         if let Some(entry) = self
             .detail
             .as_ref()
@@ -273,20 +353,19 @@ impl FlowPage {
             );
             if chats {
                 let thread = key(&entry);
-                let mut items: Vec<_> = self
-                    .entries
-                    .iter()
-                    .filter(|e| {
-                        e.at_ms >= (now_unix() - 3 * 86400) * 1000
-                            && e.app == entry.app
-                            && from_person(e)
-                            && key(e) == thread
-                    })
-                    .collect();
-                items.sort_by_key(|e| std::cmp::Reverse(e.at_ms));
-                let body = items.into_iter().take(6).map(|e| e.body.as_str()).rev().collect::<Vec<_>>().join("\n");
-                body_view(&mut self.body_id, ui, th, at(0., 47., 323., 67.), &body, &entry.id);
-                let prompts = if entry.body.contains('?') {
+                if self.chat_body.is_none() {
+                    self.chat_body = ChatBody::build(&self.entries, &entry.app, &thread);
+                }
+                let latest = self.chat_body.as_ref().map(|c| c.latest);
+                let body = self.chat_body.as_ref().map_or(entry.body.as_str(), |c| c.text.as_str());
+                let at_end = body_view(&mut self.body_id, ui, th, at(0., 47., 323., 67.), body, &entry.id, true);
+                if let Some(i) = latest.filter(|i| cx.current && at_end && self.unread_heads.remove(i)) {
+                    self.opened_chats.insert(thread.clone(), self.entries[i].at_ms);
+                    self.results_dirty = true;
+                    ui.animate();
+                }
+                let newest = latest.map_or(&entry, |i| &self.entries[i]);
+                let prompts = if newest.body.contains('?') {
                     ["Yes", "Let me check", "Not yet"]
                 } else {
                     ["Thanks!", "Got it", "Sounds good"]
@@ -402,7 +481,7 @@ impl FlowPage {
                     }
                 }
             } else {
-                body_view(&mut self.body_id, ui, th, at(0., 48., 323., 96.), &entry.body, &entry.id);
+                body_view(&mut self.body_id, ui, th, at(0., 48., 323., 96.), &entry.body, &entry.id, false);
                 if let Some(h) = &self.history {
                     if button(ui, th, at(0., 155., 72., 26.), "Done", Tone::Accent) {
                         h.done(&entry.id);
@@ -451,56 +530,37 @@ impl FlowPage {
             }
             return;
         }
-        if chats {
-            label(ui, th, at(0., 0., 67., 26.), "Chats");
-            if let Some(&first) = self.thread_indices.first().filter(|_| self.query.is_empty()) {
-                let open = at(73., 0., 26., 26.);
-                let hit = circle_button(ui, th, id("flow.newest"), open, "\u{E70D}", 12.);
-                ui.tip(&hit, open, &t("Open newest chat"));
-                if hit.clicked {
-                    let entry_id = self.entries[first].id.clone();
-                    self.select_chat(&entry_id, false);
-                    ui.animate();
-                    return;
-                }
-                let clear = at(103., 0., 26., 26.);
-                let hit = circle_button(ui, th, id("flow.clear_chats"), clear, "\u{E74D}", 12.);
-                ui.tip(&hit, clear, &t("Hide chats until the next message. Keep notification history."));
-                if hit.clicked && !self.preview {
-                    for &index in &self.thread_indices {
-                        let e = &self.entries[index];
-                        cx.settings.chats_cleared.insert(key(e), format_at(e.at_ms));
-                    }
-                    cx.cmds.push(Cmd::SettingsChanged);
-                    self.refresh(cx.settings);
-                    self.offset = 0;
-                    ui.animate();
-                    return;
-                }
-            }
-        } else if let Some(n) = pixo_kit::tab_segment(
-            ui,
-            th,
-            id("flow.filter"),
-            at(0., 0., 149., 26.),
-            &[&t("All"), &t("Waiting")],
-            self.filter,
+        let labels = if chats { [t("All"), t("Unread")] } else { [t("All"), t("Waiting")] };
+        if let Some(n) = pixo_kit::tab_segment(
+            ui, th, id(if chats { "flow.chat.filter" } else { "flow.filter" }),
+            at(0., 0., 133., 26.), &[&labels[0], &labels[1]], self.filter,
         ) {
             self.filter = n;
-            if n != 0 {
+            if n != 0 && !chats {
                 if let Some(h) = &self.history { self.waiting = h.waiting(); }
             }
             self.results_dirty = true;
-            self.offset = 0
+            self.offset = 0;
         }
-        if edit(ui, cx, at(156., 0., if chats { 167. } else { 132. }, 26.), "Search", &mut self.query) {
+        if chats && !self.thread_indices.is_empty() {
+            let more = at(295., 0., 27., 26.);
+            let hit = circle_button(ui, th, id("flow.chat.options"), more, "\u{E712}", 14.);
+            ui.tip(&hit, more, &t("Chat options"));
+            if hit.clicked {
+                self.manage = Some(Manage::Chats);
+                ui.animate();
+                return;
+            }
+        }
+        if edit(ui, cx, at(140., 0., 149., 26.), "Search", &mut self.query) {
             self.results_dirty = true;
             self.offset = 0
         }
         let waiting = !chats && self.filter == 1;
         if self.results_dirty {
-            let mut list = if chats {
-                self.thread_indices.clone()
+            let mut list: Vec<usize> = if chats {
+                self.thread_indices.iter().copied()
+                    .filter(|i| self.filter == 0 || self.unread_heads.contains(i)).collect()
             } else if waiting {
                 (0..self.waiting.len()).collect()
             } else {
@@ -574,6 +634,12 @@ impl FlowPage {
             }
 
             tile(ui, th, rr, resp.hovered);
+            let unread = chats && self.unread_heads.contains(&index);
+            if unread {
+                ui.cv.fill_rrect(rr, 8., th.accent.a(0.07));
+                ui.cv.fill_oval(at(30., y + 7., 7., 7.), visual::accent(th));
+                ui.tip(&resp, rr, &t("Unread in Flow"));
+            }
             let (red, green, blue) = if chats {
                 pixo_notify::text::person_color(&e.title)
             } else {
@@ -594,7 +660,7 @@ impl FlowPage {
             ui.cv.text(
                 &e.title,
                 at(43., y + 4., 191., 19.),
-                &th.text(12.).semibold().middle().trim(),
+                &(if unread { th.title(12.) } else { th.text(12.).medium() }).middle().trim(),
             );
             ui.cv.text(
                 &e.app,
@@ -635,17 +701,23 @@ impl FlowPage {
         }
     }
 }
-fn body_view(previous: &mut String, ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str) {
+fn body_view(previous: &mut String, ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str, chat: bool) -> bool {
     let style = th.text(12.).wrap();
     let height = ui.cv.measure(s, &style, r.w - 10.).h.ceil();
     let sc = id("flow.body");
-    if previous != key {
+    let scroll = ui.st.scroll(sc);
+    let follow = chat && (previous != key || (scroll.at_bottom() && scroll.content != height));
+    scroll.viewport = r.h;
+    scroll.content = height;
+    if previous != key || follow {
         key.clone_into(previous);
-        ui.st.scroll(sc).jump(0.);
+        scroll.jump(if follow { scroll.max() } else { 0. });
     }
     ui.scroll_begin(sc, r);
     ui.cv.text(s, rect(r.x, r.y, r.w - 10., height), &style);
     ui.scroll_end(sc, r, height, &th.accent.into());
+    let scroll = ui.st.scroll(sc);
+    scroll.y >= scroll.max() - 1.
 }
 #[cfg(test)]
 mod tests {
@@ -675,6 +747,25 @@ mod tests {
         page.refresh(&settings);
         assert!(page.detail.is_none() && page.reply.is_empty());
         assert!(h.flush(3000));
+    }
+
+    #[test]
+    fn compact_conversation_shows_the_latest_six_in_order_for_one_recipient() {
+        let now = now_unix() * 1000;
+        let mut entries: Vec<_> = (0..8).map(|i| Entry {
+            app: "Teams".into(), title: "Lee".into(), body: format!("Message {i}"),
+            id: format!("item-{i}"), at_ms: now - (8-i) * 1000,
+        }).collect();
+        entries.swap(7, 3);
+        entries.push(Entry {
+            app: "Teams".into(), title: "Maya".into(), body: "Another conversation".into(),
+            id: "other".into(), at_ms: now,
+        });
+        let body = ChatBody::build(&entries, "Teams", &key(&entries[0])).unwrap();
+        assert_eq!(body.latest, 3);
+        assert_eq!(body.text.lines().collect::<Vec<_>>(), [
+            "Message 2", "Message 3", "Message 4", "Message 5", "Message 6", "Message 7",
+        ]);
     }
 
     #[test]

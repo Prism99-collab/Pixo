@@ -6,6 +6,8 @@ use super::*;
 mod tests;
 
 pub(super) enum Manage {
+    Chats,
+    HideChats(Vec<(String, i64)>),
     Project,
     Projects,
     Clear(String),
@@ -40,6 +42,10 @@ impl FlowPage {
             return;
         };
         let row = |n: f32| at(0., 36. + n * 38., 323., 34.);
+        if matches!(sheet, Manage::Chats) {
+            self.chat_options(ui, cx, r);
+            return;
+        }
         if matches!(sheet, Manage::Project | Manage::Projects) {
             if circle_button(
                 ui,
@@ -161,6 +167,11 @@ impl FlowPage {
                 t("Delete these project notes and links from Pixo. Original files and recent work stay on your PC."),
                 "Delete",
             ),
+            Manage::HideChats(_) => (
+                t("Hide these chats?"),
+                t("They return with the next message. Your notification history and original conversations stay intact."),
+                "Hide",
+            ),
             Manage::Inbox(entries) => (
                 format!("Clear {} {}?", entries.len(), t(if entries.len()==1{"notification"}else{"notifications"})),
                 t("Remove these results from Pixo Inbox and Chats. Messages in the original apps and new arrivals stay intact."),
@@ -180,7 +191,18 @@ impl FlowPage {
             return;
         }
         if button(ui, th, at(164., 146., 158., 32.), verb, Tone::Accent) {
-            self.apply_management(sheet, cx.settings);
+            if let Manage::HideChats(heads) = sheet {
+                if !self.preview {
+                    for (key, timestamp) in heads {
+                        cx.settings.chats_cleared.insert(key, pixo_notify::notif_history::format_at(timestamp));
+                    }
+                    cx.cmds.push(Cmd::SettingsChanged);
+                    self.refresh(cx.settings);
+                    self.offset = 0;
+                }
+            } else {
+                self.apply_management(sheet, cx.settings);
+            }
             ui.animate();
         } else {
             self.manage = Some(sheet);
