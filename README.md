@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.4.2/Pixo-Setup-3.4.2-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.4.2/Pixo-Setup-3.4.2-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/Pixo-Setup-3.5.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/Pixo-Setup-3.5.0-arm64.exe)**
 
-[What’s new in 3.4.2](https://github.com/Prism99-collab/Pixo/releases/tag/v3.4.2) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.5.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.5.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -29,7 +29,7 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.4.2/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/SHA256SUMS.txt).
 
 ## Inside the notch
 
