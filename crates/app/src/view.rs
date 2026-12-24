@@ -16,20 +16,37 @@ struct PageWheel {
     last: f64,
     sum: f32,
     stepped: bool,
+    vertical: bool,
 }
 impl PageWheel {
     fn step(&mut self, delta: f32, now: f64) -> Option<i32> {
-        if delta == 0. { return None; }
-        if now - self.last > 0.22 || (self.stepped && self.sum.signum() != delta.signum()) {
+        self.advance(delta, now, false)
+    }
+
+    fn advance(&mut self, delta: f32, now: f64, vertical: bool) -> Option<i32> {
+        if delta == 0. || !delta.is_finite() { return None; }
+        // Physical wheel detents are separate gestures. Collapse a backlog
+        // into one visible change instead of replaying stale frames.
+        if vertical && delta.abs() >= 1. {
+            *self = Self::default();
+            return Some(delta.signum() as i32);
+        }
+        if now - self.last > 0.22 || self.vertical != vertical || self.sum * delta < 0. {
             self.sum = 0.;
             self.stepped = false;
         }
         self.last = now;
-        if self.stepped { return None; }
+        self.vertical = vertical;
+        if self.stepped && !vertical { return None; }
         self.sum += delta;
         if self.sum.abs() < 100. / 120. { return None; }
-        self.stepped = true;
-        Some(if self.sum > 0. { 1 } else { -1 })
+        let direction = self.sum.signum();
+        if vertical {
+            self.sum = direction * (self.sum.abs() - 1.).max(0.);
+        } else {
+            self.stepped = true;
+        }
+        Some(direction as i32)
     }
 }
 
@@ -606,13 +623,11 @@ impl View {
         self.page_from = from;
         self.page_tail = tail;
         self.page_dir = direction;
-        // C# uses critical damping. The previous velocity follows a reversal,
-        // bounded to keep the outer edge of the strip inside the viewport.
+        // Keep visible edges continuous, but discard momentum away from the new target.
         self.page_progress.configure(0.25, 1.);
         self.page_progress.value = progress;
         self.page_progress.velocity = if progress == 0. || progress == 1. { 0. } else {
-            let room = if progress < 0. { 1. + progress } else { progress };
-            speed.clamp(-24. * room, 24. * (1. - progress))
+            speed.clamp(0., 24. * (1. - progress))
         };
         self.page_progress.target = 1.;
     }
@@ -855,6 +870,18 @@ impl View {
         }
         // Reserve horizontal travel before a tab strip, converter or slider
         // consumes it. Vertical travel remains local to the hovered control.
+        // Consume footer input before advancing the page spring. Otherwise
+        // even a correctly detected reversal paints one more forward frame.
+        let pager = rect(panel.x, panel.y + STATUS_H, PAGE_W, (panel.h - STATUS_H - (shape::EXPANDED.h - STATUS_H - PAGE_H)).max(0.0));
+        let footer = rect(panel.x, pager.bottom(), panel.w, panel.bottom() - pager.bottom());
+        if self.mode == Mode::Expanded && !blocked && !ui.input.down[LEFT] {
+            if let Some((delta, detents)) = ui.navigation_wheel(footer) {
+                if let Some(dir) = self.wheel_gesture.advance(delta, ui.st.time, detents) {
+                    self.turn_bar(dir);
+                    ui.animate();
+                }
+            }
+        }
         let mut sideways = 0.;
         let mut swipe = 0;
         let can_turn = self.mode == Mode::Expanded && !self.menu.is_open() && !self.picker_open() && ui.contains_mouse(panel);
@@ -909,7 +936,6 @@ impl View {
                 &mut self.settings, &mut self.cmds, self.shortcut_taken);
         }
         // ── the pages: the one in view and, while they slide, its neighbour
-        let pager = rect(panel.x, panel.y + STATUS_H, PAGE_W, (panel.h - STATUS_H - (shape::EXPANDED.h - STATUS_H - PAGE_H)).max(0.0));
         let starting = self.page_progress.value == 0. && self.page_progress.velocity == 0.;
         if !self.page_progress.step_fine(pixo_ui::ui::interaction_delta(ui.st.dt, starting)) {
             ui.animate();
@@ -973,14 +999,13 @@ impl View {
         }
 
         // sideways wheel (or Shift + wheel) turns the page, one page per gesture
-        let footer = rect(panel.x, pager.bottom(), panel.w, panel.bottom() - pager.bottom());
         if self.mode != Mode::Expanded {
             self.bar_down = false;
             self.draw_bar(ui, footer);
             return;
         }
         if can_turn && !local_scroll && ui.input.shift { sideways = std::mem::take(&mut ui.input.wheel_h); }
-        let delta = if sideways != 0. { sideways } else { -ui.wheel_over(status) - ui.wheel_over(footer) };
+        let delta = if sideways != 0. { sideways } else if !blocked { -ui.wheel_over(status) } else { 0. };
         let drag = if blocked || self.menu.is_open() || self.picker_open() || self.full_chat() {
             self.mouse_origin = None;
             None
@@ -996,6 +1021,18 @@ impl View {
         self.draw_bar(ui, footer);
     }
 
+    // The bar follows the visible icons, including user-defined pin order.
+    // Full-page swipes still reach every enabled page.
+    fn turn_bar(&mut self, dir: i32) {
+        let next = if let Some(index) = self.bar.iter().position(|&p| p == self.page) {
+            index.checked_add_signed(dir as isize).and_then(|i| self.bar.get(i)).copied()
+        } else {
+            // Unpinned pages light up the final "All pages" slot.
+            self.bar.last().copied().filter(|_| dir < 0)
+        };
+        if let Some(page) = next { self.go_page(page); }
+    }
+
     /// The page bar: one icon per page, a sliding marker under the one in view.
     fn draw_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let neon = self.th.is_neon();
@@ -1008,9 +1045,8 @@ impl View {
         let selected = self.bar.iter().position(|&p| p == self.page).or(Some(n - 1));
         if let Some(index) = selected {
             let end = index as f32;
-            let key = id("bar.position");
-            if ui.st.reduce_motion { ui.spring_snap(key, end); }
-            let pos = ui.spring_fine(key, end, 0.2, 1.).clamp(0., (n - 1) as f32);
+            // Retarget from the painted position without carrying velocity through a reversal.
+            let pos = ui.tween(id("bar.position"), end, 0.16, Ease::OutCubic).clamp(0., (n - 1) as f32);
             let center = row.x + (pos + 0.5) * dot_w;
             let width = (dot_w - 2.).min(30.);
             let lit = rect(center - width * 0.5, row.cy() - 8.5, width, 17.);
@@ -1422,6 +1458,45 @@ mod tests {
             surface.end(&gfx, ui.end()).unwrap();
             assert_eq!(view.page == pages::DESKS, i < 2);
             input.end_frame();
+        }
+    }
+
+    #[test]
+    fn footer_detents_reverse_even_before_the_slide_settles() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        let mut view = View::new(Settings::default());
+        view.set_mode(Mode::Expanded);
+        view.bar = vec![pages::HOME, pages::MUSIC, pages::HARDWARE];
+        let mut st = UiState::default();
+        let mut input = Input::default();
+        input.mouse_in = true;
+        input.mouse = pt(210., 266.);
+        let mut before = 0.;
+        for (i, (wheel, slot)) in [(0.,0),(-1.,1),(0.,1),(1.,0),(-1.,1),(-1.,2),(-1.,2),(1.,1),(1.,0),(1.,0)].into_iter().enumerate() {
+            input.wheel = wheel;
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, i as f64 * 0.025);
+            view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!(view.page,view.bar[slot], "frame {i}");
+            assert_eq!(input.wheel,0.);
+            assert_eq!(view.nudge.velocity,0.);
+            if i == 2 { before = view.page_layers()[0].1.abs(); }
+            if i == 3 { assert!(view.page_layers()[1].1.abs() < before); }
+            input.end_frame();
+        }
+    }
+
+    #[test]
+    fn partial_ticks_change_direction_without_working_off_old_distance() {
+        for vertical in [false, true] {
+            let mut w = PageWheel::default();
+            assert_eq!(w.advance(0.7,0.,vertical), None);
+            assert_eq!(w.advance(-0.45,0.03,vertical), None);
+            assert_eq!(w.advance(-0.45,0.06,vertical), Some(-1));
+            assert_eq!(w.advance(1.,0.09,vertical), Some(1));
         }
     }
 

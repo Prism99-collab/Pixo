@@ -265,11 +265,11 @@ pub fn feed(input: &mut Input, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             input.touch = false;
             let notches = ((wparam.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
             if msg == WM_MOUSEHWHEEL {
-                input.wheel_h += notches;
+                input.wheel_tick(true, notches);
             } else if input.shift {
-                input.wheel_h -= notches;
+                input.wheel_tick(true, -notches);
             } else {
-                input.wheel += notches;
+                input.wheel_tick(false, notches);
             }
             true
         }

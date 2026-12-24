@@ -82,6 +82,10 @@ pub struct Input {
     pub wheel: f32,
     /// Horizontal wheel / touchpad swipe: positive goes right.
     pub wheel_h: f32,
+    /// Final uninterrupted run of wheel ticks this frame for page navigation.
+    /// Controls that adjust continuous values still receive the net wheel total.
+    pub page_wheel: f32,
+    pub page_wheel_h: f32,
     /// Characters typed this frame.
     pub text: String,
     pub keys: Vec<KeyPress>,
@@ -96,6 +100,17 @@ pub struct Input {
 }
 
 impl Input {
+    pub(crate) fn wheel_tick(&mut self, horizontal: bool, delta: f32) {
+        let (total, tail) = if horizontal {
+            (&mut self.wheel_h, &mut self.page_wheel_h)
+        } else {
+            (&mut self.wheel, &mut self.page_wheel)
+        };
+        *total += delta;
+        if *tail * delta < 0. { *tail = 0.; }
+        *tail += delta;
+    }
+
     /// Forgets what only lasts one frame (clicks, wheel, typed keys). Held buttons and the position stay.
     pub fn end_frame(&mut self) {
         if self.touch && !self.direct.busy() {
@@ -106,6 +121,8 @@ impl Input {
         self.double_click = false;
         self.wheel = 0.0;
         self.wheel_h = 0.0;
+        self.page_wheel = 0.;
+        self.page_wheel_h = 0.;
         self.text.clear();
         self.keys.clear();
     }
@@ -684,6 +701,22 @@ impl<'a, 'g> Ui<'a, 'g> {
         0.0
     }
 
+    /// Consume the dominant axis once. Returns (page direction, wheel detents).
+    pub fn navigation_wheel(&mut self, area: Rect) -> Option<(f32, bool)> {
+        if self.disabled || !self.contains_mouse(area) { return None; }
+        let input = &mut self.input;
+        let vertical = if input.page_wheel != 0. { input.page_wheel } else { input.wheel };
+        let horizontal = if input.page_wheel_h != 0. { input.page_wheel_h } else { input.wheel_h };
+        let vertical_wins = vertical.abs() >= horizontal.abs();
+        let delta = if vertical_wins { -vertical } else { horizontal };
+        if delta == 0. { return None; }
+        input.page_wheel = 0.;
+        input.page_wheel_h = 0.;
+        input.wheel = 0.;
+        input.wheel_h = 0.;
+        Some((delta, vertical_wins || input.shift))
+    }
+
     /// Shows a hint once the pointer has rested on this widget.
     pub fn tip(&mut self, r: &Response, anchor: Rect, text: &str) {
         if r.hovered && !r.held && !text.is_empty() {
@@ -1009,6 +1042,17 @@ mod tests {
         assert_eq!(st.tweens.len(), 1);
         assert_eq!(st.tweens[&1].v.value(), 1.);
         assert!(st.tweens.capacity() < peak / 2);
+    }
+
+    #[test]
+    fn page_wheel_preserves_last_direction_inside_one_frame() {
+        let mut input = Input::default();
+        for tick in [1., 1., -0.25, -0.75] { input.wheel_tick(false, tick); }
+        assert_eq!((input.wheel, input.page_wheel), (1., -1.));
+        for tick in [-1., 0.5, 0.5] { input.wheel_tick(true, tick); }
+        assert_eq!((input.wheel_h, input.page_wheel_h), (0., 1.));
+        input.end_frame();
+        assert_eq!((input.page_wheel, input.page_wheel_h), (0., 0.));
     }
 
     #[test]
