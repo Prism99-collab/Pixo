@@ -443,6 +443,17 @@ impl Form<'_, '_, '_> {
             }
         }
         self.connections(s, providers);
+        if self.visible(7, "AI personality") {
+            self.choice("AI personality", &mut s.ai_personality, &["companion", "professional", "cyber"]);
+        }
+        if self.visible(7, "Expression intensity (%)") {
+            if let Some(value) = self.number("Expression intensity (%)", s.ai_expression as f64, 0., 100., 5.) {
+                s.ai_expression = value as i32;
+            }
+        }
+        if self.visible(7, "Chat face sounds") {
+            self.toggle("Chat face sounds", "Uses the volume and voice in Sounds.", &mut s.ai_face_sounds);
+        }
         self.group(7, "Knowledge & tools");
         if self.visible(7, "AI creativity") {
             self.choice("AI creativity", &mut s.ai_creativity, &["precise", "balanced", "creative"]);
@@ -654,7 +665,7 @@ impl Form<'_, '_, '_> {
             self.toggle("Download notifications", "", &mut s.dl_notify);
         }
         if self.visible(9, "Download entire playlists") {
-            self.toggle("Download entire playlists", "", &mut s.dl_playlist);
+            self.toggle("Playlists on other sites", "YouTube playlists always download in full.", &mut s.dl_playlist);
         }
 
         self.group(10, "Receiving");

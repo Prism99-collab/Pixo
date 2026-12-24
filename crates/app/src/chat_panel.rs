@@ -1,4 +1,5 @@
 mod actions;
+mod cards;
 mod agent;
 mod attachment;
 mod assistant;
@@ -19,6 +20,9 @@ mod screen;
 mod selection;
 pub(crate) mod spotify;
 mod steps;
+mod launch;
+mod pc;
+pub(crate) use pc::Diagnostics;
 mod proposals;
 mod recipient;
 #[cfg(test)]
@@ -49,6 +53,7 @@ enum Reply {
     Agent,
 }
 struct Pending {
+    progress: Option<cards::Card>,
     ready: Option<Result<Reply, String>>,
     submitted: Option<String>,
     cancel: Arc<AtomicBool>,
@@ -77,6 +82,9 @@ pub type SharedChat = std::rc::Rc<std::cell::RefCell<ChatPanel>>;
 #[derive(Default)]
 pub struct ChatPanel {
     pub popped: bool,
+    pub(crate) notes: crate::note_panel::SharedNotes,
+    note_result: Option<Receiver<Result<(), &'static str>>>,
+    pub(crate) pc: Option<pc::Diagnostics>,
     pub(crate) notifications: Option<std::sync::Weak<pixo_notify::notify::Notifications>>,
     setup: Option<Box<setup::Setup>>,
     voice: voice::Voice,
@@ -104,6 +112,8 @@ pub struct ChatPanel {
     resume_requested: bool,
     resume_rx: Option<std::sync::mpsc::Receiver<Option<ChatSession>>>,
     layout: conversation::Layout,
+    stream: conversation::Stream,
+    card_icons: pixo_page_clipboard::icons::Cache,
     history_search: history::History,
     pending: Option<Pending>,
     link: agent::Link,
@@ -308,6 +318,7 @@ impl ChatPanel {
         if self.connection_command(&text) {
             return;
         }
+        if retry.is_none() && self.pc_request(cx, &text, wake.clone()) { return; }
         if self.plan_steps(cx,&text,retry.is_some()) {return;}
         if self.dispatch_request(cx, &text, retry.is_some()) {return;}
         self.local = None;
@@ -349,11 +360,13 @@ impl ChatPanel {
         if !matches!(request, Request::Chat | Request::Web(_)) {
             let engine = self.engine.clone();
             let agent = self.agent_ready(cx);
+            let fresh = retry.is_none();
             let (tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
             self.partial.clear();
             self.pending = Some(Pending {
+                progress: None,
                 ready: None,
                 submitted: Some(self.prompt.clone()),
                 cancel,
@@ -379,10 +392,10 @@ impl ChatPanel {
                     }
                     Request::Find(q, app) if settings.ai_tools => {
                         if let Some(e) = engine.filter(|_| !q.is_empty()) {
-                            result = assistant::find(&e, q, app);
+                            result = steps::lookup(&e, q, app, fresh);
                             result.app = app;
                             // "open the newest Rihanna song" is no app name: the AI takes it.
-                            if app && agent && result.entries.is_empty() {
+                            if app && agent && result.entries.is_empty() && result.action.is_none() {
                                 let _ = tx.send(Ok(Reply::Agent));
                                 wake();
                                 return;
@@ -467,6 +480,7 @@ impl ChatPanel {
         self.partial.clear();
         self.jump_to_reply = true;
         self.pending = Some(Pending {
+            progress: None,
             ready: None,
             submitted: Some(if follow.is_some() {
                 prompt.clone()
@@ -482,6 +496,7 @@ impl ChatPanel {
         let acting = settings.ai_chat && (settings.ai_tools || settings.ai_web || settings.ai_memory)
             && file.is_none() && retry.is_none() && follow.is_none();
         let job = acting.then(|| agent::Job {
+            notes: Some((self.notes.clone(), wake.clone())),
             settings: settings.clone(),
             provider,
             engine: self.engine.clone(),
@@ -605,6 +620,18 @@ impl ChatPanel {
         });
     }
     pub fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        if let Some(rx) = &self.note_result {
+            let status = match rx.try_recv() {
+                Ok(Ok(())) => Some("Saved to Notes"),
+                Ok(Err(e)) => Some(e),
+                Err(mpsc::TryRecvError::Disconnected) => Some("Could not save note"),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(message) = status {
+                self.note_result = None;
+                self.action_note = Some((message, ui.st.time + 2.5));
+            }
+        }
         self.poll_recent(cx.settings.ai_history);
         let th = cx.th;
         if self.dock.sheet != Sheet::History || !cx.settings.ai_history {
@@ -662,6 +689,7 @@ impl ChatPanel {
                     if let Some(change)=result.memory_change.take(){
                         self.reminder_undo=None;
                         self.memory_undo=Some(change);
+                        result.reversible = true;
                         result.text.push_str("\n\n/undo · 10 min");
                     }
                     self.local = Some(result);
@@ -719,8 +747,13 @@ impl ChatPanel {
             return;
         }
         if self.pending.is_some() {
+            if let Some(card) = self.pending.as_ref().and_then(|p| p.progress.as_ref()) {
+                card.draw(ui, cx.th, body, &mut self.card_icons, self.wake.as_ref(), true);
+                return;
+            }
             let body = self.approval(ui, cx, body);
             self.transcript(ui, cx, body);
+            self.dock_face(ui, cx, body);
             return;
         }
         if !self.error.is_empty() {
@@ -799,6 +832,7 @@ impl ChatPanel {
                         let flag = Arc::new(AtomicBool::new(false));
                         self.partial.clear();
                         self.pending = Some(Pending {
+                            progress: None,
                             ready: None,
                             submitted: None,
                             cancel: flag.clone(),
@@ -840,17 +874,48 @@ impl ChatPanel {
                 self.local = None;
                 return;
             }
-            let b = rect(x, body.y + 27., body.w, body.h - 27.);
+            if cx.settings.ai_tools {
+                if let Some(action) = &result.pc_action {
+                    if capsule(ui, th, id("chat.pc.action"), rect(body.right()-200.,body.y,124.,23.), &t(action.label()), Tone::Accent).clicked {
+                        cx.cmds.push(action.command());
+                        self.local = None;
+                        return;
+                    }
+                }
+            }
+            if result.reversible && (self.memory_undo.is_some() || self.reminder_undo.is_some())
+                && capsule(ui, th, id("chat.local.undo"), rect(body.right()-152.,body.y,76.,23.), &t("Undo"), Tone::Accent).clicked
+                && cx.current {
+                self.undo_last(cx);
+                return;
+            }
+            let mut b = rect(x, body.y + 27., body.w, body.h - 27.);
+            if let Some(card) = &result.receipt {
+                if b.h >= 115. {
+                    card.draw(ui, th, rect(b.x, b.y, b.w, 70.), &mut self.card_icons, self.wake.as_ref(), false);
+                    b.y += 77.;
+                    b.h -= 77.;
+                }
+            }
             let key = id("chat.local");
             ui.cv.text(
                 &t("On this PC"),
-                rect(x, body.y, body.w - 78., 23.),
-                &th.text(12.).semibold().middle().color(th.accent),
+                rect(x, body.y, body.w - if result.pc_action.is_some() { 205. } else if result.reversible { 158. } else { 78. }, 23.),
+                &th.text(12.).semibold().middle().trim().color(th.accent),
             );
             ui.scroll_begin(key, b);
             let style = th.text(12.).wrap();
-            let mut top = ui.cv.measure(&result.text, &style, b.w - 12.).h;
-            ui.cv.text(&result.text, rect(x, b.y, b.w - 12., top), &style);
+            let mut top = if result.reversible {
+                let h = ui.cv.measure(&result.text, &style, b.w - 36.).h + 24.;
+                ui.cv.fill_rrect(rect(x, b.y, b.w-12., h), 11., th.ink.a(0.055));
+                ui.cv.fill_rrect(rect(x, b.y+12., 3., h-24.), 1.5, th.accent);
+                ui.cv.text(&result.text, rect(x+12., b.y+12., b.w-36., h-24.), &style);
+                h
+            } else {
+                let h = ui.cv.measure(&result.text, &style, b.w - 12.).h;
+                ui.cv.text(&result.text, rect(x, b.y, b.w - 12., h), &style);
+                h
+            };
             let mut remove = None;
             if !cx.settings.ai_memory {
                 result.memories.clear();
@@ -919,6 +984,7 @@ impl ChatPanel {
         if cx.current && self.selection_view(ui, cx, body) { return; }
         if self.chat.is_some() {
             self.transcript(ui, cx, body);
+            self.dock_face(ui, cx, body);
         } else {
             self.welcome(ui, cx, body);
         }

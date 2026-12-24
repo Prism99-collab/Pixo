@@ -12,23 +12,36 @@ pub(super) struct Review {
     items: Vec<Reminder>,
 }
 
-pub(super) struct Undo {
-    before: Vec<Reminder>,
-    after: Vec<Reminder>,
+pub(super) enum Undo {
+    Reminders { before: Vec<Reminder>, after: Vec<Reminder> },
+    Model { provider: String, before: String, after: String, changed: Instant },
 }
 impl ChatPanel {
-    pub(super) fn undo_last(&mut self,cx:&Cx){
+    pub(super) fn undo_last(&mut self,cx:&mut Cx){
         if let Some(change)=self.memory_undo.take(){
             self.local_note(t(if cx.settings.ai_memory && change.undo() {"Memory change undone."}
                 else {"Memory is off, changed or expired. Nothing was undone."}));
-        }else{
+        } else if matches!(self.reminder_undo, Some(Undo::Model { .. })) {
+            let Some(Undo::Model { provider, before, after, changed }) = self.reminder_undo.take() else { return };
+            let model = if provider == "openrouter" {
+                &mut cx.settings.ai_model
+            } else {
+                &mut cx.settings.ai_gemini_model
+            };
+            let valid = provider == cx.settings.ai_provider && *model == after && changed.elapsed().as_secs() < 600;
+            if valid {
+                *model = before;
+                cx.cmds.push(Cmd::SettingsChanged);
+            }
+            self.local_note(t(if valid { "Model change undone." } else { "Model changed or expired. Nothing was undone." }));
+        } else {
             self.undo_reminders();
         }
     }
     pub(super) fn undo_reminders(&mut self) {
         let message = match self.reminder_undo.take() {
-            None => "No recent memory or reminder change to undo.",
-            Some(change) if store().restore_reviewed(&change.after, &change.before, now_unix()) => "Reminder change undone.",
+            None => "No recent change to undo.",
+            Some(Undo::Reminders { before, after }) if store().restore_reviewed(&after, &before, now_unix()) => "Reminder change undone.",
             Some(_) => "Reminders changed or expired. Nothing was undone.",
         };
         self.local_note(t(message));
@@ -71,6 +84,7 @@ impl ChatPanel {
         let reviewed = previous.is_some_and(|r| {
             r.text == text && r.started.elapsed().as_secs() < 15 && r.items == items
         });
+        let mut reversible = false;
         let body = match task.kind {
             Do::Remind => {
                 let what = task.text.as_deref().unwrap_or("").trim();
@@ -107,8 +121,9 @@ impl ChatPanel {
                     after.push(Reminder {text: what.into(), at});
                     after.sort_by_key(|r| r.at);
                     if store().snapshot().items == after {
+                        reversible = true;
                         self.memory_undo=None;
-                        self.reminder_undo = Some(Undo {before: items, after});
+                        self.reminder_undo = Some(Undo::Reminders {before: items, after});
                     }
                 }
                 format!("{title} · {}\n{what}", display(at))
@@ -131,8 +146,9 @@ impl ChatPanel {
                 }
                 match store().clear_reviewed(&items) {
                     Some(count) => {
+                        reversible = true;
                         self.memory_undo=None;
-                        self.reminder_undo = Some(Undo {before: items, after: Vec::new()});
+                        self.reminder_undo = Some(Undo::Reminders {before: items, after: Vec::new()});
                         format!("{} · {count}", t("Reminders cancelled"))
                     },
                     None => t("Reminders changed. Review again."),
@@ -145,8 +161,10 @@ impl ChatPanel {
                 .join("\n"),
         };
         self.pending = Some(Pending {
+            progress: None,
             ready: Some(Ok(Reply::Local(Local {
                 text: body,
+                reversible,
                 ..Default::default()
             }))),
             submitted: Some(self.prompt.clone()),

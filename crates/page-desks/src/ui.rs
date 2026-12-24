@@ -839,6 +839,7 @@ impl Page for DesksPage {
         self.refresh();
     }
     fn hidden(&mut self) {
+        self.chat_desk = None;
         self.icons = Icons::default();
         // A pending destructive or launch confirmation must be opened afresh.
         if matches!(self.screen, Screen::Delete | Screen::Launch(_)) {
@@ -852,6 +853,10 @@ impl Page for DesksPage {
         self.icons = Icons::default();
     }
     fn open_section(&mut self, name: &str, _: &Settings) {
+        if let Some(desk) = name.strip_prefix("chat-desk:") {
+            self.restore_named(desk);
+            return;
+        }
         if let Some(n) = ["restore-1", "restore-2", "restore-3"]
             .iter()
             .position(|s| *s == name)

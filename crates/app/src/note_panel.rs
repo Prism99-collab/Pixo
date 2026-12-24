@@ -8,8 +8,46 @@ use pixo_kit::{capsule, fill_shape, row_button, Cmd, Cx, Tone};
 use pixo_tools::notes::{self, Note, Notes};
 use pixo_ui::{id, rect, EditStyle, Paint, Rect, Ui};
 use std::sync::Arc;
+/// Shared by detached chat and Search. Load once, on a worker only.
+#[derive(Clone, Default)]
+pub(crate) struct SharedNotes(Arc<std::sync::OnceLock<Arc<Notes>>>);
+
+impl SharedNotes {
+    fn load(&self, wake: Wake) -> Arc<Notes> {
+        self.0.get_or_init(|| Notes::load(wake)).clone()
+    }
+
+    pub(crate) fn save(&self, text: &str, wake: Wake, cancel: &std::sync::atomic::AtomicBool) -> Result<(), &'static str> {
+        if text.trim().is_empty() { return Err("Empty note"); }
+        let store = self.load(wake);
+        if store.unreadable() { return Err("Could not read Notes"); }
+        if cancel.load(std::sync::atomic::Ordering::Acquire) { return Err("Cancelled"); }
+        store.quick_note(text, now_unix());
+        if store.flush_confirmed() { Ok(()) } else { Err("Note in memory · Disk save failed") }
+    }
+}
+
+#[test]
+#[ignore = "requires an empty PIXO_DATA scratch directory"]
+fn detached_chat_and_search_share_confirmed_notes() {
+    use std::sync::atomic::AtomicBool;
+    assert!(std::env::var_os("PIXO_DATA").is_some_and(|dir| !dir.is_empty()));
+    let file = pixo_core::paths::data("notes.json");
+    assert!(!file.exists());
+    let search = SharedNotes::default();
+    let detached = search.clone();
+    let store = search.load(pixo_core::no_wake());
+    let body = "Pixo detached assistant fixture";
+    assert!(detached.save(body, pixo_core::no_wake(), &AtomicBool::new(true)).is_err());
+    assert!(store.search(body).is_empty());
+    detached.save(body, pixo_core::no_wake(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(store.search(body).len(), 1);
+    assert_eq!(Notes::load(pixo_core::no_wake()).search(body).len(), 1);
+}
+
 #[derive(Default)]
 pub struct NotePanel {
+    pub(crate) shared: SharedNotes,
     store: Option<Arc<Notes>>,
     loading: Option<std::sync::mpsc::Receiver<Arc<Notes>>>,
     matches: (String, u64, Vec<notes::NoteHit>),
@@ -67,10 +105,11 @@ impl NotePanel {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.loading = Some(rx);
+        let shared = self.shared.clone();
         let _ = std::thread::Builder::new()
             .name("note-loader".into())
             .spawn(move || {
-                let _ = tx.send(Notes::load(w.clone()));
+                let _ = tx.send(shared.load(w.clone()));
                 w();
             });
     }

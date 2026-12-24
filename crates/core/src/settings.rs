@@ -453,6 +453,13 @@ pub struct Settings {
     pub ai_continue: bool,
     /// How it answers: "brief", "balanced" or "detailed".
     pub ai_style: String,
+    /// Chat tone and face animation. Existing profiles retain the companion.
+    #[serde(skip_serializing_if = "default_personality")]
+    pub ai_personality: String,
+    #[serde(skip_serializing_if = "default_alert_volume")]
+    pub ai_expression: i32,
+    #[serde(skip_serializing_if = "default_chat_sounds")]
+    pub ai_face_sounds: bool,
     /// "precise", "balanced" or "creative" (the model's temperature).
     pub ai_creativity: String,
     /// What it should always know or do (the user's own words).
@@ -753,6 +760,9 @@ impl Default for Settings {
             ai_history: true,
             ai_continue: true,
             ai_style: "brief".into(),
+            ai_personality: "companion".into(),
+            ai_expression: 100,
+            ai_face_sounds: true,
             ai_creativity: "balanced".into(),
             ai_instructions: String::new(),
             ai_chat_extra: 0.0,
@@ -785,6 +795,8 @@ impl Default for Settings {
     }
 }
 
+fn default_personality(value: &str) -> bool { value == "companion" }
+fn default_chat_sounds(value: &bool) -> bool { *value }
 fn default_alert_volume(v: &i32) -> bool { *v == 100 }
 
 impl Settings {
@@ -1052,6 +1064,16 @@ mod tests {
         assert_eq!(theirs.len(), 241);
         theirs.sort();
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn companion_options_preserve_old_profiles_and_round_trip() {
+        let mut s = parse(PIXO2.as_bytes()).unwrap();
+        assert_eq!((s.ai_personality.as_str(), s.ai_expression, s.ai_face_sounds), ("companion", 100, true));
+        s.ai_personality = "professional".into();
+        s.ai_expression = 35;
+        s.ai_face_sounds = false;
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
     }
 
     #[test]

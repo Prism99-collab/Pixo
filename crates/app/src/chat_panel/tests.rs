@@ -201,12 +201,59 @@ fn chat_views_preserve_the_current_draft_and_dont_submit_on_navigation() {
 }
 
 #[test]
+fn expanded_chat_welcome_keeps_the_command_draft_local() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(880, 960, 2.).unwrap();
+    for name in ["neon", "g6"] {
+        let mut settings = pixo_core::settings::Settings::default();
+        settings.ai_history = false;
+        settings.ai_chat = true;
+        settings.ai_tools = true;
+        settings.notch_face = true;
+        settings.face_sounds = false;
+        let th = Theme::for_key(name, 16);
+        let mut cx = Cx {
+            settings: &mut settings,
+            th: &th,
+            menu: &mut Menu::default(),
+            cmds: &mut Vec::new(),
+            current: true,
+        };
+        let mut panel = ChatPanel::default();
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        input.focused = true;
+        for i in 0..4 {
+            if i == 2 {
+                panel.prompt = "Why is my PC slow?".into();
+            }
+            let mut cv = off.begin(&g);
+            cv.fill_rect(rect(0., 0., 440., 480.), &th.body);
+            let mut ui = Ui::begin(cv, &mut input, &mut state, i as f64);
+            panel.draw(&mut ui, &mut cx, rect(22., 14., 396., 452.));
+            off.end(&g, ui.end()).unwrap();
+            state.settle();
+            input.end_frame();
+            if i == 1 {
+                if let Some(dir) = std::env::var_os("PIXO_CHAT_TEST_RENDER") {
+                    off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("ai2-{name}.png"))).unwrap();
+                }
+            }
+        }
+        assert_eq!(panel.prompt, "Why is my PC slow?");
+        assert!(panel.pending.is_none());
+    }
+}
+
+#[test]
 fn pending_stop_and_context_draft_do_not_replace_unsent_work() {
     let mut panel = ChatPanel::default();
     assert!(panel.prepare_draft("review this".into()));
     assert!(!panel.prepare_draft("overwrite".into()));
     let cancel = Arc::new(AtomicBool::new(false));
     panel.pending = Some(Pending {
+        progress: None,
         ready: None,
         submitted: Some(panel.prompt.clone()),
         cancel: cancel.clone(),
@@ -270,6 +317,7 @@ fn chat_keyboard_recalls_without_dispatch_and_navigates_history() {
             // Export a prior response while a new prompt is still being written.
             let (tx, rx) = mpsc::channel();
             panel.pending = Some(Pending {
+                progress: None,
                 ready: None,
                 submitted: None,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -478,6 +526,7 @@ fn streaming_does_not_undo_the_readers_scroll() {
     let mut panel = ChatPanel::default();
     let (_tx, rx) = mpsc::channel();
     panel.pending = Some(Pending {
+        progress: None,
         ready: None,
         submitted: Some("hello".into()),
         cancel: Arc::new(AtomicBool::new(false)),
@@ -498,4 +547,92 @@ fn streaming_does_not_undo_the_readers_scroll() {
         assert_eq!(state.scroll(id("chat.transcript")).at_bottom(), i == 0);
         input.end_frame();
     }
+}
+
+#[test]
+fn reviewed_cards_only_dispatch_the_step_clicked() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(880, 536, 2.).unwrap();
+    let mut s = pixo_core::settings::Settings::default();
+    s.ai_chat = true;
+    s.ai_tools = true;
+    let th = Theme::for_key("neon", 16);
+    let mut cx = Cx {
+        settings: &mut s,
+        th: &th,
+        menu: &mut Menu::default(),
+        cmds: &mut Vec::new(),
+        current: true,
+    };
+    let mut panel = ChatPanel::default();
+    panel.local = Some(steps::review(
+        "Set volume to 30 and show weather",
+        vec!["volume 30".into(), "open Pixo Weather".into()],
+        None, false, "bing",
+    ).unwrap());
+    let mut state = UiState::default();
+    let mut input = Input::default();
+    input.mouse_in = true;
+    input.focused = true;
+    input.mouse = pixo_ui::pt(66., 204.);
+    for i in 0..8 {
+        input.down[0] = matches!(i, 2 | 5);
+        input.pressed[0] = input.down[0];
+        input.released[0] = matches!(i, 3 | 6);
+        let mut cv = off.begin(&g);
+        cv.fill_rect(rect(0., 0., 440., 268.), &th.body);
+        let mut ui = Ui::begin(cv, &mut input, &mut state, i as f64 * 0.07);
+        panel.draw(&mut ui, &mut cx, rect(22., 14., 396., 240.));
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+        if i == 1 {
+            if let Some(dir) = std::env::var_os("PIXO_CHAT_TEST_RENDER") {
+                off.save_png(&g, &std::path::PathBuf::from(dir).join("action-card.png")).unwrap();
+            }
+        }
+        let requests = cx.cmds.iter().filter(|v| matches!(v, Cmd::ChangeVolume { .. } | Cmd::ShowPixoPage(_))).count();
+        assert_eq!(requests, usize::from(i>=3) + usize::from(i>=6), "frame {i}");
+    }
+    let receipt = panel.local.as_ref().unwrap().receipt.as_ref().unwrap();
+    assert_eq!((receipt.index, receipt.count), (1, 2));
+}
+
+#[test]
+fn model_card_undo_click_restores_only_this_change() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(440, 268, 1.).unwrap();
+    let mut settings = pixo_core::settings::Settings::default();
+    settings.ai_chat = true;
+    settings.ai_provider = "openrouter".into();
+    settings.ai_model = "original".into();
+    let mut cx = Cx {
+        settings: &mut settings,
+        th: &Theme::for_key("mono", 12),
+        menu: &mut Menu::default(),
+        cmds: &mut Vec::new(),
+        current: true,
+    };
+    let mut state = UiState::default();
+    let mut input = Input::default();
+    input.mouse_in = true;
+    input.focused = true;
+    input.mouse = pixo_ui::pt(300., 69.);
+    let mut panel = ChatPanel::default();
+    for i in 0..4 {
+        input.down[0] = i == 1;
+        input.pressed[0] = i == 1;
+        input.released[0] = i == 2;
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64 * 0.05);
+        if i == 0 {
+            panel.prompt = "/model new".into();
+            panel.submit_prompt(&mut ui, &mut cx);
+        }
+        panel.draw(&mut ui, &mut cx, rect(22., 14., 396., 240.));
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+        assert_eq!(cx.settings.ai_model, if i < 2 { "new" } else { "original" });
+    }
+    assert!(!panel.local.as_ref().unwrap().reversible);
 }

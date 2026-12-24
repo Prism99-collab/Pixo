@@ -1,6 +1,63 @@
 use super::*;
 use pixo_kit::{circle_button, fill_shape, stroke_shape};
-use pixo_ui::{EditStyle, TextStyle};
+use pixo_ui::{stop, EditStyle, Paint, TextStyle};
+
+/// One animation per answer, independent of the provider's token rate. The
+/// finished text layout determines the line breaks even during the reveal.
+#[derive(Default)]
+pub(super) struct Stream {
+    live: bool,
+    height: f32,
+    fade_from: f32,
+    started: f64,
+    settled: Option<(u64, usize)>,
+}
+
+impl Stream {
+    fn reveal(&mut self, height: f32, now: f64, reduced: bool) -> f32 {
+        if height != self.height {
+            self.fade_from = self.height;
+            self.started = now;
+            self.height = height;
+        }
+        if reduced || self.fade_from >= height {
+            return 1.;
+        }
+        let left = (1. - (now - self.started) as f32 / 0.135).clamp(0., 1.);
+        1. - 0.55 * left * left
+    }
+
+    fn draw(&mut self, ui: &mut Ui, words: &str, area: Rect, style: &TextStyle) -> f32 {
+        if words.is_empty() || words == "…" {
+            return 0.;
+        }
+        // One DirectWrite layout serves measurement and both paint passes.
+        let Some(layout) = ui.cv.g.layout(words, style, area.w, f32::INFINITY) else {
+            return 0.;
+        };
+        let h = layout.size.h.ceil();
+        let alpha = self.reveal(h, ui.st.time, ui.st.reduce_motion);
+        let origin = area.pos();
+        if ui.visible(rect(area.x, area.y, area.w, h)) {
+            let split = self.fade_from;
+            let tail = rect(area.x, area.y + split, area.w, h - split);
+            if alpha < 1. && ui.visible(tail) {
+                if split > 0. {
+                    ui.push_clip(rect(area.x, area.y, area.w, split));
+                    ui.cv.draw_layout(&layout, origin, style.color);
+                    ui.pop();
+                }
+                ui.push_clip(tail);
+                ui.cv.draw_layout(&layout, origin, style.color.fade(alpha));
+                ui.pop();
+                ui.animate();
+            } else {
+                ui.cv.draw_layout(&layout, origin, style.color);
+            }
+        }
+        h + 2.
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -79,6 +136,7 @@ impl ChatPanel {
         self.attachment = Default::default();
         self.selection = Default::default();
         self.replace_transcript(None);
+        self.stream = Stream::default();
         self.error.clear();
         self.appeared = None;
         self.prompt.clear();
@@ -195,6 +253,7 @@ impl ChatPanel {
                     self.layout = Layout::default();
                     self.rich.truncate(0);
                     self.trail_open.clear();
+                    self.stream = Stream::default();
                     self.chat = Some(chat);
                 } else {
                     self.error = t("Could not read this chat");
@@ -331,7 +390,10 @@ impl ChatPanel {
             }
             if ed.changed {
                 self.command_index = 0;
-                self.face.typed(before, &self.prompt, ui.st.time);
+                if cx.settings.notch_face {
+                    self.face.configure_chat(cx.settings);
+                    self.face.typed(before, &self.prompt, ui.st.time);
+                }
                 if !self.reviewing_message() { self.local = None; }
                 self.dock.sheet = Sheet::None;
                 self.error.clear();
@@ -409,13 +471,32 @@ impl ChatPanel {
         let measured_count = layout.rows.len();
         layout.index(messages);
         let latest = layout.last_reply.map(|i| layout.rows[i].message);
+        let stream = &mut self.stream;
+        let completed_stream = stream.live && !pending && self.jump_to_reply && stream.height > 0.;
+        if pending && (!stream.live || self.jump_to_reply) {
+            *stream = Stream { live: true, ..Default::default() };
+        } else if stream.live && !pending {
+            stream.settled = latest.map(|i| (session, i));
+            stream.live = false;
+        }
         let face = &mut self.face;
         if cx.settings.notch_face {
             let completed = self.jump_to_reply && self.prompt.is_empty() && latest.is_some();
-            face.conversation(pending, speaking, completed, ui.st.time);
+            face.configure_chat(cx.settings);
+            face.speech_level(if speaking { self.voice.mouth_level() } else { None });
+            let looking = pending && self.partial.lines().rev().take(3).any(|line|
+                line.strip_prefix(trail::RUNNING).is_some_and(|text|
+                    ["Searching", "Researching", "Reading", "Finding"].iter()
+                        .any(|verb| text.trim_start().starts_with(verb))));
+            face.track_input(self.prompt.chars().take(40).count(), looking);
+            let failed = completed && latest.and_then(|i| messages.get(i)).and_then(assistant::visible_text)
+                .is_some_and(|text| trail::leading(text).0.iter().any(trail::Step::failed));
+            if failed { face.outcome_error(ui.st.time); }
+            face.conversation(pending, speaking, completed && !failed, ui.st.time);
         }
         let now = pixo_core::time::local_now();
         let hat = crate::outfit::current(&cx.settings.face_outfit, now.month, now.day);
+        let mut face_ideas = false;
         let mut avatar = |ui: &mut Ui, dot: Rect, number: Option<usize>| {
             if cx.settings.notch_face
                 && (if pending {
@@ -426,9 +507,15 @@ impl ChatPanel {
             {
                 let hit = ui.interact(id("chat.reply.face"), dot);
                 face.interact(ui, &hit);
+                if !pending && cx.current {
+                    if hit.hovered { ui.tip(&hit, dot, &t("Show ideas")); }
+                    face_ideas |= hit.clicked;
+                }
                 if ui.visible(dot) {
                     let slot = rect(dot.cx() - 21., dot.cy() - 12., 42., 24.);
-                    crate::face::draw(ui, th, slot, false, 0., hat, face);
+                    if !face.docking(ui, dot) {
+                        crate::face::draw(ui, th, slot, false, 0., hat, face);
+                    }
                 }
             } else {
                 fill_shape(ui, th, dot, 7., th.accent.a(0.14));
@@ -444,23 +531,32 @@ impl ChatPanel {
             // heights or the scroll range while a response is streaming.
             let turn = number.unwrap_or(usize::MAX - usize::from(user));
             let key = pixo_ui::mix(id("chat.turn") ^ session, turn as u64);
-            let enter = if number.is_none() || number == latest {
+            // A final Markdown response replaces its live counterpart in place.
+            let arrived = number.is_some_and(|i| stream.settled == Some((session, i)));
+            let enter = if !arrived && (number.is_none() || number == latest) {
                 ui.tween_from(key, 0., 1., 0.19, 0., pixo_ui::Ease::OutCubic)
             } else {
                 1.
             };
             ui.push_offset(0., 5. * (1. - enter));
             ui.push_alpha(0.32 + 0.68 * enter);
-            let style = th.text(13.).wrap().line_height(18.);
+            let style = rich::body_style(th, r.w - 49.);
             let b = if user {
                 let max = (r.w - 102.).clamp(60., 360.);
                 let size = ui.cv.measure(text, &style, max);
-                let width = (size.w.ceil() + 24.).min(max + 22.).max(38.);
-                let b = rect(r.right() - width - 12., y, width, size.h.ceil() + 14.);
+                // Wrapped messages retain the measured width so a last word
+                // never shifts to a clipped extra line at fractional DPI.
+                let width = if size.h > 22. { max + 24. } else {
+                    (size.w.ceil() + 26.).min(max + 24.).max(40.)
+                };
+                let b = rect(r.right() - width - 12., y, width, size.h.ceil() + 15.);
                 if ui.visible(b) {
-                    fill_shape(ui, th, b, 11., th.accent.a(0.15));
-                    stroke_shape(ui, th, b.inset(0.5), 11., th.accent.a(0.21), 1.);
-                    ui.cv.text(text, b.inset_xy(11., 7.), &style);
+                    let radii = [14., 5., 14., 14.];
+                    let tint = th.accent.mix(th.ink, 0.10);
+                    ui.cv.fill_rrect4(b, radii, Paint::diagonal(&[
+                        stop(0., tint.a(0.11)), stop(1., tint.a(0.20)),
+                    ]));
+                    ui.cv.text(text, b.inset_xy(12., 7.), &style);
                 }
                 b
             } else {
@@ -470,7 +566,7 @@ impl ChatPanel {
                     ui.cv.text(
                         "Pixo",
                         rect(header.x + 30., y, 62., 24.),
-                        &th.text(12.).semibold().middle(),
+                        &th.text(12.5).semibold().middle().color(th.ink.mix(th.accent, 0.18)),
                     );
                     if number.is_none() {
                         for i in 0..3 {
@@ -490,7 +586,7 @@ impl ChatPanel {
                         }
                     }
                 }
-                let mut area = rect(header.x + 30., y + 26., header.w - 33., 0.);
+                let mut area = rect(header.x + 30., y + 28., header.w - 33., 0.);
                 let top = area.y;
                 let plain = |ui: &mut Ui, text: &str, area: Rect| {
                     if text.is_empty() || text == "…" {
@@ -522,7 +618,7 @@ impl ChatPanel {
                     if !steps.is_empty() {
                         area.y += trail::draw(ui, th, trail_key, &steps, area) + 6.;
                     }
-                    plain(ui, &words, area)
+                    stream.draw(ui, &words, area, &style)
                 };
                 height += trail::source_chips(ui, th, pixo_ui::mix(trail_key, 7), sources, rect(area.x, area.y + height + 4., area.w, 0.));
                 let footer = meta.map_or(0., |meta| {
@@ -532,7 +628,14 @@ impl ChatPanel {
                     }
                     18.
                 });
-                rect(header.x, y, header.w, area.y - top + height + 26. + footer)
+                let h = area.y - top + height + 28. + footer;
+                let guide = rect(header.x + 10.5, y + 30., 1., h - 37.);
+                if h >= 70. && ui.visible(guide) {
+                    ui.cv.fill_rect(guide, Paint::vertical(&[
+                        stop(0., th.accent.a(0.26)), stop(1., th.accent.a(0.02)),
+                    ]));
+                }
+                rect(header.x, y, header.w, h)
             };
             if let Some(index) = number.filter(|_| !pending) {
                 if let Some(action) = actions::toolbar(ui, th, r, b, user, index, speaking) {
@@ -598,6 +701,10 @@ impl ChatPanel {
         }
         rich.truncate(layout.replies);
         ui.scroll_end(key, r, total, &th.dim.into());
+        if face_ideas {
+            self.toggle(Sheet::Ideas, cx);
+            ui.animate();
+        }
         if let Some((index, action)) = picked {
             self.message_action(ui, cx, index, action);
         }
@@ -613,7 +720,12 @@ impl ChatPanel {
             }
         }
         if std::mem::take(&mut self.jump_to_reply) {
-            ui.st.scroll(key).jump(last.min((total - r.h).max(0.)));
+            if completed_stream {
+                // Do not fling the reader back to the top after the last token.
+                ui.st.scroll(key).go(total);
+            } else {
+                ui.st.scroll(key).jump(last.min((total - r.h).max(0.)));
+            }
             ui.animate();
         } else if pending && follow && !ui.st.scroll(key).at_bottom() {
             ui.st.scroll(key).go(total);
@@ -625,6 +737,19 @@ impl ChatPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_answer_reveals_each_line_once_without_restarting_on_tokens() {
+        let mut stream = Stream::default();
+        let first = stream.reveal(19., 0., false);
+        let middle = stream.reveal(19., 0.06, false);
+        assert!(first < middle && middle < 1.);
+        assert_eq!(stream.reveal(19., 0.14, false), 1.);
+        assert_eq!(stream.reveal(38., 0.15, false), first);
+        assert_eq!(stream.fade_from, 19.);
+        assert_eq!(stream.reveal(57., 0.16, true), 1.);
+        assert_eq!(stream.reveal(19., 0.17, false), 1.);
+    }
 
     #[test]
     fn transcript_index_skips_hidden_turns_and_keeps_original_action_numbers() {

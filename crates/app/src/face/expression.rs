@@ -27,8 +27,9 @@ pub(super) fn paint(
     yaw: f32,
     playing: bool,
     beat: f32,
+    speech: Option<f32>,
+    motion: bool,
 ) {
-    let motion = !ui.st.reduce_motion;
     let t = if motion { ui.st.time as f32 } else { 0. };
     let e = envelope(u);
     let bright = if th.is_neon() {
@@ -42,6 +43,7 @@ pub(super) fn paint(
         rgb(0xd83c67)
     };
     let pulse = (u * std::f32::consts::PI).sin();
+    // Canvas arcs start at twelve o’clock. Center smiles at 180° and brows at 0°.
     let smile = matches!(
         mood,
         "hello" | "wave" | "happy" | "smile" | "nod" | "done" | "excited" | "spin" | "gulp"
@@ -72,7 +74,7 @@ pub(super) fn paint(
             "proud" => ui.cv.fill_path(STAR, eye, 1., bright),
             "sad" => ui
                 .cv
-                .arc(pt(x, y - 0.75), 1.65, 20., 140., ink, &Stroke::round(1.3)),
+                .arc(pt(x, y - 0.75), 1.65, 110., 140., ink, &Stroke::round(1.3)),
             "poke" => {
                 ui.cv.line(
                     pt(x + 1.5 * side, y - 1.3),
@@ -95,11 +97,12 @@ pub(super) fn paint(
                 ui.cv
                     .line(pt(x - 1.35, y), pt(x + 1.35, y), ink, &Stroke::round(1.12))
             }
-            "flash" | "alert" | "listen" => ui.cv.fill_circle(eye, 1.95, ink),
+            "listen" => ui.cv.fill_circle(eye, 1.53 + 0.78 * speech.unwrap_or(0.5), ink),
+            "flash" | "alert" => ui.cv.fill_circle(eye, 1.95, ink),
             "surprised" | "curious" => ui.cv.fill_circle(eye, 1.25 + 0.22 * pulse, ink),
             _ if smile || mood == "wink" && side > 0. => {
                 ui.cv
-                    .arc(pt(x, y + 0.8), 1.65, 200., 140., ink, &Stroke::round(1.45));
+                    .arc(pt(x, y + 0.8), 1.65, 290., 140., ink, &Stroke::round(1.45));
             }
             _ => {
                 let w = 3.3 * angle.cos().max(0.18);
@@ -114,7 +117,7 @@ pub(super) fn paint(
         "sad" | "overload" => ui.cv.arc(
             pt(c.x, c.y + 4.3),
             1.4,
-            206.,
+            296.,
             128.,
             ink,
             &Stroke::round(0.84),
@@ -128,14 +131,14 @@ pub(super) fn paint(
         }
         "talk" => ui
             .cv
-            .fill_ellipse(mouth, 1.44, 0.52 + 0.92 * (t * 12.).sin().abs(), ink),
+            .fill_ellipse(mouth, 1.44, 0.42 + speech.unwrap_or_else(|| (t * 12.).sin().abs()), ink),
         _ if playing && mood == "idle" && beat > 0.24 => {
             ui.cv.fill_ellipse(mouth, 1.36, 0.45 + beat, ink)
         }
         _ if smile || matches!(mood, "wink" | "love" | "proud") => ui.cv.arc(
             pt(c.x, c.y + 2.5),
             1.35,
-            22.,
+            112.,
             136.,
             ink,
             &Stroke::round(0.82),

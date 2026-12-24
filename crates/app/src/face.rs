@@ -1,4 +1,5 @@
 //! Idle companion. The 15 DIP silhouette and blink timings follow NotchFace.
+mod arrival;
 mod expression;
 use pixo_kit::Theme;
 use pixo_ui::{id, pt, rect, rgb, stop, Paint, Rect, Stroke, Ui};
@@ -25,8 +26,21 @@ fn silhouette() -> &'static str {
     })
 }
 const PERIOD: f64 = 4.7;
-fn openness(t: f64) -> f32 {
-    let u = t.rem_euclid(PERIOD);
+// Variable intervals and an occasional double blink. Sleep until the next
+// eyelid movement, even when the chat is visible but otherwise at rest.
+fn chat_blink(t: f64) -> (f64, f64) {
+    let phase = (t + 1.).rem_euclid(24.);
+    let mut last = 0.;
+    for next in [4.2, 9.9, 10.25, 14.1, 17.65, 24.] {
+        if phase < next {
+            return (phase - last, next - phase);
+        }
+        last = next;
+    }
+    (0., 4.2)
+}
+
+fn openness(u: f64) -> f32 {
     if u >= 0.2 {
         return 1.;
     }
@@ -53,9 +67,45 @@ pub struct Reactions {
     last_hover: Option<f64>,
     welcome: Option<f64>,
     heard: Option<f64>,
+    chat: Option<ChatStyle>,
+    input_gaze: Option<f32>,
+    searching: bool,
+    speech: Option<f32>,
+    arrival: Option<arrival::Arrival>,
+}
+
+#[derive(Clone, Copy)]
+struct ChatStyle {
+    professional: bool,
+    cyber: bool,
+    intensity: f32,
+    quiet: bool,
 }
 
 impl Reactions {
+    pub fn configure_chat(&mut self, settings: &pixo_core::settings::Settings) {
+        let professional = settings.ai_personality == "professional";
+        self.chat = Some(ChatStyle {
+            professional,
+            cyber: settings.ai_personality == "cyber",
+            intensity: settings.ai_expression.clamp(0, 100) as f32
+                * if professional { 0.0035 } else { 0.01 },
+            quiet: !settings.ai_face_sounds || !settings.face_sounds || !settings.notch_face,
+        });
+    }
+    pub fn track_input(&mut self, chars: usize, searching: bool) {
+        self.input_gaze = (chars > 0).then_some((chars.min(40) as f32 / 40. - 0.5) * 0.68);
+        self.searching = searching;
+    }
+    pub fn speech_level(&mut self, level: Option<f32>) {
+        self.speech = level.map(|v| v.clamp(0., 1.));
+    }
+    pub fn outcome_error(&mut self, now: f64) {
+        if self.awaiting {
+            self.react("Oops", now);
+            self.awaiting = false;
+        }
+    }
     fn poke(&mut self, now: f64) -> &'static str {
         let dizzy = self.pokes[0].is_some_and(|first| (0.0..=1.7).contains(&(now - first)));
         let word = if dizzy { "dizzy" } else { "poke" };
@@ -76,7 +126,7 @@ impl Reactions {
                 .is_none_or(|(_, start, duration)| ui.st.time >= start + duration)
         {
             self.last_hover = Some(ui.st.time);
-            self.react("Happy", ui.st.time);
+            self.react(if self.chat.is_some() { "Curious" } else { "Happy" }, ui.st.time);
         }
         self.hovered = hit.hovered;
         if hit.hovered {
@@ -103,6 +153,9 @@ impl Reactions {
     }
 
     fn say(&mut self, word: &'static str, now: f64) {
+        if self.chat.is_some_and(|s| s.quiet || (s.professional && word != "done")) {
+            return;
+        }
         if !matches!(word, "poke" | "dizzy")
             && self
                 .heard
@@ -117,6 +170,8 @@ impl Reactions {
     }
 
     pub fn listening(&mut self, listening: bool, now: f64) {
+        self.input_gaze = None;
+        self.searching = false;
         if listening && !self.listening {
             self.react("Listen", now);
         }
@@ -127,10 +182,14 @@ impl Reactions {
 
     pub fn conversation(&mut self, thinking: bool, talking: bool, completed: bool, now: f64) {
         if thinking && !self.awaiting {
+            self.active = None;
             self.say("think", now);
         }
         if !thinking && self.awaiting && !talking && completed {
             self.react("Complete", now);
+        }
+        if talking && !self.talking {
+            self.active = None;
         }
         self.awaiting = thinking;
         self.talking = talking;
@@ -142,6 +201,9 @@ impl Reactions {
         self.listening = false;
         self.talking = false;
         self.thinking = typing;
+        if typing && self.active.is_some_and(|(word, _, _)| word == "wave") {
+            self.active = None;
+        }
         self.awaiting = false;
         if self.welcome == Some(entered) {
             return;
@@ -153,7 +215,7 @@ impl Reactions {
             ui.wake_in(delay);
         } else {
             self.welcome = Some(entered);
-            self.react("Wave", ui.st.time);
+            self.react(if self.chat.is_some_and(|s| s.professional) { "Pick" } else { "Wave" }, ui.st.time);
         }
     }
 
@@ -173,7 +235,7 @@ impl Reactions {
             "On" | "Copy" => ("wink", 0.8),
             "Pin" | "Love" => ("love", 1.25),
             "Done" | "Timer" => ("proud", 1.4),
-            "Nothing" => ("curious", 1.6),
+            "Nothing" | "Curious" => ("curious", 1.6),
             "Oops" => ("sad", 1.5),
             "Happy" => ("happy", 1.2),
             "Complete" => ("done", 1.),
@@ -238,15 +300,21 @@ pub fn draw(
         return;
     }
     let time = ui.st.time;
-    let phase = (time + 1.).rem_euclid(PERIOD);
-    let reduced = ui.st.reduce_motion;
+    let (phase, delay) = if state.chat.is_some() {
+        chat_blink(time)
+    } else {
+        let phase = (time + 1.).rem_euclid(PERIOD);
+        (phase, PERIOD - phase)
+    };
+    let intensity = state.chat.map_or(1., |s| s.intensity);
+    let reduced = ui.st.reduce_motion || intensity == 0.;
     let open = if reduced {
         1.
     } else {
         if phase < 0.2 {
             ui.animate()
         } else {
-            ui.wake_in(PERIOD - phase)
+            ui.wake_in(delay)
         }
         openness(phase)
     };
@@ -260,7 +328,7 @@ pub fn draw(
     } else {
         u
     };
-    if !reduced && matches!(mood, "talk" | "listen" | "think") {
+    if !reduced && (matches!(mood, "talk" | "listen" | "think") || state.searching) {
         ui.wake_in(1. / 30.);
     }
     let a = u * std::f32::consts::TAU;
@@ -292,16 +360,43 @@ pub fn draw(
     };
     let gaze = if reduced {
         0.
+    } else if state.searching && mood == "think" {
+        (time.rem_euclid(1.8) as f32 * std::f32::consts::TAU / 1.8).sin() * 0.32
+    } else if let Some(x) = state.input_gaze {
+        x
     } else if mood == "look" {
         0.33 * pulse
     } else if mood == "think" {
         -0.22
+    } else if state.chat.is_some() && ui.input.mouse_in {
+        // ui.mouse() is inverse-scaled, including the welcome zoom.
+        let dx = (ui.mouse().x - body.cx()) / 44.;
+        0.32 * dx / (1. + dx * dx).sqrt()
     } else if ui.input.mouse_in {
         ((ui.mouse().x - body.cx()) / 110.).clamp(-1., 1.) * 0.38
     } else {
         glance
     };
-    let yaw = ui.spring_with(id("face.yaw"), gaze, 0.24, 0.88);
+    let yaw_key = if state.chat.is_some() { id("chat.face.yaw") } else { id("face.yaw") };
+    if reduced { ui.spring_snap(yaw_key, 0.); }
+    let yaw = if state.chat.is_some() {
+        ui.spring_fine(yaw_key, gaze, 0.22, 0.93)
+    } else {
+        ui.spring_with(yaw_key, gaze, 0.24, 0.88)
+    };
+    let pitch = if state.chat.is_some() && !reduced {
+        let target = if state.input_gaze.is_some() {
+            -0.85
+        } else if ui.input.mouse_in && matches!(mood, "idle" | "smile" | "curious" | "listen") {
+            let dy = (ui.mouse().y - body.cy()) / 40.;
+            0.95 * dy / (1. + dy * dy).sqrt()
+        } else {
+            0.
+        };
+        ui.spring_fine(id("chat.face.pitch"), target, 0.24, 0.92) * intensity
+    } else {
+        0.
+    };
     let yaw = if !reduced && mood == "think" {
         yaw + 0.09 * (time as f32 * 2.8).sin()
     } else {
@@ -333,9 +428,14 @@ pub fn draw(
             _ => 0.,
         }
     };
+    let breath = if state.chat.is_some() && body.w >= 100. && !reduced {
+        // Reuse the welcome orbit cadence. No new wake-ups while idle.
+        let cycle = time.rem_euclid(4.6) as f32 * std::f32::consts::TAU / 4.6;
+        0.36 * (cycle + 0.18 * cycle.sin()).sin()
+    } else { 0. };
     let center = pt(
         body.cx(),
-        (body.cy() + 0.9 - beat * 1.6 - 1.3 * bounce)
+        (body.cy() + 0.9 - beat * 1.6 - (1.3 * bounce + breath) * intensity)
             .max(body.y + if hat == "none" { 8. } else { 12.5 }),
     );
     let squeeze = if !reduced && mood == "gulp" {
@@ -374,9 +474,14 @@ pub fn draw(
     } else {
         0.
     };
-    ui.cv.push_rotate(tilt, center);
-    ui.cv
-        .push_scale(1. + 0.21 * squeeze, 1. - 0.27 * squeeze - shrink, center);
+    let squeeze = squeeze * intensity;
+    let shrink = shrink * intensity;
+    ui.cv.push_rotate(tilt * intensity, center);
+    ui.cv.push_scale(
+        1. + 0.21 * squeeze + breath * intensity * 0.025,
+        1. - 0.27 * squeeze - shrink + breath * intensity * 0.036,
+        center,
+    );
     let neon = th.is_neon();
     let (a, b, ink) = if neon {
         (rgb(0x141c27), rgb(0x05080c), th.accent)
@@ -403,13 +508,51 @@ pub fn draw(
             .stroke_path(silhouette(), center, 1., th.accent, &Stroke::round(1.));
     }
     crate::outfit::draw(ui, center, th.accent, hat);
-    expression::paint(ui, th, center, ink, mood, u, open, yaw, playing, beat);
+    if state.chat.is_some_and(|s| s.cyber) {
+        let offset = if reduced { 0. } else { 0.5 * intensity * pulse };
+        for side in [-1., 1.] {
+            let x = center.x + side * (8.3 + offset);
+            let tint = if side < 0. { rgb(0x25e8ff) } else { rgb(0xff418a) };
+            ui.cv.line(pt(x, center.y - 0.5), pt(x, center.y + 2.1), tint, &Stroke::round(0.85));
+        }
+    }
+    let level = if reduced { None } else { state.speech.map(|n| n * intensity) };
+    let features = pt(center.x, center.y + pitch);
+    expression::paint(ui, th, features, ink, mood, u, open, yaw * intensity, playing, beat, level, !reduced);
     ui.cv.pop();
     ui.cv.pop();
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_profile_clamps_motion_and_keeps_errors_distinct_from_success() {
+        let mut f = Reactions::default();
+        let mut s = pixo_core::settings::Settings::default();
+        s.ai_personality = "professional".into();
+        s.ai_expression = -1;
+        f.configure_chat(&s);
+        assert_eq!(f.chat.unwrap().intensity, 0.);
+        f.conversation(true, false, false, 1.);
+        assert!(f.heard.is_none());
+        f.outcome_error(2.);
+        f.conversation(false, false, true, 2.);
+        assert_eq!(f.expression(2.1).0, "sad");
+        f.outcome_error(4.);
+        assert_eq!(f.expression(4.).0, "idle");
+        s.ai_face_sounds = false;
+        s.ai_personality = "cyber".into();
+        s.ai_expression = 150;
+        f.configure_chat(&s);
+        assert_eq!(f.chat.unwrap().intensity, 1.);
+        f.react("Wave", 5.);
+        assert!(f.heard.is_none());
+        f.track_input(100, false);
+        assert_eq!(f.input_gaze, Some(0.34));
+        f.listening(true, 6.);
+        assert!(f.input_gaze.is_none());
+    }
+
     #[test]
     fn wheel_does_not_replace_completion_while_speaking() {
         let mut face = Reactions::default();
@@ -517,6 +660,16 @@ mod tests {
             }
             assert!(!hit.contains(pt(r.cx(), gap)));
         }
+    }
+
+    #[test]
+    fn chat_blinks_keep_their_irregular_gaps() {
+        for t in [3.2, 8.9, 9.25, 13.1, 16.65, 23.] {
+            let (phase, wake) = chat_blink(t + 0.07);
+            assert!((openness(phase) - 0.06).abs() < 0.001);
+            assert!(wake > 0.2);
+        }
+        assert_eq!(openness(chat_blink(3.2 + PERIOD + 0.07).0), 1.);
     }
 
     #[test]

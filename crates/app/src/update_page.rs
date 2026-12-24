@@ -8,18 +8,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E790}",
-        "A new look for Neon",
-        "Softer rain and a flash of color as you switch pages.",
+        "Meet Pixo AI 2.0",
+        "Ask why your PC is slow or save a reply to Notes.",
     ),
     (
         "\u{E9D9}",
-        "Compare AI costs",
-        "See each model’s share of the total in AI usage.",
+        "Review commands",
+        "Check each step before Pixo runs it.",
     ),
     (
         "\u{E9D2}",
-        "Your week at a glance",
-        "Open Chart to compare the last seven days.",
+        "YouTube playlists",
+        "Save videos in order. Stop anytime.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.4.2",
+        VERSION, "3.5.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

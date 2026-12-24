@@ -4,6 +4,16 @@ use super::*;
 use pixo_docs::{MarkdownBlock as Block, MarkdownKind as Kind};
 use pixo_kit::{fill_shape, Theme};
 
+/// Use identical metrics for live and saved paragraphs to avoid rewrapping
+/// plain answers when a provider finishes streaming.
+pub(super) fn body_style(th: &Theme, width: f32) -> pixo_ui::TextStyle {
+    if width >= 380. {
+        th.text(14.).line_height(21.)
+    } else {
+        th.text(13.).line_height(19.)
+    }.wrap()
+}
+
 #[derive(Default)]
 pub(super) struct Replies(Vec<Entry>);
 
@@ -151,11 +161,11 @@ impl Replies {
             let steps = b.kind == Kind::Paragraph && b.text.starts_with('▸');
             let pad = if code || quote { 10. } else { 0. };
             let mut font = match b.kind {
-                Kind::Heading => th.text(if b.level <= 2 { 15. } else { 13. }).semibold(),
+                Kind::Heading => th.text(if b.level <= 2 { 16. } else { 14. }).semibold().line_height(22.),
                 Kind::Code => th.text(11.5),
                 Kind::Quote => th.text_dim(12.5),
                 _ if steps => th.text_dim(11.).line_height(16.),
-                _ => th.text(13.).line_height(18.),
+                _ => body_style(th, r.w),
             }
             .wrap();
             if code {
@@ -193,7 +203,12 @@ impl Replies {
                     &font,
                 );
             }
-            y += area.h + 6.;
+            let gap = match b.kind {
+                Kind::Bullet | Kind::Number => 2.,
+                Kind::Heading => 4.,
+                _ => 7.,
+            };
+            y += area.h + gap;
         }
         Some(y - r.y)
     }

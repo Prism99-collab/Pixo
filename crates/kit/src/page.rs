@@ -83,6 +83,7 @@ pub enum Cmd {
     SetDesktopIcons(bool),
     AdjustBrightness { relative: bool, percent: i32 },
     ShowPixoPage(usize),
+    RestoreDesk(String),
     Media(&'static str),
     Focus(Option<bool>),
     LockNotch,

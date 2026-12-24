@@ -64,6 +64,11 @@ impl Encoder {
 }
 /// Call only from a worker thread. Finish returns captured sound, cancel discards it.
 pub fn dictate(finish: &AtomicBool, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    dictate_metered(finish, cancel, |_| {})
+}
+
+/// Share the peak already computed for speech detection without opening a second stream.
+pub fn dictate_metered(finish: &AtomicBool, cancel: &AtomicBool, mut meter: impl FnMut(f32)) -> Result<Vec<u8>, String> {
     let _com = Com::init();
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled".into());
@@ -93,7 +98,9 @@ pub fn dictate(finish: &AtomicBool, cancel: &AtomicBool) -> Result<Vec<u8>, Stri
         && !cancel.load(Ordering::Acquire)
     {
         mic.read(|bytes, frames| {
-            if peak(bytes, &f) > 0.012 {
+            let amplitude = peak(bytes, &f);
+            meter(amplitude);
+            if amplitude > 0.012 {
                 voiced += frames;
                 last = Instant::now();
             }

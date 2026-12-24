@@ -293,7 +293,9 @@ impl Notch {
         view.set_page(pixo_kit::pages::SEARCH,Box::new(search));
         view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
         let hardware = pixo_page_hardware::HardwarePage::new(services.hw.clone(), waker());
-        let health = crate::health::Health::new(hardware.strain_log().expect("live hardware log"));
+        let log = hardware.strain_log().expect("live hardware log");
+        chat.borrow_mut().pc = Some(crate::chat_panel::Diagnostics::new(&services.hw, &log));
+        let health = crate::health::Health::new(log);
         view.set_page(pixo_kit::pages::HARDWARE, Box::new(hardware));
         view.set_page(pixo_kit::pages::HOME, Box::new(services.home(waker())));
         let notify = alerts.as_ref().map(|a| a.service.clone());
@@ -1675,8 +1677,15 @@ impl Notch {
                 }
             }
             Cmd::AdjustBrightness { relative, percent } => pixo_power::brightness::adjust_panel(relative, percent),
+            Cmd::RestoreDesk(name) => {
+                if !self.session_locked && !self.view.settings.locked && self.view.settings.ai_tools
+                    && self.view.restore_chat_desk(&name) {
+                    self.expand(true);
+                    self.dirty = true;
+                }
+            }
             Cmd::ShowPixoPage(page) => {
-                if self.view.go_page(page) {
+                if self.view.open_assistant_page(page) {
                     self.expand(true);
                     self.sync_monitor();
                     self.dirty = true;
@@ -1818,7 +1827,7 @@ impl Notch {
                 for cmd in window.chat_commands(){
                     match cmd {
                         Cmd::SettingsChanged|Cmd::OpenPrefs(_)|Cmd::DockChat|
-                        Cmd::SetRadio{..}|Cmd::SetDesktopIcons(_)|Cmd::AdjustBrightness{..}|Cmd::ShowPixoPage(_)|
+                        Cmd::SetRadio{..}|Cmd::SetDesktopIcons(_)|Cmd::AdjustBrightness{..}|Cmd::ShowPixoPage(_)|Cmd::RestoreDesk(_)|
                         Cmd::ChangeVolume{..}|Cmd::SetMute(_)|Cmd::Focus(_)|Cmd::Media(_)|Cmd::StartTimer(_)=>self.run(cmd),
                         _=>{}
                     }

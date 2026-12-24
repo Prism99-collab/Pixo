@@ -473,7 +473,7 @@ impl DownloadsPage {
             }
         }
         for (i, (text, on)) in [
-            ("Download playlists", &mut s.dl_playlist),
+            ("Playlists on other sites", &mut s.dl_playlist),
             ("Notify when finished", &mut s.dl_notify),
         ]
         .into_iter()

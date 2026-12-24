@@ -44,6 +44,7 @@ impl ChatPanel {
         } else {
             &mut cx.settings.ai_model
         };
+        let mut changed = false;
         if !arg.is_empty() {
             if arg.len() > 192
                 || keys::kind_of(arg).is_some()
@@ -55,12 +56,21 @@ impl ChatPanel {
                 self.error = t("Enter a model ID or /model auto. Use /key to connect an API key.");
                 return;
             }
-            *model = if arg.eq_ignore_ascii_case("free") || arg.eq_ignore_ascii_case("auto") {
+            let after = if arg.eq_ignore_ascii_case("free") || arg.eq_ignore_ascii_case("auto") {
                 openrouter::DEFAULT_MODEL.to_owned()
             } else {
                 arg.to_owned()
             };
-            cx.cmds.push(Cmd::SettingsChanged);
+            if *model != after {
+                let before = std::mem::replace(model, after.clone());
+                self.memory_undo = None;
+                self.reminder_undo = Some(reminders::Undo::Model {
+                    provider: cx.settings.ai_provider.clone(), before, after,
+                    changed: std::time::Instant::now(),
+                });
+                changed = true;
+                cx.cmds.push(Cmd::SettingsChanged);
+            }
         }
         let label = if model.is_empty() || model == openrouter::DEFAULT_MODEL {
             t("Automatic")
@@ -68,10 +78,12 @@ impl ChatPanel {
             model.clone()
         };
         self.local_note(format!(
-            "{} · {label}\n\n{}",
+            "{} · {label}{}\n\n{}",
             t("Model"),
+            if changed { "   /undo · 10 min" } else { "" },
             t("Type /model followed by a model ID, or /model auto for automatic selection.")
         ));
+        if let Some(result) = &mut self.local { result.reversible = changed; }
     }
 
     pub(super) fn submit_prompt(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -334,4 +346,27 @@ fn enter_keeps_launcher_commands_local_in_both_windows() {
             }
         }
     }
+}
+
+#[test]
+fn model_undo_respects_subsequent_edits() {
+    let mut panel = ChatPanel::default();
+    let mut settings = pixo_core::settings::Settings::default();
+    settings.ai_provider = "openrouter".into();
+    settings.ai_model = "original".into();
+    let mut cx = Cx {
+        settings: &mut settings,
+        th: &pixo_kit::Theme::for_key("mono", 12),
+        cmds: &mut vec![],
+        menu: &mut Default::default(),
+        current: true,
+    };
+    panel.model_command(&mut cx, "new");
+    assert_eq!(cx.settings.ai_model, "new");
+    panel.undo_last(&mut cx);
+    assert_eq!(cx.settings.ai_model, "original");
+    panel.model_command(&mut cx, "new");
+    cx.settings.ai_model = "other".into();
+    panel.undo_last(&mut cx);
+    assert_eq!(cx.settings.ai_model, "other");
 }

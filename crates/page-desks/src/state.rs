@@ -72,6 +72,7 @@ pub struct DesksPage {
     last_check: Option<std::time::Instant>,
     merge_undo: bool,
     queued: Option<usize>,
+    pub(super) chat_desk: Option<String>,
     undo: Vec<Undo>,
     pub(super) selected: usize,
     pub(super) icons: Icons,
@@ -103,6 +104,7 @@ impl DesksPage {
             last_check: None,
             merge_undo: false,
             queued: None,
+            chat_desk: None,
             undo: vec![],
             selected: 0,
             icons: Default::default(),
@@ -301,6 +303,21 @@ impl DesksPage {
         self.status.clear();
     }
 
+    pub(super) fn restore_named(&mut self, name: &str) {
+        if !self.loaded {
+            self.queued = None;
+            self.chat_desk = Some(name.to_owned());
+            self.load();
+            return;
+        }
+        let selected = desk_index(&self.book, name);
+        match selected {
+            Some(i) if !self.busy() => self.request_restore(i),
+            Some(_) => self.status = "Wait for the current layout to finish.".into(),
+            None => self.status = "Choose a saved desk or use its number.".into(),
+        }
+    }
+
     pub(super) fn request_restore(&mut self, n: usize) {
         self.restore(n, None);
     }
@@ -310,6 +327,7 @@ impl DesksPage {
             return;
         }
         if !self.loaded {
+            self.chat_desk = None;
             self.queued = Some(n);
             self.load();
             return;
@@ -482,6 +500,7 @@ impl DesksPage {
         match result {
             Err(e) => {
                 self.queued = None;
+                self.chat_desk = None;
                 if self.screen == Screen::Delete {
                     self.screen = Screen::Edit;
                 }
@@ -490,7 +509,9 @@ impl DesksPage {
             Ok(ResultMsg::Loaded(b)) => {
                 self.loaded = true;
                 self.book = b;
-                if let Some(i) = self.queued.take() {
+                if let Some(name) = self.chat_desk.take() {
+                    self.restore_named(&name);
+                } else if let Some(i) = self.queued.take() {
                     self.request_restore(i);
                 } else {
                     self.refresh();
@@ -598,4 +619,30 @@ impl DesksPage {
             self.icons.request(&self.wake);
         }
     }
+}
+
+// Resolve against the live book. Never guess between similarly named layouts.
+fn desk_index(book: &Book, name: &str) -> Option<usize> {
+    let key = name.trim().to_lowercase();
+    if key.is_empty() { return None; }
+    if let Ok(n) = key.parse::<usize>() {
+        let index = n.checked_sub(1)?;
+        return book.get(index)?.as_ref().map(|_| index);
+    }
+    let mut hits = book.iter().enumerate().filter(|(_, d)| {
+        d.as_ref().is_some_and(|d| d.name.trim().to_lowercase() == key)
+    });
+    let (index, _) = hits.next()?;
+    hits.next().is_none().then_some(index)
+}
+
+#[test]
+fn chat_desks_resolve_only_exact_names_or_saved_numbers() {
+    let mut book = Book::default();
+    book[19] = Some(Layout { name: "Editing".into(), slots: vec![] });
+    assert_eq!(desk_index(&book, "EDITING"), Some(19));
+    assert_eq!(desk_index(&book, "20"), Some(19));
+    for name in ["", "edit", "1", "0", "21"] { assert_eq!(desk_index(&book, name), None); }
+    book[2] = book[19].clone();
+    assert_eq!(desk_index(&book, "editing"), None);
 }

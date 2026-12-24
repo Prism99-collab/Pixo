@@ -146,7 +146,7 @@ fn last_user_text(messages: &[Value]) -> String {
 /// which answers in a second or two and has many more free requests. Instant.
 pub fn needs_smart(messages: &[Value]) -> bool {
     let text = last_user_text(messages);
-    if text.contains("[Attached file:") || len(&text) > 350 || wants_chart(&text) || wants_document(&text) {
+    if text.contains("[Attached file:") || rx!(r"\b(and then|followed by|after that|puis|ensuite|ثم|بعد ذلك|حلل|اشرح|قارن)\b").is_match(&text) || len(&text) > 350 || wants_chart(&text) || wants_document(&text) {
         return true;
     }
     rx!(r"\b(write|draft|rewrite|essay|letter|report|code|script|program|debug|fix (this|my) code|function|analy[sz]e|analysis|compare|comparison|pros and cons|plan|strategy|design|architect|optimi[sz]e|explain (why|how|in detail)|step by step|calculate|solve|prove|equation|math|translate (this|the following)|summari[sz]e (this|the) (document|file|pdf|article|text)|r[ée]dige|[ée]cris|explique|analyse|compare|plan)\b").is_match(&text)
@@ -421,7 +421,16 @@ fn order_of(google: &[Cand], groq: &[Cand], smart: bool, picked_groq: bool, pick
         order.extend(google.first().cloned());
     }
     let mut rest: Vec<Cand> = groq.iter().chain(google).cloned().collect();
-    rest.sort_by_key(|c| (c.weak(smart), band(speed(c).unwrap_or_else(|| c.usual_ms()))));
+    // Break ties for quick requests using the local text rate card. Keep the
+    // explicit selection and reliability tier ahead of estimated savings.
+    rest.sort_by_cached_key(|c| {
+        let latency = band(speed(c).unwrap_or_else(|| c.usual_ms()));
+        let price = if smart { 0 } else {
+            crate::rates::lookup(if c.groq { "groq" } else { "gemini" }, &c.id, 1000)
+                .map_or(u64::MAX, |rate| (rate.price(1000, 250, 0, 0, 0) * 1e9) as u64)
+        };
+        (c.weak(smart), latency, price)
+    });
     order.extend(rest);
     let mut chain: Vec<Cand> = Vec::new();
     for c in order {
@@ -938,6 +947,15 @@ mod tests {
         let seen = |messages: Vec<Value>| needs_vision(&messages);
         let picture = json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:x"}}]});
         assert!(seen(vec![picture.clone()]) && !seen(vec![picture.clone(), json!({"role": "assistant", "content": "a cat"}), json!({"role": "user", "content": "thanks"})]) && !seen(vec![]));
+    }
+
+    #[test]
+    fn quick_requests_break_speed_ties_by_known_cost() {
+        let models = [cand(false, "gemini-2.5-flash"), cand(false, "gemini-2.5-flash-lite")];
+        let order = |smart, manual| order_of(&models, &[], smart, false, manual, &|_|Some(550.));
+        assert_eq!(order(false, false)[0], models[1]);
+        assert_eq!(order(false, true)[0], models[0]);
+        assert_eq!(order(true, false)[0], models[0]);
     }
 
     #[test]

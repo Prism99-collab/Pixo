@@ -5,6 +5,7 @@ use std::io::Write;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Copy,
+    SaveNote,
     Edit,
     Shorter,
     More,
@@ -20,6 +21,7 @@ const ASSISTANT: &[(Action, &str, &str)] = &[
     (More, "\u{E710}", "More detail"),
     (Speak, "\u{E767}", "Read aloud"),
     (Copy, "\u{E8C8}", "Copy"),
+    (SaveNote, "\u{E74E}", "Save to Notes"),
     (Retry, "\u{E72C}", "Retry"),
     (
         Bad,
@@ -229,6 +231,19 @@ impl ChatPanel {
         }
         ui.animate();
         let note = match action {
+            SaveNote => {
+                if self.note_result.is_some() { return; }
+                let Some(wake) = self.wake.clone() else { return };
+                let store = self.notes.clone();
+                let (tx, rx) = mpsc::channel();
+                self.note_result = Some(rx);
+                std::thread::spawn(move || {
+                    let result = store.save(&text, wake.clone(), &AtomicBool::new(false));
+                    let _ = tx.send(result);
+                    wake();
+                });
+                "Saving…"
+            }
             Copy => {
                 if pixo_ui::win::set_clipboard_text(&text) {
                     pixo_sound::play("Copy");

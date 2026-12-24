@@ -1,6 +1,6 @@
 mod usage;
 use super::*;
-use pixo_kit::{fill_shape, stroke_shape, MenuItem, Theme};
+use pixo_kit::{fill_shape, MenuItem, Theme};
 use pixo_ui::{pt, rgb, Cursor, TextStyle};
 
 #[derive(Default, PartialEq, Copy, Clone)]
@@ -22,6 +22,7 @@ pub(super) struct Dock {
     pub restore_focus: bool,
     pub armed: Option<(String, f64)>,
     pub pinned: bool,
+    pub(super) face_down: Option<f64>,
     catalog: crate::chat_models::Catalog,
     usage: usage::Dashboard,
 }
@@ -132,9 +133,15 @@ impl ChatPanel {
     }
     pub(super) fn draw_dock(&mut self, ui: &mut Ui, cx: &mut Cx, b: Rect) {
         let th = cx.th;
-        fill_shape(ui, th, b, 12., rgb(0x16161B).mix(th.top, 0.22));
-        stroke_shape(ui, th, b.inset(0.5), 12., th.accent.a(0.29), 1.);
-        let brand = rect(b.x + 5., b.y + 3., b.w - 260., 26.);
+        // The large welcome face already opens Ideas. Keep the toolbar
+        // shortcut available while reading replies and when the face is off.
+        let face_shortcut = cx.settings.notch_face && self.chat.is_none()
+            && self.local.is_none() && self.pending.is_none() && self.dock.sheet == Sheet::None
+            && self.error.is_empty() && self.prompt.is_empty() && !self.voice.busy();
+        let slots = if face_shortcut { 7. } else { 8. };
+        let pitch = ((b.w - 130.) / slots).clamp(26., 33.);
+        let brand = rect(b.x + 5., b.y + 3., (b.w - slots * pitch - 26.).max(28.), 26.);
+        ui.cv.fill_rect(rect(b.x + 5., b.y, b.w - 10., 1.), th.ink.a(0.11));
         let model_key = id("chat.model");
         let provider = cx.settings.ai_provider.as_str();
         let google = provider != "openrouter";
@@ -186,7 +193,7 @@ impl ChatPanel {
             }
         }
         let x = brand.right() + 8.;
-        for offset in [-5., 115.] {
+        for offset in [-5., (slots - 4.) * pitch + 4.] {
             ui.cv
                 .fill_rect(rect(x + offset, b.cy() - 7., 1., 14.), th.ink.a(0.15));
         }
@@ -231,10 +238,12 @@ impl ChatPanel {
             ),
         ];
         for (i, (glyph, label, s)) in list.into_iter().enumerate() {
+            if i == 2 && face_shortcut { continue; }
+            let slot = i - usize::from(face_shortcut && i > 2);
             let r = rect(
-                x + 29. * i as f32 + if i >= 4 { 10. } else { 0. },
+                x + pitch * slot as f32 + if i >= 4 { 10. } else { 0. },
                 b.y + 3.,
-                27.,
+                pitch - 1.,
                 26.,
             );
             let click = button(
@@ -431,6 +440,13 @@ impl ChatPanel {
                                 self.prompt.insert_str(0, prefix);
                             }
                         } else {
+                            if !self.prompt.is_empty() {
+                                self.dock.sheet = Sheet::None;
+                                self.action_note = Some(("Keep or clear your draft before using this action", ui.st.time + 1.9));
+                                self.dock.restore_focus = true;
+                                ui.animate();
+                                continue;
+                            }
                             self.prompt = t(label);
                         }
                         ui.edit_state(id("chat.prompt")).to_end(&self.prompt);

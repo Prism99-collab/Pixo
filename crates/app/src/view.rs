@@ -291,6 +291,31 @@ impl View {
         }
     }
 
+    pub fn open_assistant_page(&mut self, page: usize) -> bool {
+        if !self.order.contains(&page) || self.mode == Mode::Drop || self.picker_open() {
+            return false;
+        }
+        // Alt+Space temporarily draws Search over the selected page. Navigate
+        // from the visible page so hidden/shown run exactly once.
+        let from_launcher = std::mem::take(&mut self.launcher);
+        if from_launcher {
+            self.closing_launcher = false;
+            self.snap_page(pages::SEARCH);
+        }
+        let opened = self.open_shortcut_page(page);
+        if from_launcher {
+            self.snap_page(page);
+            self.retarget();
+        }
+        opened
+    }
+
+    pub fn restore_chat_desk(&mut self, name: &str) -> bool {
+        if !self.open_assistant_page(pages::DESKS) { return false; }
+        self.pages[pages::DESKS].open_section(&format!("chat-desk:{name}"), &self.settings);
+        true
+    }
+
     /// Shortcut restores are transient when the notch was closed. Leave the
     /// user's last regular page intact and never redirect an active text picker.
     pub fn restore_desk(&mut self, slot: usize) -> bool {
@@ -1624,6 +1649,21 @@ mod tests {
             assert!(!view.launcher);
             assert_eq!(view.settings.last_page, pages::HOME);
         }
+    }
+
+    #[test]
+    fn assistant_commands_exit_launcher_even_when_the_target_was_underneath() {
+        let mut v = View::new(Settings::default());
+        v.set_mode(Mode::Expanded);
+        assert!(v.go_page(pages::DESKS));
+        v.open_launcher();
+        assert!(v.restore_chat_desk("Editing"));
+        assert!(!v.launcher);
+        assert_eq!(v.page, pages::DESKS);
+        v.open_launcher();
+        assert!(v.open_assistant_page(pages::HARDWARE));
+        assert!(!v.launcher);
+        assert_eq!(v.settings.last_page, pages::HARDWARE);
     }
 
     #[test]

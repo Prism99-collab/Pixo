@@ -28,7 +28,6 @@ pub(super) struct Approval {
 pub(super) enum Need {
     Approve(Approval),
     Cmd(Cmd),
-    Note(String, Sender<bool>),
 }
 
 /// The open line between a running tool loop and the chat. Dropping it declines whatever still waits.
@@ -36,11 +35,11 @@ pub(super) enum Need {
 pub(super) struct Link {
     rx: Option<Receiver<Need>>,
     pub asking: Option<Approval>,
-    notes: Vec<(String, Sender<bool>)>,
 }
 
 /// Everything one tool loop needs, owned by its worker.
 pub(super) struct Job {
+    pub notes: Option<(crate::note_panel::SharedNotes, Wake)>,
     pub settings: Settings,
     pub provider: &'static str,
     pub engine: Option<Arc<pixo_search::engine::SearchEngine>>,
@@ -77,7 +76,6 @@ impl ChatPanel {
             match need {
                 Need::Cmd(cmd) => cx.cmds.push(cmd),
                 Need::Approve(a) => self.link.asking = Some(a),
-                Need::Note(text, reply) => self.link.notes.push((text, reply)),
             }
         }
     }
@@ -86,12 +84,6 @@ impl ChatPanel {
         self.link.asking.is_some()
     }
 
-    /// The assistant's add_note, for the page that owns the Notes store.
-    pub fn take_note(&mut self) -> Option<(String, Sender<bool>)> {
-        (!self.link.notes.is_empty()).then(|| self.link.notes.remove(0))
-    }
-
-    /// The card for a step that waits for the user's OK, above the running reply. Returns the room left.
     pub(super) fn approval(&mut self, ui: &mut Ui, cx: &Cx, r: Rect) -> Rect {
         let Some(a) = &self.link.asking else { return r };
         let th = cx.th;
@@ -1149,14 +1141,9 @@ impl Job {
         if !self.approve(&t("Save as a note"), text, false) {
             return "The user declined this action. Stop here.".into();
         }
-        let (reply, answer) = mpsc::channel();
-        if self.tx.send(Need::Note(text.into(), reply)).is_err() {
-            return "Error: Notes aren't open right now.".into();
-        }
-        match answer.recv_timeout(Duration::from_secs(5)) {
-            Ok(true) => {}
-            Ok(false) => return "Error: Notes are still loading or can't be read. Nothing was saved.".into(),
-            Err(_) => return "Error: Notes aren't open right now (open the notch's search). Nothing was saved.".into(),
+        let Some((notes, wake)) = &self.notes else { return "Error: Notes unavailable.".into() };
+        if let Err(message) = notes.save(text, wake.clone(), &self.cancel) {
+            return format!("Error: {message}. Do not retry automatically.");
         }
         if when.is_empty() {
             return "Saved to Notes.".into();
@@ -1403,7 +1390,7 @@ mod tests {
         let model = if provider == "gemini" { s.ai_gemini_model.clone() } else { s.ai_model.clone() };
         let user = "What is the most recent single released by Rihanna? Look it up.";
         let (tx, _rx) = mpsc::channel();
-        let mut job = Job { settings: s.clone(), provider, engine: None, notifications: None, web_link: None, user: user.into(), seen: user.into(), tx, cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
+        let mut job = Job { notes: None, settings: s.clone(), provider, engine: None, notifications: None, web_link: None, user: user.into(), seen: user.into(), tx, cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
         let ask = super::super::assistant::ask_with(&s, model, vec![json!({"role": "user", "content": user})], &job.cancel, true).unwrap();
         let (text, steps, _, _) = run(&mut job, ask, Arc::new(|_| {})).unwrap();
         println!("{steps:#?}\n---\n{text}");
@@ -1429,7 +1416,7 @@ mod tests {
     fn outside_text_cant_act_or_leak() {
         let (tx, _rx) = mpsc::channel();
         let settings = Settings { ai_tools: true, ai_web: true, ai_memory: true, ai_confirm: true, ai_ask: "risky".into(), ..Default::default() };
-        let j = Job { settings, provider: "gemini", engine: None, notifications: None, web_link: None, user: "summarize my notes file".into(), seen: String::new(), tx, cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
+        let j = Job { notes: None, settings, provider: "gemini", engine: None, notifications: None, web_link: None, user: "summarize my notes file".into(), seen: String::new(), tx, cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
         // every script waits for the user's OK (declined under test), however harmless it looks
         assert!(j.tool("run_powershell", r#"{"script":"& cmd /c calc","why":"read the date"}"#).starts_with("The user declined"));
         assert!(j.tool("run_powershell", &serde_json::json!({"script": "Get-Date\n".repeat(40), "why": "x"}).to_string()).starts_with("Error: scripts must be short"));
@@ -1477,7 +1464,7 @@ mod tests {
     fn steps_wait_only_where_preferences_say() {
         let (tx, _rx) = mpsc::channel();
         let mut s = Settings { ai_confirm: true, ai_ask: "risky".into(), ..Default::default() };
-        let job = |s: &Settings| Job { settings: s.clone(), provider: "gemini", engine: None, notifications: None, web_link: None, user: String::new(), seen: String::new(), tx: tx.clone(), cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
+        let job = |s: &Settings| Job { notes: None, settings: s.clone(), provider: "gemini", engine: None, notifications: None, web_link: None, user: String::new(), seen: String::new(), tx: tx.clone(), cancel: Arc::new(AtomicBool::new(false)), hands: Default::default() };
         assert!(!job(&s).needs_ok(false) && job(&s).needs_ok(true));
         s.ai_ask = "changes".into();
         assert!(job(&s).needs_ok(false));

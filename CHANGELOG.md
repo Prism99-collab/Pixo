@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.5.0] — 2026-12-24
+
+### Pixo AI 2.0
+
+Try asking “Why is my PC slow?” Pixo checks recent hardware readings on your PC. You can also restore a saved Desk by name or save a useful reply straight to Notes.
+
+Pixo’s face follows your cursor and moves into the conversation when you start chatting. Replies appear line by line. In **Preferences → AI chat**, pick a personality, adjust expressions or turn off face sounds.
+
+### Commands you can review
+
+Action cards show the current step and what comes next. You can edit a proposed command before it runs. Undo is available for supported changes to reminders, memory and model selection.
+
+### YouTube playlists
+
+Paste a YouTube playlist or a video link containing a playlist ID into Downloads. Pixo saves available videos in order in one folder. Stop whenever you like and keep completed files. For just one video, use its link without the playlist ID.
+
 ## [3.4.2] — 2026-12-23
 
 ### Neon

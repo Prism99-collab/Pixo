@@ -36,6 +36,8 @@ pub(super) fn detail(j: &Job, s: &Settings) -> String {
                 let unit = match (j.kind, j.count) {
                     (Kind::Audio, 1) => "Song",
                     (Kind::Audio, _) => "Songs",
+                    (Kind::Video, 1) => "Video",
+                    (Kind::Video, _) => "Videos",
                     _ => "Images",
                 };
                 parts.push(format!("{} {}", j.count, t(unit)));
@@ -757,6 +759,8 @@ mod tests {
         job.status = Status::Done;
         job.count = 3;
         assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Songs"))));
+        job.kind = Kind::Video;
+        assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Videos"))));
         job.kind = Kind::Images;
         assert!(detail(job, &settings).starts_with(&format!("3 {}", t("Images"))));
     }

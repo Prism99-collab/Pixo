@@ -217,10 +217,9 @@ impl SearchPage {
         page
     }
     pub fn new(wake: Wake) -> Self {
-        Self {
-            wake: Some(wake),
-            ..Default::default()
-        }
+        let page = Self { wake: Some(wake), ..Default::default() };
+        page.chat.borrow_mut().notes = page.notes.shared.clone();
+        page
     }
     fn draw_icon(&mut self, ui: &mut Ui, th: &pixo_kit::Theme, action: &Action, b: Rect) {
         let glyph = match action {
@@ -589,10 +588,6 @@ impl Page for SearchPage {
         let x = r.x + 22.;
         let y = r.y + 5.;
         // The assistant's add_note goes through the same Notes store as the editor.
-        let note = self.chat.borrow_mut().take_note();
-        if let Some((text, reply)) = note {
-            let _ = reply.send(self.notes.quick(&text));
-        }
         if cx.current && std::mem::take(&mut self.reset_editor) {
             let editor = ui.edit_state(id("search.query"));
             *editor = Default::default();

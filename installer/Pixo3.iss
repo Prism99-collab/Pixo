@@ -2,7 +2,7 @@
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Pixo3.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.4.2"
+  #define AppVersion "3.5.0"
 #endif
 
 #ifndef Arch

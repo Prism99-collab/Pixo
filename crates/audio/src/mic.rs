@@ -284,7 +284,7 @@ impl Drop for Playback {
 }
 
 mod dictation;
-pub use dictation::dictate;
+pub use dictation::{dictate, dictate_metered};
 
 fn enumerator() -> Win<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }

@@ -380,6 +380,7 @@ impl ChatPanel {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(Pending {
+            progress: Some(cards::Card::message(&d.app, &d.to)),
             ready: None,
             submitted: None,
             cancel: cancel.clone(),
@@ -434,33 +435,32 @@ impl ChatPanel {
                 result.text.as_str(),
             ),
         };
-        let close = capsule(
-            ui,
-            th,
-            id("chat.dispatch.cancel"),
-            rect(b.right() - 72., b.y, 72., 24.),
-            &t("Cancel"),
-            Tone::Plain,
-        );
-        ui.cv.text(
-            &title,
-            rect(b.x, b.y, b.w - 80., 24.),
-            &th.title(14.).middle().trim(),
-        );
-        let viewport = rect(b.x, b.y + 29., b.w, b.h - 63.);
-        let key = id("chat.dispatch.preview");
+        let (glyph, path, index, count) = match action {
+            Action::Steps(plan) => {
+                let (glyph, path) = plan.visual();
+                (glyph, path, plan.index, plan.items.len())
+            }
+            Action::Browser(..) => ("\u{E774}", None, 0, 1),
+            Action::Message(..) => ("\u{E8BD}", None, 0, 1),
+        };
+        let card = rect(b.x, b.y, b.w, (b.h - 35.).max(0.));
+        ui.cv.fill_rrect(card, 12., th.ink.a(0.055));
+        cards::icon(ui, th, card, &mut self.card_icons, self.wake.as_ref(), path, glyph);
+        let close = capsule(ui, th, id("chat.dispatch.cancel"),
+            rect(b.right()-80., b.y+7., 72., 24.), &t("Cancel"), Tone::Plain);
+        ui.cv.text(&title, rect(b.x+43., b.y+6., b.w-128., 27.), &th.title(14.).middle().trim());
+        cards::meter(ui, th, rect(b.x+12.,b.y+37.,b.w-24.,2.),index,count,false);
+        let viewport = rect(b.x+12., b.y+45., b.w-20., (card.h-50.).max(1.));
+        let key = id("chat.dispatch.preview") + index as u64;
         ui.scroll_begin(key, viewport);
         let mut height = 0.;
         for (line, style) in [
-            (description, th.text(13.).wrap()),
-            (detail, th.text_dim(11.).wrap()),
+            (description, th.text(13.).semibold().wrap()),
+            (detail, th.text_dim(12.).wrap()),
         ] {
-            if line.is_empty() {
-                continue;
-            }
-            let h = ui.cv.measure(line, &style, b.w - 12.).h;
-            ui.cv
-                .text(line, rect(b.x, b.y + 29. + height, b.w - 12., h), &style);
+            if line.is_empty() { continue; }
+            let h = ui.cv.measure(line, &style, viewport.w-9.).h;
+            ui.cv.text(line, rect(viewport.x, viewport.y+height, viewport.w-9., h), &style);
             height += h + 7.;
         }
         ui.scroll_end(key, viewport, height, &Paint::from(th.dim));
@@ -514,7 +514,7 @@ impl ChatPanel {
                     }
                     return true;
                 }
-                let enabled = active
+                let enabled = active && cx.current
                     && !d.web
                     && !d.app.is_empty()
                     && !d.to.is_empty()

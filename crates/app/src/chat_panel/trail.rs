@@ -23,7 +23,7 @@ pub(super) struct Step<'a> {
 }
 
 impl Step<'_> {
-    fn failed(&self) -> bool {
+    pub(super) fn failed(&self) -> bool {
         ["Error", "The user declined", "No ", "Couldn't", "Could not"].iter().any(|p| self.outcome.starts_with(p))
     }
     fn web(&self) -> bool {
@@ -67,7 +67,11 @@ pub(super) fn leading(text: &str) -> (Vec<Step<'_>>, &str) {
 }
 
 /// The text streaming in: every step so far (a running one is replaced by its result) and the answer's words.
-pub(super) fn live(text: &str) -> (Vec<Step<'_>>, String) {
+pub(super) fn live(text: &str) -> (Vec<Step<'_>>, std::borrow::Cow<'_, str>) {
+    // The usual stream is plain text. Borrow it across animation frames.
+    if !text.contains([RUNNING, DONE, SOURCE]) && !text.contains("```chart") {
+        return (Vec::new(), std::borrow::Cow::Borrowed(text.trim()));
+    }
     let mut steps: Vec<Step> = Vec::new();
     let mut rest = String::new();
     for line in text.split_inclusive('\n') {
@@ -86,7 +90,7 @@ pub(super) fn live(text: &str) -> (Vec<Step<'_>>, String) {
         rest.truncate(at);
         rest.push_str(&format!("\n{}", t("Drawing the chart…")));
     }
-    (steps, rest.trim().to_owned())
+    (steps, std::borrow::Cow::Owned(rest.trim().to_owned()))
 }
 
 /// The folded chip of a finished reply: "3 steps · web". Returns the height used.
@@ -225,6 +229,7 @@ mod tests {
 
     #[test]
     fn reads_steps_saved_and_streaming() {
+        assert!(matches!(live("  Plain answer  ").1, std::borrow::Cow::Borrowed("Plain answer")));
         let saved = "▸ Researching “SOL price” · 5 sources · 6.2 s  \n▸ Price history “SOL” · Latest 142.1\n\nSOL rose **2%**.";
         let (steps, rest) = leading(saved);
         assert_eq!(steps.len(), 2);

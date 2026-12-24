@@ -853,17 +853,22 @@ impl Notes {
     /// Anything changed and not yet saved is written now (leaving the note, the page or the notch; Pixo closing).
     /// BLOCKS for the write (milliseconds).
     pub fn flush(&self) {
+        self.flush_confirmed();
+    }
+
+    /// Only call from a worker when the caller needs an acknowledgement.
+    pub fn flush_confirmed(&self) -> bool {
         let mut day = lock(&self.io);
         // a note left completely empty isn't kept (the open one may still be written into)
         let (copy, edits) = {
             let mut s = lock(&self.state);
             if s.edits == s.saved_edits {
-                return;
+                return !s.unreadable;
             }
             if s.unreadable {
                 s.saved_edits = s.edits;
                 log_err!("notes: not saved (the file couldn't be read; it's kept as it is)");
-                return;
+                return false;
             }
             let open = s.open.clone();
             s.notes.retain(|n| open.as_deref() == Some(n.id.as_str()) || !n.title.trim().is_empty() || !n.body.trim().is_empty());
@@ -879,8 +884,11 @@ impl Notes {
             *day = Some(today);
         }
         match serde_json::to_string_pretty(&copy) {
-            Ok(json) if store::write_text_path(&self.file, &json) => lock(&self.state).saved_edits = edits,
-            _ => log_err!("notes: couldn't be saved"),
+            Ok(json) if store::write_text_path(&self.file, &json) => {
+                lock(&self.state).saved_edits = edits;
+                true
+            }
+            _ => { log_err!("notes: couldn't be saved"); false }
         }
     }
 }
@@ -942,7 +950,7 @@ mod tests {
         notes.flush();
         assert_eq!(read().len(), 3, "autosaved empty draft was removed on close");
         assert!(notes.set_body(&a, "first line\nsecond!", 500));
-        notes.flush();
+        assert!(notes.flush_confirmed());
         let saved = read();
         assert!(!saved.iter().any(|n| n.id == empty), "a note left empty isn't kept");
         assert_eq!(saved.iter().find(|n| n.id == a).map(|n| (n.title.as_str(), n.body.as_str(), n.tag.as_str(), n.updated)), Some(("Plan", "first line\nsecond!", "work", 500)));
@@ -976,7 +984,7 @@ mod tests {
         let broken = Notes::load_at(file.clone(), pixo_core::no_wake());
         assert!(broken.snapshot().unreadable);
         broken.quick_note("typed anyway", 700);
-        broken.flush();
+        assert!(!broken.flush_confirmed());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"Title\": 5");
         let _ = pixo_core::store::take_troubles();
     }

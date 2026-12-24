@@ -12,6 +12,7 @@ use windows::Win32::{
 pub(super) struct Voice {
     job: Option<Job>,
     speech: Option<Arc<AtomicBool>>,
+    mouth: Option<Arc<AtomicU8>>,
     pub dictated: bool,
     pub spoken_turn: bool,
     consent: Option<String>,
@@ -20,6 +21,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     finish: Arc<AtomicBool>,
     state: Arc<AtomicU8>,
+    peak: Arc<AtomicU8>,
     result: Receiver<Result<Option<String>, String>>,
 }
 impl Drop for Job {
@@ -35,9 +37,16 @@ impl Drop for Voice {
 impl Voice {
     pub fn stop(&mut self) {
         self.job = None;
+        self.mouth = None;
         self.consent = None;
         if let Some(s) = self.speech.take() {
             s.store(true, Ordering::Release);
+        }
+    }
+    pub(super) fn mouth_level(&self) -> Option<f32> {
+        match self.mouth.as_ref()?.load(Ordering::Relaxed) {
+            255 => None, // Voice did not supply mouth shapes.
+            value => Some(value as f32 / 100.),
         }
     }
     pub fn speaking(&self) -> bool {
@@ -52,6 +61,8 @@ impl Voice {
         self.stop();
         let flag = Arc::new(AtomicBool::new(false));
         self.speech = Some(flag.clone());
+        let mouth = Arc::new(AtomicU8::new(255));
+        self.mouth = Some(mouth.clone());
         std::thread::spawn(move || {
             unsafe {
                 let init = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -65,7 +76,23 @@ impl Voice {
                         .is_ok()
                     {
                         let event = v.SpeakCompleteEvent();
+                        // Sample at the existing cancellation cadence. Some voices
+                        // never report visemes, so keep the animation fallback.
+                        let mut seen_viseme = false;
                         while WaitForSingleObject(event, 65) == WAIT_TIMEOUT {
+                            let mut status = SPVOICESTATUS::default();
+                            if v.GetStatus(&mut status, std::ptr::null_mut()).is_ok() {
+                                let shape = status.VisemeId.0;
+                                seen_viseme |= shape != 0;
+                                if seen_viseme {
+                                    mouth.store(match shape {
+                                        0 | 21 => 0,
+                                        1..=4 | 9 | 11 => 100,
+                                        5..=10 | 12..=14 => 65,
+                                        _ => 28,
+                                    }, Ordering::Relaxed);
+                                }
+                            }
                             if flag.load(Ordering::Acquire) {
                                 let _ =
                                     v.Speak(PCWSTR::null(), SPF_PURGEBEFORESPEAK.0 as u32, None);
@@ -97,7 +124,7 @@ impl ChatPanel {
             self.voice.speak(text, cx.settings.ai_voice_rate, cx.settings.ai_voice_id.clone(), w);
         }
     }
-    fn begin_voice(&mut self, cx: &Cx, confirmed: bool) {
+    pub(super) fn begin_voice(&mut self, cx: &Cx, confirmed: bool) {
         let Some(wake) = self.wake.clone() else {
             return;
         };
@@ -139,7 +166,9 @@ impl ChatPanel {
         let finish = Arc::new(AtomicBool::new(false));
         let state = Arc::new(AtomicU8::new(if setup.is_some() { 0 } else { 1 }));
         let (tx, rx) = mpsc::channel();
+        let peak = Arc::new(AtomicU8::new(0));
         self.voice.job = Some(Job {
+            peak: peak.clone(),
             cancel: cancel.clone(),
             finish: finish.clone(),
             state: state.clone(),
@@ -157,7 +186,9 @@ impl ChatPanel {
                         return Err("Add an AI key in Settings".into());
                     }
                 }
-                let wav = pixo_audio::mic::dictate(&finish, &cancel)?;
+                let wav = pixo_audio::mic::dictate_metered(&finish, &cancel, |amplitude| {
+                    peak.fetch_max((amplitude * 255.) as u8, Ordering::Relaxed);
+                })?;
                 state.store(2, Ordering::Release);
                 wake();
                 if cancel.load(Ordering::Acquire) {
@@ -241,7 +272,10 @@ impl ChatPanel {
                 _ => "Transcribing…",
             };
             if cx.settings.notch_face && b.h >= 93. {
+                self.face.configure_chat(cx.settings);
                 self.face.listening(state == 1, ui.st.time);
+                let level = job.peak.swap(0, Ordering::Relaxed) as f32 / 255.;
+                self.face.speech_level((state == 1).then_some(level.sqrt()));
                 let now = pixo_core::time::local_now();
                 let hat = crate::outfit::current(&cx.settings.face_outfit, now.month, now.day);
                 let area = rect(b.cx() - 21., b.y + (b.h - 39.) * 0.5 - 28., 42., 30.);

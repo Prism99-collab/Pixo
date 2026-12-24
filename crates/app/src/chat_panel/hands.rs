@@ -655,6 +655,7 @@ mod tests {
     fn controls_are_found_by_number_or_name() {
         let (tx, _rx) = mpsc::channel();
         let job = Job {
+            notes: None,
             settings: Default::default(),
             provider: "gemini",
             engine: None,
@@ -686,6 +687,7 @@ mod live {
     fn eyes_and_hands_on_this_pc() {
         let (tx, _rx) = mpsc::channel();
         let job = Job {
+            notes: None,
             settings: Default::default(),
             provider: "gemini",
             engine: None,
