@@ -128,6 +128,9 @@ impl Page for ToolsPage {
         self.wheel = DialWheel::default();
         self.sleep_until = 0.;
     }
+    fn running_seconds(&self) -> Option<u64> {
+        self.timer.running_seconds(tick_ms())
+    }
     fn start_timer(&mut self, seconds:u64)->bool {
         if self.timer.is_running() || !(1..=86400).contains(&seconds){return false;}
         self.timer.set_mode(false);

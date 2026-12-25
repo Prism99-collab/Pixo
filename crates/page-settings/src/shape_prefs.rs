@@ -10,8 +10,8 @@ pub const BODY_OPACITIES: [(&str, &str); 5] = [("100", "Solid"), ("85", "85 %"),
 pub const PANEL_SIZES: [(&str, &str, f64); 4] = [("compact", "Compact", 0.9), ("standard", "Standard", 1.0), ("large", "Large", 1.1), ("xl", "Extra large", 1.2)];
 
 // The sliders' ranges (min, max).
-pub const WIDTH: (f64, f64) = (110.0, 260.0);
-pub const HEIGHT: (f64, f64) = (22.0, 36.0);
+pub const WIDTH: (f64, f64) = (110.0, 400.0);
+pub const HEIGHT: (f64, f64) = (22.0, 44.0);
 pub const GAP: (f64, f64) = (0.0, 20.0);
 pub const LINE_LENGTH: (f64, f64) = (60.0, 320.0);
 pub const LINE_THICKNESS: (f64, f64) = (3.0, 8.0);

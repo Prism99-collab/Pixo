@@ -8,18 +8,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E790}",
-        "Meet Pixo AI 2.0",
-        "Ask why your PC is slow or save a reply to Notes.",
+        "Your idle display",
+        "Drag readings in Appearance → Idle to put them in order.",
     ),
     (
         "\u{E9D9}",
-        "Review commands",
-        "Check each step before Pixo runs it.",
+        "Control your PC from your phone",
+        "Open Phone → Remote control for setup and pairing.",
     ),
     (
         "\u{E9D2}",
-        "YouTube playlists",
-        "Save videos in order. Stop anytime.",
+        "Back after fullscreen",
+        "Pixo finds its place again when you leave a video or game.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.5.0",
+        VERSION, "3.6.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

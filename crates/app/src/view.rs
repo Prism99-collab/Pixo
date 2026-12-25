@@ -126,8 +126,7 @@ pub struct View {
     ambient_key: Option<&'static str>,
     pub face: crate::face::Reactions,
     greeting: Option<(i32, u32, u32, f64)>,
-    parts_turn_at: f64,
-    parts_turn: usize,
+    pub idle: crate::idle::Data,
     pages: Vec<Box<dyn Page>>,
     /// The pages you can reach, in your order (page numbers).
     pub order: Vec<usize>,
@@ -179,7 +178,7 @@ impl View {
         let now = local_now();
         let th = Theme::from_settings(&settings, now.hour);
         let sizes = Sizes::from(&settings);
-        let bend = Bend::default();
+        let bend = Bend { parts_w: if settings.idle_info() {sizes.idle.w} else {0.}, ..Default::default() };
         let mode = base_style_mode(&sizes);
         let (t, _) = shape::target(mode, &sizes, &bend);
         let island=Island::of(&settings.island_style,mode);
@@ -218,8 +217,7 @@ impl View {
             ambient_key: None,
             face: Default::default(),
             greeting: None,
-            parts_turn_at: 0.0,
-            parts_turn: 0,
+            idle: Default::default(),
             page_changed: false,
             last_manual_ms: 0,
             offered_call_ms: None,
@@ -267,20 +265,34 @@ impl View {
     pub fn update_live(&mut self, next: Live) -> bool {
         let previous = std::mem::replace(&mut self.live, next);
         if self.live.song.is_none() { self.art = None; }
+        // Keep the snapshot current, but don't wake the renderer for a hidden
+        // surface. Revealing it always schedules a frame with the latest data.
+        if !self.shown { return false; }
         if previous.saver != self.live.saver && self.settings.eco_on_battery { return true; }
+        let readings_changed = || self.show_readings() && (
+            ((previous.battery != self.live.battery || previous.saver != self.live.saver) && self.settings.idle_part("battery"))
+            || (previous.cpu.map(f32::round) != self.live.cpu.map(f32::round) && self.settings.idle_part("cpu"))
+        );
         match self.mode {
             Mode::Expanded | Mode::Drop | Mode::Osd => true,
             Mode::Activity | Mode::Slim | Mode::Game => false,
             Mode::Media => {
                 let key = |song: &Song| (song.playing, song.art_serial, song.track_serial, song.accent);
-                previous.song.as_ref().map(key) != self.live.song.as_ref().map(key)
+                previous.song.as_ref().map(key) != self.live.song.as_ref().map(key) || readings_changed()
             }
-            Mode::Idle => self.settings.closed_parts.iter().any(|part| match part.as_str() {
-                "battery" => previous.battery != self.live.battery,
-                "cpu" => previous.cpu.map(f32::round) != self.live.cpu.map(f32::round),
-                _ => false,
-            }),
+            Mode::Idle => readings_changed(),
         }
+    }
+
+    fn show_readings(&self) -> bool {
+        (self.mode == Mode::Idle || (self.mode == Mode::Media && !self.settings.hide_media_info))
+            && self.settings.idle_info()
+    }
+
+    // Split media silhouettes leave no continuous surface behind the readings.
+    fn resting_style(&self) -> Island {
+        if self.mode == Mode::Media && self.show_readings() { Island::Classic }
+        else { Island::of(&self.settings.island_style, self.mode) }
     }
 
     pub fn release_graphics(&mut self) {
@@ -384,6 +396,7 @@ impl View {
         self.theme_hour = local_now().hour;
         self.th = Theme::from_settings(&self.settings, self.theme_hour);
         self.sizes = Sizes::from(&self.settings);
+        self.bend.parts_w = if self.settings.idle_info() { self.sizes.idle.w } else { 0. };
         self.fit_panel(self.display);
         self.order = visible_order(&self.settings);
         self.bar = pixo_page_settings::bar_pages(&self.settings, self.th.is_neon());
@@ -535,7 +548,7 @@ impl View {
             else if self.launcher { shape::EXPANDED.h }
             else { STATUS_H + self.pages[self.page].height() + (shape::EXPANDED.h - STATUS_H - PAGE_H) };
         let (t, style) = shape::target(self.mode, &self.sizes, &self.bend);
-        let island=Island::of(&self.settings.island_style,self.mode);
+        let island=self.resting_style();
         let t=island.footprint(self.mode,&self.bend,t);
         self.shape.go(self.mode, t, style, self.th.quiet);
         let floats = island==Island::Classic && self.sizes.style != ClosedStyle::Notch && !matches!(self.mode, Mode::Expanded | Mode::Drop);
@@ -679,7 +692,7 @@ impl View {
     /// Outer shape used by the native window region. Preserve the flared
     /// shoulder at the screen edge and the custom closed island outlines.
     pub fn shell_clip(&self, body: Rect) -> (f32, f32) {
-        let custom = Island::of(&self.settings.island_style, self.mode) != Island::Classic
+        let custom = self.resting_style() != Island::Classic
             && body.h < 64. && body.w < 350.;
         if custom { return (0., 0.); }
         let ears = self.float.value < 1. && !self.th.is_neon()
@@ -738,7 +751,7 @@ impl View {
         let th = &self.th;
         let opacity = (self.settings.body_opacity.clamp(40, 100) as f32) / 100.0;
 
-        let island = Island::of(&self.settings.island_style,self.mode);
+        let island = self.resting_style();
         let styled = island != Island::Classic && body.h < 64. && body.w < 350.;
         if styled {
             let accent = self.live.song.as_ref().filter(|_|self.mode==Mode::Media)
@@ -994,6 +1007,10 @@ impl View {
                 crate::face::draw(ui,&self.th,slot,false,0.,hat,&self.face);
                 ui.cv.text(title,rect(center+14.,room.y,width+1.,room.h),&style);
             } else {
+                // Prefer a shifted title to a zero-width slot beside the quick controls.
+                let room = if room.w < width && right > left {
+                    rect(left, status.y, right-left, STATUS_H)
+                } else { room };
                 ui.cv.text(title, room, &style);
             }
         }
@@ -1127,7 +1144,7 @@ impl View {
             ui.cv.fill_rrect(rect(bar.x,bar.y,bar.w*f,bar.h),bar.h/2.,self.th.accent);
             if f < 1. { ui.wake_in(delay); }
         }
-        if self.settings.notch_face && self.shown && matches!(self.mode, Mode::Idle | Mode::Media) {
+        if self.settings.closed_face() && self.shown && matches!(self.mode, Mode::Idle | Mode::Media) {
             let music = self.mode == Mode::Media && self.live.song.as_ref().is_some_and(|s| s.playing);
             let hit = ui.interact(id("closed.face"), crate::face::bounds(body));
             self.face.interact(ui, &hit);
@@ -1164,7 +1181,7 @@ impl View {
                 let icon = rect(body.x + 11., body.y, 20., body.h);
                 if let Some(image)=&n.app_icon {
                     ui.cv.image(image,icon.place(20.,20.,0.5,0.5),4.,1.,pixo_ui::Fit::Contain);
-                } else if self.settings.notch_face && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}") {
+                } else if self.settings.closed_face() && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}") {
                     // Decorative only. The alert retains the entire click target.
                     let slot = rect(body.x, body.y, 42., body.h);
                     let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
@@ -1198,7 +1215,7 @@ impl View {
                     ui.cv.text(&n.sub, rect(label.x, label.y + line, label.w, line), &self.th.text_dim(10.).middle().trim());
                 }
             }
-            Mode::Media if self.settings.island_style=="eclipse" => {}
+            Mode::Media if self.resting_style()==Island::Eclipse => {}
             Mode::Media => {
                 let Some(song) = self.live.song.clone() else { return };
                 if self.art.as_ref().map(|a| a.0) != Some(song.art_serial) {
@@ -1248,82 +1265,31 @@ impl View {
                 }
                 ui.pop();
             }
-            Mode::Idle if self.bend.parts_w > 0.0 && !self.bend.peek => {
-                let (l, r) = self.parts(now, ui.st.time);
-                let st = TextStyle::new(11.5, self.th.ink.fade(0.92)).font(self.th.font_body).semibold().tabular().middle();
-                let row = rect(body.x + 13.0, body.y, body.w - 26.0, body.h.min(26.0));
-                ui.cv.text(&l, row, &st);
-                ui.cv.text(&r, row, &st.right());
-                // Rotate multiple readings every five seconds. A fixed clock
-                // only needs a frame at the next minute boundary.
-                if self.settings.closed_parts.len() > 2 {
-                    ui.wake_in((self.parts_turn_at + 5. - ui.st.time).max(0.01));
-                }
-                ui.wake_in(60.05 - now.second as f64);
-            }
             _ => {}
         }
+        let media = self.mode == Mode::Media;
+        if self.show_readings() {
+            crate::idle::draw(ui, &self.th, body, &self.settings, now, &self.live, &self.idle,
+                self.pages[pages::TOOLS].running_seconds(), media);
+        }
     }
 
-    /// The closed notch's two readings: the left side shows the 1st, 3rd… of what you turned on, the right the
-    /// 2nd, 4th…; each side moves on every five seconds.
-    fn parts(&mut self, now: &LocalTime, time: f64) -> (String, String) {
-        if time - self.parts_turn_at >= 5.0 {
-            self.parts_turn_at = time;
-            self.parts_turn += 1;
-        }
-        let mut all: Vec<String> = Vec::new();
-        let known = ["clock", "date", "battery", "weather", "cpu", "claude"];
-        let mut order: Vec<&str> = self.settings.closed_part_order.iter().map(String::as_str).filter(|k| known.contains(k)).collect();
-        for k in known {
-            if !order.contains(&k) {
-                order.push(k);
-            }
-        }
-        for key in order {
-            if !self.settings.closed_parts.iter().any(|p| p == key) {
-                continue;
-            }
-            let text = match key {
-                "clock" => Some(format!("{:02}:{:02}", now.hour, now.minute)),
-                "date" => Some(format!("{} {}", DAYS[now.weekday as usize % 7], now.day)),
-                "battery" => self.live.battery.map(|(l, c)| format!("{}{}%", if c { "\u{26A1}" } else { "" }, (l * 100.0).round() as i32)),
-                "cpu" => self.live.cpu.map(|c| format!("CPU {c:.0}%")),
-                _ => None, // shortcut: weather and Claude session parts need their services; added with those pages
-            };
-            all.extend(text);
-        }
-        let side = |odd: usize| -> String {
-            let mine: Vec<&String> = all.iter().enumerate().filter(|(i, _)| i % 2 == odd).map(|(_, s)| s).collect();
-            if mine.is_empty() {
-                String::new()
-            } else {
-                mine[self.parts_turn % mine.len()].clone()
-            }
-        };
-        (side(0), side(1))
-    }
-
-    /// Does the closed notch show readings, and how wide must it be for them?
-    pub fn measure_parts(&mut self, g: &pixo_ui::Gfx) {
-        let shown = self.sizes.style != ClosedStyle::Line && self.sizes.idle.h >= 20.0 && !self.settings.closed_parts.is_empty();
-        let w = if shown {
-            let (l, r) = self.parts(&local_now(), self.parts_turn_at);
-            let st = TextStyle::new(11.5, Color::WHITE).font(self.th.font_body).semibold().tabular();
-            let (lw, rw) = (g.measure(&l, &st, f32::INFINITY).w, g.measure(&r, &st, f32::INFINITY).w);
-            if l.is_empty() && r.is_empty() {
-                0.0
-            } else {
-                // room in the middle for the face
-                (lw.max(rw) * 2.0 + 26.0 + 44.0).ceil()
-            }
-        } else {
-            0.0
-        };
-        if (w - self.bend.parts_w).abs() > 0.5 {
+    pub fn measure_parts(&mut self, _g: &pixo_ui::Gfx) {
+        let w = if self.settings.idle_info() { self.sizes.idle.w } else { 0. };
+        if self.bend.parts_w != w {
             self.bend.parts_w = w;
             self.retarget();
         }
+    }
+
+    pub fn refresh_readings(&mut self, services: &crate::services::Services, now: f64) -> bool {
+        let readings = self.idle.refresh(&self.settings, services, now);
+        let weather = if self.settings.idle_part("weather") {
+            self.pages[pages::WEATHER].outside_temperature()
+        } else { None };
+        let changed = self.idle.weather != weather;
+        self.idle.weather = weather;
+        self.shown && (changed || readings) && self.show_readings()
     }
 
     /// The hint for what's under the pointer, drawn over everything.
@@ -1888,6 +1854,34 @@ mod tests {
     }
 
     #[test]
+    fn first_page_change_slides_by_default_even_on_battery() {
+        use std::{cell::Cell, rc::Rc};
+        struct Probe(Rc<Cell<Option<f32>>>);
+        impl Page for Probe {
+            fn draw(&mut self, _: &mut Ui, _: &mut Cx, r: Rect) { self.0.set(Some(r.x)); }
+        }
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        for (json, sliding) in [(r#"{}"#, true), (r#"{"PageSlide":false}"#, false)] {
+            let mut v = View::new(serde_json::from_str(json).unwrap());
+            v.live.saver = true;
+            let x = Rc::new(Cell::new(None));
+            v.set_page(pages::MUSIC, Box::new(Probe(x.clone())));
+            v.set_mode(Mode::Expanded);
+            assert!(v.go_page(pages::MUSIC));
+            let mut input = pixo_ui::Input::default();
+            let mut state = pixo_ui::UiState::default();
+            state.reduce_motion = v.reduce_motion(true);
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 1.);
+            v.draw_open(&mut ui, rect(0., 0., 440., 272.), &local_now());
+            surface.end(&gfx, ui.end()).unwrap();
+            let x = x.get().expect("the incoming page draws on the first frame");
+            assert!(if sliding { x > 0. && x < PAGE_W } else { x == 0. });
+        }
+    }
+
+    #[test]
     fn distant_jumps_only_draw_the_endpoints_and_reverse_continuously() {
         let mut v = View::new(Settings::default());
         v.set_mode(Mode::Expanded);
@@ -2200,6 +2194,17 @@ mod tests {
         v.settings.closed_parts.push("cpu".into());
         assert!(!v.update_live(cpu(14.2)));
         assert!(v.update_live(cpu(14.9)));
+        v.shown = false;
+        assert!(!v.update_live(cpu(18.)));
+        assert_eq!(v.live.cpu, Some(18.));
+        v.shown = true;
+        v.mode = Mode::Media;
+        v.settings.island_style = "eclipse".into();
+        assert!(v.resting_style() == Island::Classic);
+        assert!(v.update_live(cpu(20.)));
+        v.settings.hide_media_info = true;
+        assert!(v.resting_style() == Island::Eclipse);
+        assert!(!v.update_live(cpu(30.)));
         v.mode = Mode::Slim;
         assert!(!v.update_live(cpu(40.)));
         v.mode = Mode::Expanded;

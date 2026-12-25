@@ -68,29 +68,37 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-fn terms(html: &str, short: bool) -> Option<String> {
-    let meta = |key: &str| {
-        tags(html, &["meta"]).find_map(|(_, tag)| {
-            if attr(tag, "property")? != key {
-                return None;
-            }
-            let value = clean(&html_decode(attr(tag, "content")?));
-            (!value.is_empty()).then_some(value)
-        })
-    };
-    if short && !track_url(&meta("og:url")?)?.starts_with("https://open.spotify.com/track/") {
+pub(super) fn meta(html: &str, key: &str) -> Option<String> {
+    tags(html, &["meta"]).find_map(|(_, tag)| {
+        if attr(tag, "property").or_else(|| attr(tag, "name"))? != key {
+            return None;
+        }
+        let value = html_decode(attr(tag, "content")?).trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+pub(super) fn preview_song(html: &str, expected_id: &str) -> Option<music::Songs> {
+    if let Some(url) = meta(html, "og:url") {
+        if track_url(&url)? != format!("https://open.spotify.com/track/{expected_id}") {
+            return None;
+        }
+    }
+    let title = clean(&meta(html, "og:title")?);
+    if title.is_empty() || title.eq_ignore_ascii_case("spotify") {
         return None;
     }
-    let title = meta("og:title")?;
-    if title.eq_ignore_ascii_case("spotify") {
+    let desc = meta(html, "og:description")?;
+    let artist = clean(desc.split_once('·')?.0);
+    if artist.is_empty() || artist.eq_ignore_ascii_case("spotify") {
         return None;
     }
-    let desc = meta("og:description")?;
-    let (artist, _) = desc.split_once('·')?;
-    if artist.trim().is_empty() {
-        return None;
-    }
-    Some(format!("{} {title}", artist.trim()))
+    Some(music::Songs {
+        name: title.clone(),
+        list: vec![music::Song { title, artist, ..Default::default() }],
+        single: true,
+        skipped: 0,
+    })
 }
 
 fn candidate(line: &str) -> Option<Source> {
@@ -100,7 +108,7 @@ fn candidate(line: &str) -> Option<Source> {
         || !id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        || matches!(row["live_status"].as_str(), Some("is_live" | "is_upcoming"))
+        || !music::available(&row)
     {
         return None;
     }
@@ -125,7 +133,7 @@ fn candidate(line: &str) -> Option<Source> {
 }
 
 // The desktop browser page can contain just the player shell without track metadata.
-fn preview(link: &Link, cancel: &Cancel) -> Option<String> {
+pub(super) fn preview(link: &Link, cancel: &Cancel) -> Option<String> {
     let mut req =
         Request::get(&link.as_string()).header("User-Agent", "Pixo/3.0 (track link preview)");
     req.timeout_ms = 8000;
@@ -147,9 +155,7 @@ fn track_query(link: &Link, cancel: &Cancel) -> Result<String, &'static str> {
         }
     }
     if is_cancelled(cancel) { return Err("Cancelled"); }
-    let html = preview(link, cancel).ok_or("Could not reach Spotify. Try again.")?;
-    terms(&html, link.host() != "open.spotify.com")
-        .ok_or("Could not identify the song. Try a full track link.")
+    Err("Could not read the track. Check the link and connection.")
 }
 
 /// Blocking, run only on explicit request and off the UI thread.
@@ -178,7 +184,7 @@ pub fn matches_for(text: &str, cancel: &Cancel) -> Result<Vec<Source>, &'static 
         "--retries",
         "1",
         "--",
-        &format!("ytsearch3:{query}"),
+        &format!("ytsearch6:{query}"),
     ]);
     let mut sources = Vec::<Source>::new();
     let result = run_program(
@@ -237,8 +243,16 @@ mod tests {
     #[test]
     fn public_metadata_and_sources() {
         let html="<meta property='og:title' content='Here &amp; Now'><meta property='og:description' content='Artist · Album · Song'>";
-        assert_eq!(terms(html, false).as_deref(), Some("Artist Here & Now"));
-        assert!(terms(html, true).is_none());
+        let id = "4cOdK2wGLETKBW3PvgPWqT";
+        let songs = preview_song(html, id).unwrap();
+        assert_eq!(songs.list[0].title, "Here & Now");
+        assert_eq!(songs.list[0].artist, "Artist");
+        assert!(songs.single);
+        let canonical = format!("{html}<meta property='og:url' content='https://open.spotify.com/track/{id}'>");
+        assert!(preview_song(&canonical, id).is_some());
+        assert!(preview_song(&canonical, "4aawyAB9vmqN3uQ7FjRGTy").is_none());
+        assert!(candidate(r#"{"id":"abcdefghi-_","title":"Private","availability":"private"}"#).is_none());
+        assert!(candidate(r#"{"id":"abcdefghi-_","title":"Live","is_live":true}"#).is_none());
         assert!(candidate(r#"{"id":"xyz?&evil=1","title":"bad"}"#).is_none());
         let source = candidate(
             r#"{"id":"abcdefghi-_","title":"Live mix","channel":"Band","url":"file:///fake"}"#,

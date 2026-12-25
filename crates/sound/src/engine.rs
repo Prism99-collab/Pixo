@@ -35,6 +35,11 @@ struct Shared {
 }
 
 impl Shared {
+    fn invalidate(&mut self) {
+        self.moved = self.running;
+        self.failed = None;
+    }
+
     fn can_park(&self) -> bool {
         self.keep_ready && !self.moved && self.pending.is_empty()
     }
@@ -100,8 +105,8 @@ pub(crate) fn ready() -> bool {
 /// The speakers or headset in use changed: the stream moves to the new one (at once if it's open).
 pub fn device_changed() {
     let mut s = shared();
-    s.moved = s.running;
-    s.failed = None;
+    s.invalidate();
+    OPEN_RATE.store(0, Relaxed);
     RESUME.notify_one();
 }
 
@@ -130,6 +135,9 @@ fn run() {
         let mut mixer = Mixer::default(); // what's playing survives a move to another device
         let mut fails = 0;
         loop {
+            // This open resolves the current endpoint. A *later* switch, even
+            // during Initialize, must still be observed before playing a cue.
+            shared().moved = false;
             let began = Instant::now();
             let result = play_on_default(&mut mixer);
             OPEN_RATE.store(0, Relaxed);
@@ -181,7 +189,6 @@ struct Device {
     client: IAudioClient,
     render: IAudioRenderClient,
     event: Event,
-    id: Vec<u16>,
     rate: u32,
     channels: usize,
     buffer: u32,
@@ -196,22 +203,10 @@ impl Drop for Device {
     }
 }
 
-unsafe fn default_id(devices: &IMMDeviceEnumerator) -> Result<Vec<u16>> {
-    unsafe {
-        let id = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?;
-        let wide = id.as_wide().to_vec();
-        CoTaskMemFree(Some(id.0 as _));
-        Ok(wide)
-    }
-}
-
 impl Device {
     unsafe fn open(devices: &IMMDeviceEnumerator) -> Result<Device> {
         unsafe {
             let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
-            let id = device.GetId()?;
-            let wide = id.as_wide().to_vec();
-            CoTaskMemFree(Some(id.0 as _));
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
 
             // the device's own format: float nearly always, and then nothing is converted on the way
@@ -239,7 +234,7 @@ impl Device {
             client.SetEventHandle(event.0)?;
             let buffer = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
-            Ok(Device { client, render, event, id: wide, rate, channels, buffer, streaming: false })
+            Ok(Device { client, render, event, rate, channels, buffer, streaming: false })
         }
     }
 }
@@ -283,9 +278,10 @@ unsafe fn play_on_default(mixer: &mut Mixer) -> Result<End> {
         let mut batch = Vec::new();
         loop {
             if dev.streaming {
-                if WaitForSingleObject(dev.event.0, 500) != WAIT_OBJECT_0 {
+                if WaitForSingleObject(dev.event.0, 100) != WAIT_OBJECT_0 {
+                    if shared().moved { return Ok(End::Moved); }
                     timeouts += 1;
-                    if timeouts >= 4 {
+                    if timeouts >= 3 {
                         return Err(windows::core::Error::new(windows::core::HRESULT(0x88890004_u32 as i32), "the device stopped asking for sound"));
                     }
                     continue;
@@ -311,13 +307,9 @@ unsafe fn play_on_default(mixer: &mut Mixer) -> Result<End> {
                     return Ok(End::Idle);
                 }
             }
-            if std::mem::take(&mut s.moved) {
-                drop(s);
-                if default_id(&devices).map_or(true, |id| id != dev.id) {
-                    return Ok(End::Moved);
-                }
-                continue;
-            }
+            // The audio service already filters unchanged endpoints. A resumed
+            // endpoint can have the same ID but an invalidated WASAPI client.
+            if s.moved { return Ok(End::Moved); }
             std::mem::swap(&mut batch, &mut s.pending);
             drop(s);
             for p in batch.drain(..) {
@@ -389,8 +381,10 @@ mod tests {
         assert!(!s.can_park());
         s.pending.clear();
         assert!(s.can_park());
-        s.moved = true;
-        assert!(!s.can_park());
+        s.failed = Some(Instant::now());
+        s.invalidate();
+        assert!(s.failed.is_none());
+        assert!(s.moved && !s.can_park());
         s.moved = false;
         s.keep_ready = false;
         assert!(!s.can_park());

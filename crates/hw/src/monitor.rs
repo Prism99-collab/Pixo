@@ -205,6 +205,12 @@ impl Monitor {
         latest.cpu.filter(|_| latest.level != Level::Off)
     }
 
+    pub fn memory_percent(&self) -> Option<u8> {
+        let latest = lock(&self.shared.snapshot);
+        let m = &latest.memory;
+        (latest.level != Level::Off && m.total > 0).then(|| (100. * m.used as f64 / m.total as f64).round() as u8)
+    }
+
     pub fn level(&self) -> Level {
         lock(&self.shared.ctl).level
     }

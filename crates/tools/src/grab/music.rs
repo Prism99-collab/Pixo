@@ -112,6 +112,12 @@ fn spotify_target(link: &Link, cancel: &Cancel) -> Result<(String, String), Stri
     const KINDS: [&str; 4] = ["track", "album", "playlist", "artist"];
     if matches!(link.host(), "spotify.link" | "spotify.app.link") {
         let page = get(&link.as_string(), cancel)?;
+        if let Some(url) = spotify::meta(&page, "og:url") {
+            // A playlist page can mention its first track before its canonical URL.
+            let canonical = Link::parse(&url).filter(|l| l.host() == "open.spotify.com")
+                .ok_or("Please paste the full Spotify link")?;
+            return spotify_target(&canonical, cancel);
+        }
         return named_in(&page, "open.spotify.com", &KINDS, spotify_id).ok_or_else(|| "This Spotify link doesn't lead to a song, album or playlist".into());
     }
     let mut parts = link.path.trim_matches('/').split('/').filter(|p| !p.starts_with("intl-") && *p != "embed");
@@ -129,8 +135,19 @@ fn spotify_target(link: &Link, cancel: &Cancel) -> Result<(String, String), Stri
 /// The songs of a Spotify page, from the public player Spotify gives every site (no account).
 pub(super) fn spotify(link: &Link, cancel: &Cancel) -> Result<Songs, String> {
     let (kind, id) = spotify_target(link, cancel)?;
-    let html = get(&format!("https://open.spotify.com/embed/{kind}/{id}"), cancel)?;
-    spotify_songs(&html, &kind)
+    let result = get(&format!("https://open.spotify.com/embed/{kind}/{id}"), cancel)
+        .and_then(|html| spotify_songs(&html, &kind));
+    // Share the same fallback with the Versions picker. Never mistake the
+    // first track on a playlist or album for a single song.
+    if result.is_err() && kind == "track" && !is_cancelled(cancel) {
+        if let Some(songs) = Link::parse(&format!("https://open.spotify.com/track/{id}"))
+            .and_then(|url| spotify::preview(&url, cancel))
+            .and_then(|html| spotify::preview_song(&html, &id))
+        {
+            return Ok(songs);
+        }
+    }
+    result
 }
 
 fn spotify_songs(html: &str, kind: &str) -> Result<Songs, String> {
@@ -364,6 +381,13 @@ fn check_stop(cancel: &Cancel) -> Result<(), GrabError> {
     if is_cancelled(cancel) { Err(stopped()) } else { Ok(()) }
 }
 
+pub(super) fn available(row: &serde_json::Value) -> bool {
+    !matches!(row["live_status"].as_str(), Some("is_live" | "is_upcoming"))
+        && row["is_live"].as_bool() != Some(true)
+        && !matches!(row["availability"].as_str(),
+            Some("private" | "premium_only" | "subscriber_only" | "needs_auth"))
+}
+
 fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Result<Vec<Hit>, GrabError> {
     check_stop(cancel)?;
     let mut cmd = Command::new(exe);
@@ -373,8 +397,7 @@ fn hits(exe: &Path, what: &str, cancel: &Cancel) -> Result<Vec<Hit>, GrabError> 
     let result = run_program(&mut cmd, Some(Duration::from_secs(40)), cancel, &mut |line| {
         let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else { return };
         let id = row["id"].as_str().unwrap_or("");
-        let live = matches!(row["live_status"].as_str(), Some("is_live" | "is_upcoming"));
-        if id.len() == 11 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) && !live {
+        if id.len() == 11 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) && available(&row) {
             let title = tidy_text(row["title"].as_str().unwrap_or(""));
             if !title.is_empty() && found.len() < 6 {
                 let credit = ["artist", "channel", "uploader"].iter()

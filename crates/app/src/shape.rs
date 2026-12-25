@@ -71,8 +71,14 @@ impl Sizes {
             "xl" => (204.0, 32.0),
             _ => (150.0, 26.0),
         };
-        let w = if s.notch_width > 0.0 { s.notch_width as f32 } else { pw }.clamp(110.0, 260.0);
-        let h = if s.notch_height > 0.0 { s.notch_height as f32 } else { ph }.clamp(22.0, 36.0);
+        let line = s.closed_style == "line";
+        let min = if s.idle_info() { crate::idle::minimum(s.closed_face()) } else { 110. };
+        let w = if s.notch_width > 0.0 { s.notch_width as f32 } else if s.idle_info() {
+            let limit = match s.notch_size.as_str() { "small"=>168., "large"=>336., "xl"=>400., _=>280. };
+            crate::idle::suggested(s).min(limit).max(pw)
+        } else { pw }
+            .clamp(min, if line { 260. } else { 400. });
+        let h = if s.notch_height > 0.0 { s.notch_height as f32 } else { ph }.clamp(22.0, if line { 36. } else { 44. });
         let style = match s.closed_style.as_str() {
             "notch" => ClosedStyle::Notch,
             "capsule" => ClosedStyle::Capsule,
@@ -92,8 +98,8 @@ impl Sizes {
             idle: size(w, h),
             slim: size((s.line_length as f32).clamp(60.0, 320.0), (s.line_thickness as f32).clamp(3.0, 8.0)),
             // the music and a live activity stay as much wider and taller than the notch as they always were
-            media: size((252.0 + dw).clamp(190.0, 330.0), (30.0 + dh).clamp(26.0, 40.0)),
-            activity: size((230.0 + dw).clamp(180.0, 310.0), (30.0 + dh).clamp(26.0, 40.0)),
+            media: size((252.0 + dw).clamp(190.0, 330.0).max(w), (30.0 + dh).clamp(26.0, 44.0)),
+            activity: size((230.0 + dw).clamp(180.0, 310.0).max(w), (30.0 + dh).clamp(26.0, if line {40.} else {44.})),
             gap,
             k: match s.panel_size.as_str() {
                 "compact" => 0.9,
@@ -136,8 +142,8 @@ pub fn target(mode: Mode, z: &Sizes, b: &Bend) -> (Target, Option<SpringStyle>) 
         Mode::Expanded => (EXPANDED.w * z.k, if b.open_h > 0.0 { b.open_h } else { EXPANDED.h } * z.k, EXPANDED_RADIUS * z.k),
         Mode::Drop => (if b.drop_w > 0.0 { b.drop_w } else { DROP.w } + if b.drop_hot { 16.0 } else { 0.0 }, DROP.h + if b.drop_hot { 6.0 } else { 0.0 }, DROP_RADIUS),
         Mode::Osd => (b.osd.w, b.osd.h, (b.osd.h / 2.0).min(25.0)),
-        Mode::Media if b.rest => (z.idle.w.max(z.media.w - 80.0), z.idle.h.max(26.0), z.idle.h.max(26.0) / 2.0),
-        Mode::Media => (z.media.w, z.media.h, z.media.h / 2.0),
+        Mode::Media if b.rest && b.parts_w == 0. => (z.idle.w.max(z.media.w - 80.0), z.idle.h.max(26.0), z.idle.h.max(26.0) / 2.0),
+        Mode::Media => (if b.parts_w > 0. {z.media.w.max(236.)} else {z.media.w}, z.media.h, z.media.h / 2.0),
         Mode::Activity => (z.activity.w, z.activity.h, z.media.h / 2.0),
         Mode::Game => {
             let z = if b.game.w > 0. { b.game } else { GAME };
@@ -265,7 +271,7 @@ mod tests {
         assert_eq!((z.media.w, z.media.h), (252.0, 30.0));
         assert_eq!(z.gap, 0.0);
         s.notch_width = 999.0;
-        assert_eq!(Sizes::from(&s).idle.w, 260.0);
+        assert_eq!(Sizes::from(&s).idle.w, 400.0);
     }
 
     #[test]

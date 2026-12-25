@@ -144,8 +144,20 @@ pub(super) fn calls(
     let th = cx.th;
     let area = r.margin(0., 34., 0., 0.);
     let scroll = id("settings.calls.scroll");
-    ui.scroll_begin(scroll, area);
     let width = area.w - 9.;
+    // The volume row is last. Use its last painted position so the scroll
+    // container does not consume a wheel turn meant for the slider.
+    let sid = id("calls.level");
+    let level = cx.settings.call_quiet_level.clamp(0, 100);
+    let sc = ui.st.scroll(scroll);
+    let top = area.y + sc.content - sc.y - 33.;
+    let wheel = if top >= area.y && top + 28. <= area.bottom() {
+        pixo_kit::wheel_selection(ui, sid, rect(area.x + width - 212., top, 212., 28.), 101, (100 - level) as usize)
+            .map(|i| 100 - i as i32)
+    } else {
+        None
+    };
+    ui.scroll_begin(scroll, area);
     ui.cv.text(
         &t("Quick replies"),
         rect(area.x, area.y, width, 18.),
@@ -214,23 +226,27 @@ pub(super) fn calls(
     }
     ui.cv.text(
         &t("Quiet others to"),
-        rect(area.x, y, width - 190., 28.),
+        rect(area.x, y, width - 218., 28.),
         &th.text(11.5).middle().trim(),
     );
-    let values = [10, 25, 40];
-    let selected = values
-        .iter()
-        .position(|v| *v == s.call_quiet_level)
-        .unwrap_or(1);
-    if let Some(i) = pixo_kit::segment(
-        ui,
-        th,
-        id("calls.level"),
-        rect(area.x + width - 184., y, 184., 28.),
-        &["10%", "25%", "40%"],
-        selected,
-    ) {
-        s.call_quiet_level = values[i];
+    let x = area.x + width - 212.;
+    let mut level = wheel.unwrap_or(level);
+    let mut value = level as f32 / 100.;
+    let slide = pixo_kit::slider(
+        ui, th, sid, rect(x + 30., y + 6., 108., 16.), &mut value,
+        &th.accent.into(), pixo_kit::SliderLook::Pill, false,
+    );
+    if slide.changed {
+        level = (value * 100.).round() as i32;
+    }
+    for (key, left, label, delta) in [("calls.quieter", x, "−", -1), ("calls.louder", x + 144., "+", 1)] {
+        if capsule(ui, th, id(key), rect(left, y+1., 25., 26.), label, Tone::Plain).clicked {
+            level = (level + delta).clamp(0, 100);
+        }
+    }
+    ui.cv.text(&format!("{level}%"), rect(x+170., y, 42., 28.), &th.text(11.).middle().right());
+    if s.call_quiet_level != level {
+        s.call_quiet_level = level;
         dirty = true;
     }
     if dirty {
@@ -243,6 +259,34 @@ pub(super) fn calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_call_volume_changes_one_percent_without_scrolling() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 220, 1.).unwrap();
+        let mut s = pixo_core::settings::Settings { call_quiet_level: 37, ..Default::default() };
+        let th = pixo_kit::Theme::for_key("mono", 12);
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        input.mouse_in = true;
+        input.mouse = pixo_ui::pt(330., 193.);
+        let scroll = id("settings.calls.scroll");
+        for (i, (wheel, expected)) in [(0., 37), (1., 38), (-1., 37)].into_iter().enumerate() {
+            input.wheel = wheel;
+            let mut cx = Cx { th: &th, settings: &mut s, cmds: &mut vec![], menu: &mut Default::default(), current: true };
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, i as f64);
+            calls(&mut ui, &mut cx, rect(20., 5., 400., 200.), &mut String::new(), &mut false);
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!(s.call_quiet_level, expected);
+            let sc = state.scroll(scroll);
+            let bottom = sc.content - sc.viewport;
+            if i > 0 { assert_eq!(sc.target, bottom); }
+            sc.jump(bottom);
+            input.end_frame();
+        }
+    }
+
     #[test]
     fn replies_trim_and_obey_the_original_limit() {
         assert_eq!(replies(" Yes \r\n\n No "), ["Yes", "No"]);

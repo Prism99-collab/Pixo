@@ -32,6 +32,7 @@ pub struct WeatherPage {
     offset: usize,
     overview: bool,
     checked: bool,
+    next_idle_check: Option<std::time::Instant>,
     release_keys: bool,
 }
 fn task<T: Send + 'static>(wake: Wake, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
@@ -66,6 +67,7 @@ impl WeatherPage {
             offset: 0,
             overview: false,
             checked: false,
+            next_idle_check: None,
             release_keys: false,
         }
     }
@@ -290,7 +292,29 @@ impl Page for WeatherPage {
     fn hidden(&mut self) {
         self.release_keys = true;
     }
-    fn background(&mut self, _: &mut pixo_core::settings::Settings) {
+    fn outside_temperature(&self) -> Option<(i16, bool)> {
+        let last = self.state.last.as_ref()?;
+        if !self.preview {
+            let age = time::now_unix() - time::parse_iso(&last.fetched_utc)?;
+            if !(0..3600).contains(&age) { return None; }
+        }
+        let f = self.state.fahrenheit.unwrap_or(self.default_f);
+        let c = last.current.temp;
+        c.is_finite().then(|| ((if f { c * 1.8 + 32. } else { c }).round() as i16, f))
+    }
+    fn background(&mut self, s: &mut pixo_core::settings::Settings) {
+        if !self.preview && s.idle_part("weather") {
+            if !self.loaded && self.loading.is_none() {
+                self.loading = Some(task(self.wake.clone(), || store::load("weather.json").unwrap_or_default()));
+            }
+            if self.loading.is_some() {
+                self.receive();
+                self.next_idle_check = Some(std::time::Instant::now());
+            } else if self.next_idle_check.is_none_or(|at| at.elapsed().as_secs() >= 300) {
+                self.next_idle_check = Some(std::time::Instant::now());
+                self.check();
+            }
+        }
         if self.fetching.is_some() {
             self.receive_forecast();
         }
@@ -347,4 +371,17 @@ impl Page for WeatherPage {
         }
         self.forecast(ui, cx, r);
     }
+}
+
+#[test]
+fn idle_weather_uses_saved_units_and_rejects_stale_data() {
+    let mut page = WeatherPage::sample();
+    page.state.last.as_mut().unwrap().current.temp = -5.;
+    page.state.fahrenheit = Some(false);
+    assert_eq!(page.outside_temperature(), Some((-5, false)));
+    page.state.fahrenheit = Some(true);
+    assert_eq!(page.outside_temperature(), Some((23, true)));
+    page.preview = false;
+    page.state.last.as_mut().unwrap().fetched_utc = "2000-01-01T01:00:00Z".into();
+    assert_eq!(page.outside_temperature(), None);
 }

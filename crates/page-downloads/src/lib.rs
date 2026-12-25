@@ -262,7 +262,7 @@ impl DownloadsPage {
     fn controls(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let mode = Mode::from_key(&cx.settings.dl_kind);
-        let choose = self.hint.can_choose(mode);
+        let choose = self.hint.can_choose(mode) && !self.hint.choose_on_submit(mode);
         let width = r.w - 134. - if choose { 75. } else { 0. };
         let edit = field(
             ui,
@@ -302,6 +302,11 @@ impl DownloadsPage {
             Tone::Accent,
         );
         if go.clicked || edit.submitted {
+            if self.hint.choose_on_submit(mode) {
+                self.keyboard(ui, cx, false);
+                self.sources = Some(sources::Picker::start(&self.draft, self.wake.clone()));
+                return;
+            }
             self.submit(ui, cx, &self.draft.clone(), true);
         }
         let gear = rect(r.right() - 28., r.y + 2., 28., 28.);

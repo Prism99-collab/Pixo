@@ -1,5 +1,30 @@
 # Changelog
 
+## [3.6.0] — 2026-12-25
+
+Pixo 3.6.0 lets you decide what’s worth seeing when the notch is closed. You can also control your PC from your phone, and the notch should be easier to find after a fullscreen video or game.
+
+## Make the closed notch yours
+
+Open **Preferences → Appearance → Idle**. Pick from 16 readings, then drag them into place in the preview. Prefer a list? **Edit order** is still there.
+
+- Keep the time, weather and device batteries in view. **Battery time** shows an estimate of how long you have left, or how long until your PC is charged, when that information is available.
+- Drag the edges to resize the notch or Dynamic Island. Adjust text and icon sizes, hide the face, or let extra readings rotate. Line mode stays minimal.
+- Pin a running timer or leave room for music. Use **Undo** if you liked the previous layout better.
+
+## Take the controls with you
+
+Go to **Phone → Remote control**. **Get TailRemote** and **Get Tailscale** download the Windows installers directly. Once installed, each button changes to **Open**. Run setup yourself, then scan the Remote QR code with your phone. The original Phone QR still handles files and text.
+
+[Read the setup guide](https://github.com/Prism99-collab/Pixo/blob/v3.6.0/docs/PHONE-REMOTE.md) for Tailscale and trusted local networks. Keep the pairing code private. Closing Pixo doesn’t stop the remote host.
+
+## Everyday fixes
+
+- Pixo now checks that the notch actually returns after fullscreen, sleep and display changes. A parked cursor won’t keep it faded indefinitely.
+- Home avoids repeating hardware scans when you reopen it quickly. Sound effects reconnect after sleep, even when the output device has the same name.
+- Open Preferences from the gear beside Search. Sound volume sliders now move in 1% steps.
+- A YouTube video link saves one video, even when you copied it from a mix. Paste the playlist’s own link to save the whole list.
+
 ## [3.5.0] — 2026-12-24
 
 ### Pixo AI 2.0

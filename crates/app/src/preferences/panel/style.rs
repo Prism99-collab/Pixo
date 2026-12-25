@@ -33,46 +33,119 @@ pub(super) fn background(ui: &mut Ui, th: &Theme, r: Rect, rail: f32) {
     if rail > 100. {
         ui.cv.text(
             "Pixo",
-            rect(59., 11., 130., 40.),
-            &th.text(19.).semibold().middle(),
+            rect(59., 11., 61., 40.),
+            &th.text(19.).semibold().middle().trim(),
         );
         ui.cv
-            .text("3.0", rect(103., 14., 65., 38.), &th.text_dim(11.).middle());
+            .text(env!("CARGO_PKG_VERSION"), rect(122., 11., rail-134., 40.), &th.text_dim(11.).middle().trim());
     }
+}
+
+#[derive(Default)]
+pub(super) struct Resize {
+    x:f32, y:f32, width:f32, height:f32, offset:f64, scale:f32, travel:f32,
 }
 
 impl Form<'_, '_, '_> {
     pub(super) fn shape_preview(&mut self, s: &mut Settings, sizes: crate::shape::Sizes) {
         use crate::shape::{ClosedStyle, EXPANDED};
-        let b = rect(self.area.x, self.y, self.area.w - 10., 85.);
-        self.y += 95.;
+        let b = rect(self.area.x, self.y, self.area.w - 10., 101.);
+        self.y += 111.;
+        if !self.ui.visible(b) {return;}
         let line = sizes.style == ClosedStyle::Line;
         let size = if line { sizes.slim } else { sizes.idle };
-        let scale = ((b.w - 28.) / 340.).min(1.);
+        let scale = ((b.w - 28.) / size.w).min(1.);
         let travel = (b.w - 28. - size.w * scale).max(0.);
-        let zone = rect(b.x, b.y, b.w, b.h - 26.);
-        let drag = self.ui.drag_interact(id("prefs.shape.offset"), zone);
-        if drag.hovered {
-            self.ui.cursor(Cursor::Hand);
-            self.ui.tip(&drag, zone, &t("Horizontal offset"));
-        }
-        if drag.double_clicked {
-            s.pos_x = 0.;
-        } else if travel > 0. && (drag.held || drag.clicked) {
-            let offset = (self.ui.mouse().x - b.cx()) * 2. / travel;
-            s.pos_x = ((offset.clamp(-1., 1.) * 20.).round() / 20.) as f64;
-        }
         let x = b.x + 14. + travel * (0.5 + 0.5 * s.pos_x.clamp(-1.,1.) as f32);
-        let body = rect(x, b.y + sizes.gap * scale, size.w * scale, size.h * scale);
-        self.ui.cv.fill_rect(b, self.th.ink.a(0.065));
-        let color = self.th.accent.a(s.body_opacity.clamp(40,100) as f32 / 100.);
-        fill_shape(self.ui, self.th, body, body.h * 0.5, color);
-        if sizes.style == ClosedStyle::Notch {
-            self.ui.cv.fill_rect(rect(body.x, body.y, body.w, body.h * 0.5), color);
+        let body = rect(x.round(), b.y + sizes.gap*scale, size.w, size.h);
+        self.ui.cv.fill_rrect(b, 10., self.th.ink.a(0.065));
+        let shown = rect(body.x,body.y,body.w*scale,body.h*scale);
+        let m=self.ui.mouse();
+        let original=(s.pos_x,s.notch_width,s.notch_height);
+        // With the face hidden the readings occupy the whole interior.
+        // Leave the preview surround available for horizontal positioning.
+        let surround = self.page==IDLE_PAGE && !line && s.idle_info() && !s.closed_face()
+            && !shown.inset(-10.).contains(m);
+        let side=if line {0.} else {9.};
+        let center=rect(shown.x+side,shown.y,shown.w-2.*side,(shown.h-5.).max(8.));
+        let zones=[
+            (rect(shown.x-9.,shown.y,18.,shown.h),Cursor::SizeWE,"Custom notch width"),
+            (rect(shown.right()-9.,shown.y,18.,shown.h),Cursor::SizeWE,"Custom notch width"),
+            (rect(center.x,center.bottom(),center.w,15.),Cursor::SizeNS,"Custom notch height"),
+            (if line || surround {rect(b.x,b.y,b.w,65.)} else {center},Cursor::SizeAll,"Horizontal offset")
+        ];
+        for (i,(zone,cursor,label)) in zones.into_iter().enumerate(){
+            if line && i!=3 {continue;}
+            let drag=self.ui.drag_interact(mix(id("prefs.shape.handle"),i as u64),zone);
+            if drag.hovered || drag.held {
+                self.ui.cursor(cursor);
+                self.ui.tip(&drag,zone,&t(label));
+            }
+            if i<3 {
+                let ink=if drag.hovered || drag.held {self.th.accent} else {self.th.ink.a(0.48)};
+                let grip=if i==2 {rect(zone.cx()-13.,shown.bottom()+3.,26.,3.)}
+                    else {rect(zone.cx()+if i==0 {-6.} else {3.},zone.cy()-6.,3.,12.)};
+                self.ui.cv.fill_rrect(grip,1.5,ink);
+            }
+            let r=&mut *self.resize;
+            if drag.pressed {
+                *r=Resize{x:m.x,y:m.y,width:size.w,height:size.h,offset:s.pos_x,scale,travel};
+            }
+            if drag.double_clicked && i==3 {s.pos_x=0.;}
+            else if (drag.held || drag.clicked) && r.scale>0. {
+                let dx=m.x-r.x;
+                match i {
+                    0|1 if dx!=0. || s.notch_width>0. => {
+                        let min=if s.idle_info(){crate::idle::minimum(s.closed_face())}else{110.};
+                        let dir=if i==0 {-1.} else {1.};
+                        s.notch_width=(r.width+2.*dir*dx/r.scale).round().clamp(min,400.) as f64;
+                    }
+                    2 if m.y!=r.y || s.notch_height>0. => s.notch_height=(r.height+(m.y-r.y)/r.scale).round().clamp(22.,44.) as f64,
+                    3 if !line && (m.y-r.y).abs()>dx.abs().max(2.) => s.notch_height=(r.height+(m.y-r.y)/r.scale).round().clamp(22.,44.) as f64,
+                    3 if r.travel>0. && dx!=0. => s.pos_x=(r.offset+2.*(dx/r.travel) as f64).clamp(-1.,1.),
+                    _=>{}
+                }
+            }
+        }
+        self.changed |= original!=(s.pos_x,s.notch_width,s.notch_height);
+        self.ui.push_zoom(scale, body.pos());
+        let color = if line {self.th.accent} else {self.th.top};
+        let radius = size.h*0.5;
+        let top = if sizes.style==ClosedStyle::Notch {0.} else {radius};
+        self.ui.cv.fill_rrect4(body, [top,top,radius,radius],color.a(s.body_opacity.clamp(40,100) as f32 / 100.));
+        if !line {
+            let now=pixo_core::time::local_now();
+            if s.closed_face() {
+                let hat=crate::outfit::current(&s.face_outfit,now.month,now.day);
+                crate::face::draw(self.ui,self.th,body,false,0.,hat,&Default::default());
+            }
+            if s.idle_info() {
+                let live=crate::view::Live {battery:Some((0.82,false)),cpu:Some(24.),..Default::default()};
+                let sample=crate::idle::Data::sample();
+                if self.page==IDLE_PAGE {
+                    self.changed |= self.reorder.draw(self.ui,self.th,body,s,&now,&live,&sample,5./scale);
+                } else {
+                    crate::idle::draw(self.ui,self.th,body,s,&now,&live,&sample,None,false);
+                }
+            }
+        }
+        self.ui.pop();
+        if self.page==IDLE_PAGE && s.idle_info() && s.closed_parts.len()>1 && shown.bottom()<b.y+46. {
+            self.ui.cv.text(&t("Drag readings to reorder"),rect(b.x+10.,b.y+52.,b.w-20.,16.),&self.th.text_dim(11.).center().middle().trim());
         }
         let label = format!("{}  {:.0} × {:.1}     ·     {}  {:.0} × {:.0}",
             t("Closed"), size.w, size.h, t("Open"), EXPANDED.w * sizes.k, EXPANDED.h * sizes.k);
-        self.ui.cv.text(&label, rect(b.x,b.bottom()-26.,b.w,24.), &self.th.text(12.).middle().center());
+        if self.page==IDLE_PAGE && !line {
+            let button=rect(b.right()-108.,b.bottom()-32.,99.,26.);
+            if capsule(self.ui,self.th,id("idle.order"),button,&t(if *self.order_open {"Done"}else{"Edit order"}),Tone::Selected).clicked {
+                *self.order_open=!*self.order_open;
+                self.ui.st.scroll(id("prefs.body")).jump(0.);
+                self.ui.animate();
+            }
+            self.ui.cv.text(&label, rect(b.x+12.,b.bottom()-32.,b.w-126.,26.), &self.th.text(12.).middle().trim());
+        } else {
+            self.ui.cv.text(&label, rect(b.x,b.bottom()-26.,b.w,24.), &self.th.text(12.).middle().center());
+        }
     }
 
     // Small previews use the real palette and show the controls at a glance.
@@ -195,11 +268,12 @@ impl Form<'_, '_, '_> {
         if self.y != self.area.y {
             self.y += 13.;
         }
-        let b = rect(self.area.x + 5., self.y, self.area.w - 20., 27.);
+        let b = rect(self.area.x + 16., self.y, self.area.w - 42., 27.);
+        self.ui.cv.fill_rrect(rect(b.x - 10., b.y + 8., 3., 11.), 1.5, self.th.accent);
         self.ui.cv.text(
             &t(title),
             b,
-            &self.th.text(12.).semibold().middle().color(self.th.accent),
+            &self.th.text(12.).semibold().middle().trim().color(self.th.ink.mix(self.th.accent, 0.4)),
         );
         self.y += 32.;
     }
@@ -215,9 +289,10 @@ impl Form<'_, '_, '_> {
         let b = self.next();
         let alert_duration = name == "Notification duration";
         let duration = matches!(name, "Opening duration" | "Closing duration");
-        if b.w < 440. && !duration && !alert_duration && name != "Notification volume (%)" {
+        if b.w < 440. && !duration && !alert_duration {
             return self.stepper(name, n, min, max, step, b);
         }
+        let dimension = matches!(name,"Idle icon size (px)"|"Idle text size (px)"|"Rotate every (seconds)"|"Custom notch width"|"Custom notch height"|"Island gap"|"Line length"|"Line thickness"|"Line gap");
         let width = (b.w * 0.36).min(250.);
         let track = rect(b.right() - width - 76., b.cy() - 12., width, 24.);
         self.label(b, name, "", width + 78.);
@@ -231,6 +306,14 @@ impl Form<'_, '_, '_> {
             let f = ((self.ui.mouse().x - track.x - 6.) / (width - 12.)).clamp(0., 1.);
             value = (min + ((max - min) * f as f64 / step).round() * step).clamp(min, max);
             value = (value * 100.).round() / 100.;
+        }
+        if dimension {
+            if res.pressed {self.ui.set_focus(k);}
+            if self.ui.has_focus(k) && !self.menu.is_open() && !res.held {
+                for (vk,dir) in [(37,-1.),(39,1.)] {
+                    while self.ui.take_key(vk,false,false) { value=(value+step*dir).clamp(min,max); }
+                }
+            }
         }
         let f = ((value - min) / (max - min)).clamp(0., 1.) as f32;
         let x = track.x + 6. + (width - 12.) * f;

@@ -8,6 +8,9 @@ pub(super) struct Hint {
     /// A music service's link (Spotify, Apple Music, Deezer) or a song typed in words: always found and saved as audio.
     music: bool,
     track: bool,
+    // Spotify share links may resolve to a collection. Only confirmed tracks
+    // should open the version picker automatically on Enter.
+    direct_track: bool,
     auto: Mode,
 }
 impl Hint {
@@ -16,14 +19,19 @@ impl Hint {
         let typed = link.is_none() && !text.trim().is_empty();
         let music = typed || text.trim().starts_with("spotify:")
             || link.as_ref().is_some_and(|l| music::recognizes(l) || grab::soundcloud_audio(l));
+        let track = spotify::track_url(text);
         Self {
             music,
-            track: spotify::track_url(text).is_some(),
+            track: track.is_some(),
+            direct_track: track.is_some_and(|url| url.starts_with("https://open.spotify.com/track/")),
             auto: link.as_ref().map(grab::suggested_mode).unwrap_or_default(),
         }
     }
     pub fn can_choose(&self, selected: Mode) -> bool {
         self.track && self.mode(selected) == Mode::Audio
+    }
+    pub fn choose_on_submit(&self, selected: Mode) -> bool {
+        self.direct_track && self.can_choose(selected)
     }
     pub fn mode(&self, selected: Mode) -> Mode {
         if self.music && !matches!(selected, Mode::Images | Mode::Page) {
@@ -35,6 +43,9 @@ impl Hint {
         }
     }
     pub fn label(&self, selected: Mode) -> &'static str {
+        if self.choose_on_submit(selected) {
+            return "Versions";
+        }
         match self.mode(selected) {
             Mode::Audio => "Save audio",
             Mode::Video => "Save video",
@@ -203,7 +214,16 @@ fn source_modes() {
     assert!(h.can_choose(Mode::Auto));
     assert!(!h.can_choose(Mode::Page));
     assert!(!Hint::parse("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy").can_choose(Mode::Auto));
-    assert_eq!(h.label(Mode::Auto), "Save audio");
+    assert_eq!(h.label(Mode::Auto), "Versions");
+    assert!(h.choose_on_submit(Mode::Auto));
+    assert!(!h.choose_on_submit(Mode::Images));
+    let track = Hint::parse("Listen https://open.spotify.com/intl-fr/track/4cOdK2wGLETKBW3PvgPWqT?si=test");
+    assert!(track.choose_on_submit(Mode::Audio));
+    assert!(!track.choose_on_submit(Mode::Page));
+    let short = Hint::parse("https://spotify.link/example");
+    assert!(short.can_choose(Mode::Audio));
+    assert!(!short.choose_on_submit(Mode::Audio));
+    assert!(!Hint::parse("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M").choose_on_submit(Mode::Audio));
     assert_eq!(Hint::parse("daft punk get lucky").mode(Mode::Video), Mode::Audio);
     assert_eq!(Hint::parse("https://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy").mode(Mode::Auto), Mode::Audio);
     assert_eq!(h.mode(Mode::Page), Mode::Page);

@@ -29,6 +29,7 @@ mod reminders;
 mod shape;
 mod speech;
 mod island;
+mod idle;
 mod shot;
 mod tray;
 mod transfer;

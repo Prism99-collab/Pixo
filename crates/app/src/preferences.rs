@@ -53,6 +53,44 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
     DefWindowProcW(h, m, w, l)
 }
 
+// Keep the controls usable when resizing or snapping Preferences. The detached
+// chat shares the input procedure but has its own compact layout.
+fn min_track(dpi: u32, work: RECT) -> (i32, i32) {
+    let scale = if dpi == 0 { 96 } else { dpi } as f32 / 96.;
+    let limit = |size: f32, available: i32| (size * scale).ceil().min(available as f32) as i32;
+    (limit(560., work.right - work.left), limit(360., work.bottom - work.top))
+}
+
+unsafe extern "system" fn settings_procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_GETMINMAXINFO && l.0 != 0 {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h);
+            let (x, y) = min_track(dpi, info.rcWork);
+            // Windows passes a writable MINMAXINFO for this message.
+            let size = &mut (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize;
+            size.x = size.x.max(x);
+            size.y = size.y.max(y);
+            return LRESULT(0);
+        }
+    }
+    procedure(h, m, w, l)
+}
+
+#[test]
+fn preferences_fit_scaled_and_small_work_areas() {
+    let work = RECT { left: -1920, top: 0, right: 0, bottom: 1040 };
+    assert_eq!(min_track(96, work), (560, 360));
+    assert_eq!(min_track(144, work), (840, 540));
+    assert_eq!(min_track(192, RECT { right: 960, bottom: 600, ..Default::default() }), (960, 600));
+}
+
 pub struct Window {
     hwnd: HWND,
     surface: Surface,
@@ -90,7 +128,11 @@ impl Window {
         } else {
             "Pixo3Preferences"
         };
-        win::register_class(class, procedure, crate::tray::app_icon(32));
+        win::register_class(
+            class,
+            if chat.is_some() { procedure } else { settings_procedure },
+            crate::tray::app_icon(32),
+        );
         let mut work = RECT::default();
         unsafe {
             SystemParametersInfoW(

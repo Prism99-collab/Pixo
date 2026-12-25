@@ -7,6 +7,7 @@
 mod desk_keys;
 mod hit;
 mod search_keys;
+mod visibility;
 mod wheel;
 
 use std::cell::{Cell, RefCell};
@@ -484,7 +485,7 @@ impl Notch {
         if !line && self.view.live.song.as_ref().is_some_and(|s| s.playing) {
             return Mode::Media;
         }
-        if line || (self.view.settings.minimal_when_idle && !self.view.settings.notch_face) || (self.over_top && self.view.settings.slim_over_windows) {
+        if line || (!self.view.settings.idle_info() && ((self.view.settings.minimal_when_idle && !self.view.settings.closed_face()) || (self.over_top && self.view.settings.slim_over_windows))) {
             Mode::Slim
         } else {
             Mode::Idle
@@ -629,7 +630,7 @@ impl Notch {
         }
         // Cover images can arrive well after playback starts. Only a changed
         // track identity should animate the face, and only on a visible surface.
-        if self.view.settings.notch_face && self.view.shown && !self.session_locked
+        if self.view.settings.notch_face && (self.view.mode == Mode::Expanded || self.view.settings.closed_face()) && self.view.shown && !self.session_locked
             && !self.fullscreen && self.view.notice.is_none()
             && matches!(self.view.mode, Mode::Media | Mode::Expanded)
             && !self.view.launcher && !self.view.full_chat()
@@ -746,19 +747,24 @@ impl Notch {
     }
 
     fn show(&mut self, on: bool) {
-        if self.view.shown != on {
+        let changed = self.view.shown != on;
+        if changed {
             self.view.shown = on;
+            self.view.dodged = false;
+            self.edge_since = None;
+            if self.view.bend.peek {
+                self.view.bend.peek = false;
+                self.view.retarget();
+            }
             if !on {
                 self.closed_hit = None;
                 self.pass_input();
                 self.cancel_press();
             }
             self.dirty = true;
-            if on {
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                }
-            }
+        }
+        if on && !self.session_locked && visibility::restore(self.hwnd, self.bounds, changed) {
+            self.dirty = true;
         }
     }
 
@@ -897,10 +903,7 @@ impl Notch {
                 let class = String::from_utf16_lossy(&name[..n]);
                 if !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | CLASS) {
                     let s = &self.screen;
-                    let covers = r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom;
-                    let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
-                    // a maximised window with a title bar also covers the screen when the taskbar hides itself
-                    full = covers && !(style & WS_MAXIMIZE.0 != 0 && style & WS_CAPTION.0 == WS_CAPTION.0);
+                    full = visibility::fullscreen(fg, r, s);
                     if self.view.settings.game_stats && !self.session_locked {
                         let w = (r.right.min(s.right) - r.left.max(s.left)).max(0) as f64;
                         let h = (r.bottom.min(s.bottom) - r.top.max(s.top)).max(0) as f64;
@@ -914,31 +917,33 @@ impl Notch {
                     }
                     let cx = (self.bounds.left + self.bounds.right) / 2;
                     let half = ((self.view.sizes.idle.w / 2.0 + 10.0) * s.scale) as i32;
-                    over = r.top <= s.top + (12.0 * s.scale) as i32 && r.left < cx + half && r.right > cx - half;
+                    over = r.bottom > s.top && r.top <= s.top + (12.0 * s.scale) as i32 && r.left < cx + half && r.right > cx - half;
                 }
             }
         }
         if self.game.foreground(candidate, self.now(), &self.services.hw, &self.view.settings) {
             self.sync_monitor();
         }
+        let geometry_changed = over != self.over_top || full != self.fullscreen;
+        // A game overlay arriving or disappearing uses this same observation.
+        self.over_top = over;
+        self.fullscreen = full;
         self.update_game();
-        if over == self.over_top && full == self.fullscreen {
+        // A settings change, minimization or shell restart need not change
+        // the foreground rectangle. Reconcile even when its geometry matches.
+        self.show(visibility::wanted(self.view.mode, self.view.game.is_some(), full, self.view.settings.hide_in_fullscreen));
+        if !geometry_changed {
             // Switching between two similarly sized windows can still read a toast.
             if front_changed {
                 self.sync_alerts();
             }
             return;
         }
-        self.over_top = over;
-        self.fullscreen = full;
         self.sync_alerts();
-        if self.view.mode != Mode::Expanded {
-            self.show(self.view.game.is_some() || !full || !self.view.settings.hide_in_fullscreen);
-            if self.view.mode.is_base() {
-                let base = self.base_mode();
-                self.view.set_mode(base);
-                self.dirty = true;
-            }
+        if self.view.mode.is_base() {
+            let base = self.base_mode();
+            self.view.set_mode(base);
+            self.dirty = true;
         }
     }
 
@@ -1059,6 +1064,7 @@ impl Notch {
             }
             if let Some(cmd) = self.view.timer_action() { pixo_sound::play("Timer"); self.run(cmd); }
             self.view.background();
+            self.dirty |= self.view.refresh_readings(&self.services, now);
         }
         if now - self.fg_checked > 0.25 {
             self.fg_checked = now;
@@ -1162,8 +1168,7 @@ impl Notch {
                     self.dirty = true;
                 }
                 // right under the closed notch: it turns clear so what's beneath can be seen and clicked
-                let margin = if v.dodged { 40.0 } else { 26.0 };
-                let face = v.settings.notch_face && matches!(mode, Mode::Idle | Mode::Media)
+                let face = v.settings.closed_face() && matches!(mode, Mode::Idle | Mode::Media)
                     && on_screen && !edge && !self.fullscreen && !v.settings.locked
                     && crate::face::bounds(v.body(self.win.w)).contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
                 let actionable = mode == Mode::Activity && !self.session_locked && !v.settings.locked
@@ -1172,7 +1177,9 @@ impl Notch {
                     && v.body(self.win.w).contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
                 let drop_zone = destination.is_some() && on_screen && left_down
                     && v.body(self.win.w).contains(pixo_ui::pt(self.win.w * 0.5 + dx, dy));
-                let dodge = !drop_zone && !actionable && !face && !at_edge && on_screen && v.settings.slim_over_windows && !edge && dy <= v.shape.h.value + margin && dx.abs() <= (v.shape.w.value / 2.0 + 10.0).max(64.0) + margin;
+                let dodge = !drop_zone && !actionable && !face && !at_edge && on_screen && v.settings.slim_over_windows && !edge
+                    && visibility::dodge(self.over_top, v.dodged, v.body(self.win.w),
+                        pixo_ui::pt(self.win.w * 0.5 + dx, dy), left_down || now - self.moved_at < 2.);
                 if dodge != v.dodged {
                     v.dodged = dodge;
                     self.dirty = true;
@@ -1194,7 +1201,7 @@ impl Notch {
         let ms = if self.view.mode == Mode::Game { 50 }
         else if self.game.counting() { 200 }
         else if !self.view.shown {
-            1000
+            350
         } else if self.view.mode == Mode::Expanded {
             60
         } else if still {
@@ -1247,7 +1254,11 @@ impl Notch {
                             self.update_game();
                             self.sync_monitor();
                         }
-                        if !locked { self.device_feedback.resume(self.now()); }
+                        if !locked {
+                            self.device_feedback.resume(self.now());
+                            self.reposition();
+                            self.check_foreground();
+                        }
                         if let Some(a) = &mut self.alerts {
                             a.service.session_locked(locked);
                         }
@@ -1269,7 +1280,10 @@ impl Notch {
                     self.device_feedback.resume(self.now());
                     self.services.bluetooth.resync();
                     self.health.on_resume(&self.services);
+                    pixo_sound::resume_output();
                     self.view.notice = None;
+                    self.reposition();
+                    self.check_foreground();
                     self.sync();
                 }
                 WM_TIMER if wparam.0 == TIMER_POLL => self.poll(),
@@ -1382,7 +1396,10 @@ impl Notch {
                     self.reposition();
                     self.dirty = true;
                 }
-                WM_DISPLAYCHANGE | WM_DPICHANGED => self.reposition(),
+                WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                    self.reposition();
+                    self.check_foreground();
+                }
                 _ => {
                     if win::feed(&mut self.input, self.hwnd, msg, wparam, lparam) {
                         self.dirty = true;

@@ -360,6 +360,15 @@ impl Timer {
         }
     }
 
+    /// Match the dial without copying the stopwatch lap history.
+    pub fn running_seconds(&self, now: u64) -> Option<u64> {
+        self.running.then(|| if self.stopwatch {
+            self.stopwatch_elapsed(now) / 1000
+        } else {
+            self.end.saturating_sub(now).div_ceil(1000)
+        })
+    }
+
     pub fn snapshot(&self, now: u64) -> TimerSnapshot {
         let left = if self.stopwatch {
             0
@@ -418,6 +427,7 @@ mod tests {
         assert_eq!((s.mode, s.running, s.started, s.shown_ms, s.total_ms, s.fraction, s.ends_in_ms, t.next_due()), (TimerMode::Focus, false, false, 25 * MINUTE, 25 * MINUTE, 1.0, None, None));
         t.start(1000);
         assert_eq!(t.next_due(), Some(1000 + 25 * MINUTE));
+        assert_eq!(t.running_seconds(1500), Some(1500));
         let s = t.snapshot(1000 + 500);
         assert_eq!((s.running, s.started, s.shown_ms, s.left_ms, s.ends_in_ms, s.lit), (true, true, 25 * MINUTE, 25 * MINUTE - 500, Some(25 * MINUTE - 500), true));
         assert_eq!(t.tick(1000 + 10 * MINUTE), None);
@@ -483,7 +493,9 @@ mod tests {
         assert_eq!((s.mode, s.running, s.started, s.fraction, t.next_due()), (TimerMode::Stopwatch, false, false, 0.0, None));
         t.start(10_000);
         assert!(t.lap_or_reset(15_000));
+        assert_eq!(t.running_seconds(18_500), Some(8));
         t.pause(18_500);
+        assert_eq!(t.running_seconds(18_500), None);
         t.start(60_000); // (the pause doesn't count)
         assert!(t.lap_or_reset(61_500));
         let s = t.snapshot(62_000);

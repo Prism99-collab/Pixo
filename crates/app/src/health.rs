@@ -57,7 +57,7 @@ impl Health {
         }
         // Keep lightweight chart history while the Hardware page is enabled.
         let need = !s.hidden_pages.contains(&(pixo_kit::pages::HARDWARE as i32))
-            || lines != Lines::default() || s.closed_parts.iter().any(|p| p == "cpu");
+            || lines != Lines::default() || s.idle_part("cpu") || s.idle_part("ram");
         svc.hw.set_level(if visible {
             Level::Full
         } else if need {

@@ -66,6 +66,105 @@ fn sidebar_wheel_navigates_sections_without_moving_the_body() {
 }
 
 #[test]
+fn idle_controls_keep_choices_when_switched_off_and_back_on() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let surface = g.offscreen(906, 710, 1.).unwrap();
+    let mut s = Settings::default();
+    let mut panel = Panel::default();
+    panel.select("Idle");
+    let mut input = pixo_ui::Input::default();
+    let mut state = pixo_ui::UiState::default();
+    input.mouse_in = true;
+    input.focused = true;
+    let mut time = 0.;
+    let mut click = |s: &mut Settings, x, y| {
+        input.mouse = pixo_ui::pt(x, y);
+        for frame in 0..4 {
+            time += 0.1;
+            input.down[0] = frame == 1;
+            input.pressed[0] = frame == 1;
+            input.released[0] = frame == 2;
+            let mut ui = Ui::begin(surface.begin(&g), &mut input, &mut state, time);
+            panel.draw(&mut ui, s, 906., 710., false);
+            surface.end(&g, ui.end()).unwrap();
+            input.end_frame();
+        }
+    };
+    click(&mut s, 300., 410.);
+    assert!(s.idle_part("clock"));
+    click(&mut s, 460., 575.);
+    assert!(s.idle_part("ram"));
+    click(&mut s, 832., 320.);
+    assert!(s.notch_face && !s.closed_face());
+    click(&mut s, 832., 268.);
+    assert!(!s.idle_info());
+    click(&mut s, 832., 268.);
+    assert!(s.idle_info());
+    assert_eq!(s.closed_parts, ["clock", "ram"]);
+}
+
+#[test]
+fn idle_preview_drag_order_and_undo() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let surface = g.offscreen(906,710,1.).unwrap();
+    for style in ["capsule","notch"] {
+        let mut s = Settings { closed_style:style.into(), notch_width:280., notch_height:26.,
+            closed_parts: vec!["clock".into(),"date".into()], ..Default::default() };
+        let mut panel=Panel::default();
+        panel.select("Idle");
+        let mut input=pixo_ui::Input::default();
+        let mut state=pixo_ui::UiState::default();
+        input.mouse_in=true;
+        input.focused=true;
+        let mut time=0.;
+        let mut drag=|s:&mut Settings,x:f32,y:f32,dx:f32,dy:f32|{
+            for frame in 0..6 {
+                time+=0.1;
+                let t=((frame as f32-1.)/2.).clamp(0.,1.);
+                input.mouse=pixo_ui::pt(x+dx*t,y+dy*t);
+                input.down[0]=(1..=3).contains(&frame);
+                input.pressed[0]=frame==1;
+                input.released[0]=frame==4;
+                let mut ui=Ui::begin(surface.begin(&g),&mut input,&mut state,time);
+                panel.draw(&mut ui,s,906.,710.,false);
+                surface.end(&g,ui.end()).unwrap();
+                input.end_frame();
+            }
+        };
+        // Drag over the face, then undo as one gesture.
+        drag(&mut s,480.,146.,140.,0.);
+        assert_eq!(s.closed_part_order,["date","clock"]);
+        assert_eq!((s.notch_width,s.notch_height,s.pos_x),(280.,26.,0.));
+        drag(&mut s,755.,32.,0.,0.);
+        assert!(s.closed_part_order.is_empty());
+        drag(&mut s,480.,146.,140.,110.);
+        assert!(s.closed_part_order.is_empty());
+        drag(&mut s,690.,148.,15.,0.);
+        assert_eq!(s.notch_width,310.);
+        drag(&mut s,550.,146.,0.,9.);
+        assert_eq!(s.notch_height,35.);
+        drag(&mut s,755.,32.,0.,0.);
+        assert_eq!((s.notch_width,s.notch_height),(310.,26.));
+        s.hide_closed_face=true;
+        s.closed_parts.push("weather".into());
+        drag(&mut s,645.,146.,-190.,0.);
+        assert_eq!(s.closed_part_order,["weather","clock","date"]);
+        assert_eq!((s.notch_width,s.notch_height,s.pos_x),(310.,26.,0.));
+        drag(&mut s,755.,32.,0.,0.);
+        assert!(s.closed_part_order.is_empty());
+        s.closed_parts.pop();
+        s.hide_closed_face=false;
+        drag(&mut s,813.,216.,0.,0.);
+        drag(&mut s,836.,450.,0.,0.);
+        assert_eq!(s.closed_part_order,["date","clock"]);
+        drag(&mut s,755.,32.,0.,0.);
+        assert!(s.closed_part_order.is_empty());
+    }
+}
+
+#[test]
 fn appearance_picker_previews_without_modifying_settings() {
     pixo_ui::win::init_com();
     let g = pixo_ui::Gfx::new(true).unwrap();
@@ -73,8 +172,9 @@ fn appearance_picker_previews_without_modifying_settings() {
     let mut s = Settings::default();
     s.theme = "g6".into();
     s.neon = false;
+    s.closed_parts = ["clock","date","battery","devices"].map(String::from).to_vec();
     let original = s.clone();
-    for section in ["Themes", "Salat clock", "Music", "Game overlay", "Appearance"] {
+    for section in ["Idle", "Themes", "Salat clock", "Music", "Game overlay", "Appearance"] {
         let mut input = pixo_ui::Input::default();
         let mut state = pixo_ui::UiState::default();
         let mut panel = Panel::default();
@@ -128,6 +228,35 @@ fn every_preferences_section_draws_without_changing_settings() {
             }
         }
         assert_eq!(s, initial);
+    }
+}
+
+#[test]
+fn page_slide_is_on_in_layout_and_search_edits_the_same_preference() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let surface = g.offscreen(906, 710, 1.).unwrap();
+    let mut state = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    let mut panel = Panel::default();
+    panel.select("Appearance");
+    let mut s = Settings::default();
+    assert!(s.page_slide);
+    for (i, (query, y)) in [("", 410.), ("slide between pages", 157.)].into_iter().enumerate() {
+        panel.filter = query.into();
+        for frame in 0..4 {
+            input.mouse = pixo_ui::pt(832., y);
+            input.pressed[0] = frame == 1;
+            input.down[0] = frame == 1;
+            input.released[0] = frame == 2;
+            let mut ui = Ui::begin(surface.begin(&g), &mut input, &mut state, (i * 4 + frame) as f64 * 0.1);
+            panel.draw(&mut ui, &mut s, 906., 710., false);
+            surface.end(&g, ui.end()).unwrap();
+            input.end_frame();
+        }
+        assert_eq!(s.page_slide, i == 1);
     }
 }
 
@@ -227,6 +356,43 @@ fn game_overlay_preview() {
         off.end(&g, ui.end()).unwrap();
         if let Some(dir) = std::env::var_os("PIXO_OVERLAY_PREVIEW_DIR") {
             off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("fps-{width}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn mixer_uses_exact_percentages_and_keeps_the_list_still() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(906, 710, 1.).unwrap();
+    for width in [560., 660., 906.] {
+        let mut panel = Panel::default();
+        panel.select("Sounds");
+        let mut s = Settings { ui_sounds: false, ..Default::default() };
+        let mut state = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.focused = true;
+        input.mouse_in = true;
+        for i in 0..10 {
+            if i > 0 {
+                assert_eq!(panel.volume_tracks.len(), 4);
+                let track = panel.volume_tracks[0];
+                let x = track.x + 6. + (track.w - 12.) * 0.535;
+                input.mouse = pixo_ui::pt(x, track.cy());
+                input.down[0] = i == 2;
+                input.pressed[0] = i == 2;
+                input.released[0] = i == 3;
+                if i == 4 || i == 5 {
+                    input.keys.push(pixo_ui::KeyPress {vk: if i == 4 { 39 } else { 37 }, ctrl:false, shift:false, alt:false, repeat:false });
+                }
+                input.wheel = match i { 6 | 7 => 0.5, 8 => -1., 9 => -2., _ => 0. };
+            }
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64 * 0.06);
+            panel.draw(&mut ui, &mut s, width, 360., false);
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+            assert_eq!(s.ui_volume, [100,100,107,107,108,107,107,108,107,105][i], "width {width} frame {i}");
+            assert_eq!(state.scroll(id("prefs.body")).target, 0.);
         }
     }
 }

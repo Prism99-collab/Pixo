@@ -36,8 +36,7 @@ impl Style {
             _ => return normal,
         };
         if mode == Mode::Idle && b.parts_w > 0. {
-            w = b.parts_w.max(w);
-            h = h.max(28_f32);
+            return normal;
         }
         if b.peek {
             w += 8.;

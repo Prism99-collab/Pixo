@@ -454,6 +454,18 @@ pub fn greeting_ready() -> bool {
     engine::ready() || with(|s| s.hushed || !s.cfg.face_sounds || s.cfg.face_volume == 0 || s.off("face:hello"))
 }
 
+/// Windows can deliver both automatic and user resume for one wake. Renew
+/// the parked client once, without playing a test tone or touching system volume.
+pub fn resume_output() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut last = lock(&LAST);
+    if within(*last, now, 1500) { return; }
+    *last = Some(now);
+    drop(last);
+    device_changed();
+}
+
 /// Called by the audio service when the default endpoint changes.
 pub fn device_changed() {
     engine::device_changed();
@@ -702,6 +714,18 @@ mod tests {
         s.hushed = false;
         s.cfg.ui_volume = 0;
         assert!(!s.interactive());
+    }
+
+    #[test]
+    fn mixer_preserves_every_percentage_point() {
+        let mut s = state(SoundConfig::default());
+        for percent in 1..=200 {
+            let delta = State::volume(percent) - State::volume(percent - 1);
+            assert!((delta - OUT / 100.).abs() < 0.000001);
+            s.cfg.alert_volume = percent;
+            assert_eq!(s.alert_mix().0, percent.min(100) as f32 / 100.);
+        }
+        assert_eq!(State::volume(201), State::volume(200));
     }
 
     #[test]

@@ -140,44 +140,64 @@ impl Form<'_, '_, '_> {
                 &["compact", "standard", "large", "xl"],
             );
         }
+        let slide_hint = "Animation defaults to sliding. Turn off to fade.";
+        if self.visible(2, "Slide between pages") || self.visible(2, slide_hint) {
+            self.toggle("Slide between pages", slide_hint, &mut s.page_slide);
+        }
         if self.visible(2, "Opacity (%)") {
             if let Some(v) = self.number("Opacity (%)", s.body_opacity as f64, 40., 100., 5.) {
                 s.body_opacity = v as i32;
             }
         }
+        let line = s.closed_style == "line";
+        self.idle_settings(s);
         self.group(2, "Dimensions");
         let sizes = crate::shape::Sizes::from(s);
         if self.page == 2 && self.query.is_empty() {
             self.shape_preview(s, sizes);
         }
-        if self.visible(2, "Custom notch width") {
-            if let Some(v) = self.number("Custom notch width", sizes.idle.w as f64, 110., 260., 2.)
+        if !line && s.idle_info() && self.visible(2, "Fit selected readings") {
+            if self.action("Fit selected readings", "Widen the display up to 400 px. Extra items rotate.", "Fit width") {
+                s.notch_width = crate::idle::suggested(s) as f64;
+                self.changed = true;
+            }
+        }
+        let min = if s.idle_info() {crate::idle::minimum(s.closed_face()) as f64} else {110.};
+        if !line && self.visible(2, "Custom notch width") {
+            if let Some(v) = self.number("Custom notch width", sizes.idle.w as f64, min, 400., 1.)
             {
                 s.notch_width = v;
             }
         }
-        if self.visible(2, "Custom notch height") {
-            if let Some(v) = self.number("Custom notch height", sizes.idle.h as f64, 22., 36., 1.)
+        if !line && self.visible(2, "Custom notch height") {
+            if let Some(v) = self.number("Custom notch height", sizes.idle.h as f64, 22., 44., 1.)
             {
                 s.notch_height = v;
             }
         }
-        if self.visible(2, "Island gap") {
+        if !line && (s.notch_width>0. || s.notch_height>0.) && self.visible(2,"Reset dimensions") {
+            if self.action("Reset dimensions","Use the selected size preset again.","Reset") {
+                s.notch_width=0.;
+                s.notch_height=0.;
+                self.changed=true;
+            }
+        }
+        if sizes.style==crate::shape::ClosedStyle::Capsule && self.visible(2, "Island gap") {
             if let Some(v) = self.number("Island gap", s.edge_gap as f64, 0., 20., 1.) {
                 s.edge_gap = v;
             }
         }
-        if self.visible(2, "Line length") {
-            if let Some(v) = self.number("Line length", s.line_length as f64, 60., 320., 5.) {
+        if line && self.visible(2, "Line length") {
+            if let Some(v) = self.number("Line length", s.line_length as f64, 60., 320., 1.) {
                 s.line_length = v;
             }
         }
-        if self.visible(2, "Line thickness") {
+        if line && self.visible(2, "Line thickness") {
             if let Some(v) = self.number("Line thickness", s.line_thickness as f64, 3., 8., 0.5) {
                 s.line_thickness = v;
             }
         }
-        if self.visible(2, "Line gap") {
+        if line && self.visible(2, "Line gap") {
             if let Some(v) = self.number("Line gap", s.line_gap as f64, 0., 20., 1.) {
                 s.line_gap = v;
             }
@@ -187,7 +207,7 @@ impl Form<'_, '_, '_> {
                 s.pos_x = v;
             }
         }
-        if self.visible(2, "Progress on the line") {
+        if line && self.visible(2, "Progress on the line") {
             self.toggle("Progress on the line", "", &mut s.line_progress);
         }
         if self.visible(2, "Island style") {
@@ -236,9 +256,6 @@ impl Form<'_, '_, '_> {
         }
         if self.visible(2, "Music activity") {
             self.toggle("Music activity", "", &mut s.show_media_activity);
-        }
-        if self.visible(2, "Slide between pages") {
-            self.toggle("Slide between pages", "Animate page changes inside the notch", &mut s.page_slide);
         }
         if self.visible(2, "Compact while resting") {
             self.toggle("Compact while resting", "", &mut s.compact_when_resting);
@@ -592,16 +609,8 @@ impl Form<'_, '_, '_> {
         if self.visible(8, "Lower other apps") {
             self.toggle("Lower other apps", "Keep this percentage of each app’s original volume", &mut s.call_quiet_others);
         }
-        if self.visible(8, "Other apps volume (%)") {
-            if let Some(v) = self.number(
-                "Other apps volume (%)",
-                s.call_quiet_level as f64,
-                0.,
-                100.,
-                5.,
-            ) {
-                s.call_quiet_level = v as i32;
-            }
+        if self.visible(8, "Other apps volume (%)") || self.visible(8, "Other apps volume") {
+            self.volume("Other apps volume (%)", &mut s.call_quiet_level, 100, !s.call_quiet_others, false);
         }
         if self.visible(8, "Focus on calls") {
             self.toggle("Focus on calls", "", &mut s.call_focus);
@@ -665,7 +674,7 @@ impl Form<'_, '_, '_> {
             self.toggle("Download notifications", "", &mut s.dl_notify);
         }
         if self.visible(9, "Download entire playlists") {
-            self.toggle("Playlists on other sites", "YouTube playlists always download in full.", &mut s.dl_playlist);
+            self.toggle("Playlists on other sites", "YouTube playlists download in full. Video links save one video.", &mut s.dl_playlist);
         }
 
         self.group(10, "Receiving");

@@ -292,6 +292,7 @@ struct Inner {
     s: Mutex<State>,
     t0: Instant,
     active: AtomicBool,
+    activation_pending: AtomicBool,
     mode_reg: AtomicPtr<c_void>,
     mode_ctx: AtomicPtr<Weak<Inner>>,
     /// Counts `set_mode` calls, so only the latest one's result is shown.
@@ -317,6 +318,7 @@ impl PowerService {
             s: Mutex::new(State { snap: PowerSnapshot::default(), line: Line::default(), clock: BatteryClock::default(), events: Vec::new(), sampling: false }),
             t0: Instant::now(),
             active: AtomicBool::new(false),
+            activation_pending: AtomicBool::new(false),
             mode_reg: AtomicPtr::new(std::ptr::null_mut()),
             mode_ctx: AtomicPtr::new(std::ptr::null_mut()),
             mode_asks: AtomicU32::new(0),
@@ -366,9 +368,19 @@ impl PowerService {
     /// While true (the notch is open) the battery clock reads every 20 s and estimate changes wake the UI; otherwise
     /// every 60 s, quietly. Instant.
     pub fn set_active(&self, active: bool) {
-        if self.inner.active.swap(active, Ordering::SeqCst) != active && active {
-            refresh(&self.inner, true, false);
-        }
+        if self.inner.active.swap(active, Ordering::SeqCst) == active || !active
+            || self.inner.activation_pending.swap(true, Ordering::SeqCst) { return; }
+        // A slow ACPI driver must not hold the first frame of the opening animation.
+        let weak = Arc::downgrade(&self.inner);
+        let requested = self.inner.mode_asks.load(Ordering::SeqCst);
+        worker::run(move || {
+            let Some(inner) = weak.upgrade() else { return };
+            inner.activation_pending.store(false, Ordering::SeqCst);
+            if !inner.active.load(Ordering::SeqCst) { return; }
+            let mode = read_mode();
+            if inner.mode_asks.load(Ordering::SeqCst) == requested { set_mode_in(&inner, mode); }
+            refresh(&inner, true, false);
+        });
     }
 
     /// Sets the power mode. The snapshot shows it at once; Windows is told on the worker (the call takes ~50 ms) and,

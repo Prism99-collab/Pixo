@@ -189,7 +189,7 @@ fn help_prompt(s: &Settings) -> String {
     p.push_str("- Search: Alt+Space (the key can be changed in Settings). In the search, Tab opens the AI chat; Ctrl+N starts a new chat.\n");
     p.push_str("- Files: drop a file on the notch to keep it on the shelf (Clipboard & Files page); drag it out to use it.\n");
     p.push_str("- The face in the notch: click it to poke it, right-click it for another hat. Its hat can also be chosen in Settings.\n");
-    p.push_str("- The buttons at the top right of the open notch: desktop icons on/off, the theme, and the lock (a locked notch ignores the mouse).\n");
+    p.push_str("- The buttons at the top right of the open notch: desktop icons on/off, the theme, the lock, full Settings and optional Search. A locked notch ignores the mouse.\n");
     p.push_str("- Settings (the gear on this page, or the tray icon's menu): language, colours, which pages show, shortcuts, the face's hat, the companion's size, the AI's key and provider.\n");
     p.push_str("- Quit Pixo: the tray icon's menu, Exit.\n");
     p

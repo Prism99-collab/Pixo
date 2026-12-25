@@ -1,4 +1,9 @@
 use super::*;
+use pixo_ui::{pt, Cursor};
+
+fn volume_step(current: i32, max: i32, steps: i32) -> i32 {
+    current.saturating_add(steps).clamp(0, max)
+}
 
 fn tune(s: &mut Settings, key: &str, delta: i8) {
     let n = s
@@ -28,13 +33,213 @@ impl Form<'_, '_, '_> {
         }
     }
 
+    // Keep exact one-percent control on small screens too. Stack the label
+    // above the track if a 200% range would be squeezed below 200 pixels.
+    pub(super) fn volume(
+        &mut self,
+        name: &str,
+        level: &mut i32,
+        limit: i32,
+        muted: bool,
+        preview: bool,
+    ) -> bool {
+        let b = self.next();
+        let k = id(name);
+        let narrow = b.w < 520.;
+        let left = b.x + if preview { 53. } else { 16. };
+        let width = if narrow {
+            b.right() - left - 12.
+        } else {
+            (b.w * 0.36).clamp(215., 250.)
+        };
+        let track = if narrow {
+            rect(left, b.y + 22., width, 26.)
+        } else {
+            rect(b.right() - width - 76., b.cy() - 13., width, 26.)
+        };
+        let top = if narrow { b.y + 1. } else { b.cy() - 11. };
+        let end = if narrow {
+            b.right() - 76.
+        } else {
+            track.x - 8.
+        };
+        let label = t(name.trim_end_matches(" (%)"));
+        self.ui.cv.text(
+            &label,
+            rect(left, top, end - left, 22.),
+            &self.th.text(13.).middle().trim(),
+        );
+
+        let play = if preview {
+            let button = rect(b.x + 10., b.y + 9., 32., 32.);
+            let response =
+                pixo_kit::circle_button(self.ui, self.th, mix(k, 13), button, "\u{E768}", 13.);
+            self.ui.tip(&response, button, &t("Preview a sound"));
+            response.clicked
+        } else {
+            false
+        };
+
+        self.volume_tracks.push(self.ui.to_window(track));
+        let res = self.ui.drag_interact(k, track);
+        if res.pressed {
+            self.ui.set_focus(k);
+        } else if self.ui.has_focus(k) && self.ui.input.pressed[0] {
+            self.ui.set_focus(0);
+        }
+        if res.hovered || res.held {
+            self.ui.cursor(Cursor::Hand);
+            self.ui.tip(
+                &res,
+                track,
+                &t("Scroll or use the arrow keys to adjust by 1%"),
+            );
+        }
+        let start = track.x + 6.;
+        let length = track.w - 12.;
+        let mut next = (*level).clamp(0, limit);
+        if res.held || res.pressed || res.clicked {
+            let pos = ((self.ui.mouse().x - start) / length).clamp(0., 1.);
+            next = (pos * limit as f32).round() as i32;
+        }
+        let wheel = self.ui.wheel_over(track);
+        if wheel != 0. && !res.held {
+            let now = self.ui.st.time as f32;
+            let last = std::mem::replace(self.ui.keep(mix(k, 71), now), now);
+            let pending = self.ui.keep(mix(k, 72), 0.);
+            if now - last > 0.35 || pending.signum() != wheel.signum() {
+                *pending = 0.;
+            }
+            *pending += (wheel * 120.).round();
+            next = volume_step(next, limit, (*pending / 120.) as i32);
+            *pending %= 120.;
+        }
+        let center = self.ui.to_window(track).cy();
+        let focus = self.ui.has_focus(k) && center >= self.area.y && center < self.area.bottom();
+        if focus && !self.menu.is_open() && !res.held {
+            for (vk, step) in [(37, -1), (38, 1), (39, 1), (40, -1)] {
+                while self.ui.take_key(vk, false, false) {
+                    next = volume_step(next, limit, step);
+                }
+            }
+        }
+        if next != *level && (res.held || res.pressed || res.released || wheel != 0. || focus) {
+            *level = next;
+            self.changed = true;
+            self.ui.animate();
+        }
+        let y = track.cy();
+        let filled = length * next as f32 / limit as f32;
+        let tint = if muted { self.th.dim } else { self.th.accent };
+        self.ui
+            .cv
+            .fill_rrect(rect(start, y - 2., length, 4.), 2., self.th.ink.a(0.16));
+        self.ui
+            .cv
+            .fill_rrect(rect(start, y - 2., filled, 4.), 2., tint);
+        if limit == 200 {
+            self.ui.cv.fill_rrect(
+                rect(start + length * 0.5 - 1., y - 5., 2., 10.),
+                1.,
+                self.th.ink.a(0.60),
+            );
+        }
+        let hover = self.ui.feedback(mix(k, 111), &res, 0.78);
+        if focus {
+            self.ui
+                .cv
+                .fill_circle(pt(start + filled, y), 10., tint.a(0.24));
+        }
+        self.ui
+            .cv
+            .fill_circle(pt(start + filled, y), 6. + hover, tint);
+        self.ui.cv.text(
+            &format!("{next}%"),
+            rect(b.right() - 68., top, 52., 22.),
+            &self.th.number(13.).right().middle().color(if muted {
+                self.th.dim
+            } else {
+                self.th.ink
+            }),
+        );
+        play || (res.clicked && !muted)
+    }
+
     pub(super) fn sounds(&mut self, s: &mut Settings) {
         if self.page != 4 && self.query.is_empty() {
             return;
         }
+        self.group(4, "Volume mixer");
+        if self.query.is_empty() {
+            let narrow = self.area.w < 600.;
+            let labels = [
+                "Interface, typing and face can reach 200%.",
+                "Notifications stop at 100%.",
+            ]
+            .map(t);
+            let line = if narrow {
+                labels.join("\n")
+            } else {
+                labels.join(" ")
+            };
+            let h = if narrow { 36. } else { 18. };
+            self.ui.cv.text(
+                &line,
+                rect(self.area.x + 16., self.y - 3., self.area.w - 42., h),
+                &self.th.text_dim(11.).middle(),
+            );
+            self.y += h + 4.;
+        }
+        let silent = s.alert_sound == "none";
+        let mut preview = None;
+        for (name, level, limit, muted, cue) in [
+            (
+                "Interface volume (%)",
+                &mut s.ui_volume,
+                200,
+                !s.ui_sounds,
+                "Pick",
+            ),
+            (
+                "Typing volume (%)",
+                &mut s.typing_volume,
+                200,
+                !s.typing_sounds,
+                "Typing",
+            ),
+            (
+                "Face volume (%)",
+                &mut s.face_volume,
+                200,
+                !s.face_sounds,
+                "face:hello",
+            ),
+            (
+                "Notification volume (%)",
+                &mut s.alert_volume,
+                100,
+                silent,
+                "Alert",
+            ),
+        ] {
+            if (self.visible(4, name)
+                || self.visible(4, name.trim_end_matches(" (%)"))
+                || (cue == "Alert" && self.visible(4, "Alert volume")))
+                && self.volume(name, level, limit, muted, true)
+            {
+                preview = Some(cue);
+            }
+        }
+        if let Some(key) = preview {
+            self.audition(s, key);
+        }
         self.group(4, "Interface");
         if self.visible(4, "Interface sounds") {
-            self.toggle("Interface sounds", "", &mut s.ui_sounds);
+            self.toggle(
+                "Interface sounds",
+                "Buttons, navigation and other actions",
+                &mut s.ui_sounds,
+            );
         }
         if self.visible(4, "Sound pack") {
             if self.choice(
@@ -45,19 +250,8 @@ impl Form<'_, '_, '_> {
                 self.audition(s, "Pick");
             }
         }
-        if self.visible(4, "Interface volume (%)") {
-            if let Some(v) = self.number("Interface volume (%)", s.ui_volume as f64, 0., 200., 5.) {
-                s.ui_volume = v as i32;
-            }
-        }
         if self.visible(4, "Typing sounds") {
             self.toggle("Typing sounds", "", &mut s.typing_sounds);
-        }
-        if self.visible(4, "Typing volume (%)") {
-            if let Some(v) = self.number("Typing volume (%)", s.typing_volume as f64, 0., 200., 5.)
-            {
-                s.typing_volume = v as i32;
-            }
         }
         self.group(4, "Face");
         if self.visible(4, "Face sounds") {
@@ -66,11 +260,6 @@ impl Form<'_, '_, '_> {
         if self.visible(4, "Face voice") {
             if self.choice("Face voice", &mut s.face_voice, &["look", "warm", "robot"]) {
                 self.audition(s, "face:hello");
-            }
-        }
-        if self.visible(4, "Face volume (%)") {
-            if let Some(v) = self.number("Face volume (%)", s.face_volume as f64, 0., 200., 5.) {
-                s.face_volume = v as i32;
             }
         }
         self.group(4, "Notifications");
@@ -86,21 +275,21 @@ impl Form<'_, '_, '_> {
             }
         }
 
-        if self.visible(4, "Notification volume (%)") || self.visible(4, "Alert volume") {
-            let label = "Notification volume (%)";
-            let released = self.ui.st.active == id(label) && self.ui.input.released[0];
-            if let Some(v) = self.number(label, s.alert_volume.clamp(0, 100) as f64, 0., 100., 1.) {
-                s.alert_volume = v as i32;
-            }
-            if released {
-                self.audition(s, "Alert");
-            }
-        }
         if self.visible(4, "Use one duration") || self.visible(4, "Notification alert duration") {
-            self.toggle("Use one duration", "Turn off for automatic timing by alert type.", &mut s.alert_same);
+            self.toggle(
+                "Use one duration",
+                "Turn off for automatic timing by alert type.",
+                &mut s.alert_same,
+            );
         }
         if self.visible(4, "Notification duration") || self.visible(4, "Alert duration seconds") {
-            if let Some(v) = self.number("Notification duration", s.shared_alert_seconds(), 0.1, 5., 0.1) {
+            if let Some(v) = self.number(
+                "Notification duration",
+                s.shared_alert_seconds(),
+                0.1,
+                5.,
+                0.1,
+            ) {
                 s.alert_seconds = v;
                 s.alert_same = true;
             }

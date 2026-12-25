@@ -157,6 +157,7 @@ pub struct HomePage {
     events: Vec<HomeEvent>,
     shown: bool,
     devices_dirty: bool,
+    controls_checked: Option<std::time::Instant>,
     devices_at: f64,
 
     // ── under the hand: what you set stands for a moment, whatever a late reading says
@@ -230,6 +231,7 @@ impl HomePage {
             events: Vec::new(),
             shown: false,
             devices_dirty: true,
+            controls_checked: None,
             devices_at: -1.,
             vol_touch: None,
             bri_touch: None,
@@ -704,12 +706,15 @@ impl Page for HomePage {
         }
         if let Some(svc) = &self.svc {
             svc.set_active(true);
-            // Receiver and Bluetooth readings are scheduled independently of navigation.
-            // fresh whenever you look: a controller's battery, changes made with the monitor's own buttons
-            svc.power.refresh();
-            svc.brightness.refresh();
-            svc.radio.refresh();
-            svc.monitor.refresh(0, false);
+            // Activation already refreshes power. Avoid accumulating hardware scans
+            // when swiping through Home or briefly dipping in and out of the notch.
+            let now = std::time::Instant::now();
+            if controls_due(self.controls_checked, now) {
+                self.controls_checked = Some(now);
+                svc.brightness.refresh();
+                svc.radio.refresh();
+                svc.monitor.refresh(0, false);
+            }
         }
     }
 
@@ -793,4 +798,16 @@ fn reopen_keeps_radio_route_without_password() {
     p.restore_sheet(kind, origin, 1.);
     assert!(p.sheet.open && p.sheet.kind == sheet::Kind::Wifi);
     assert!(p.sheet.net_open.is_none() && !p.sheet.typing());
+}
+
+fn controls_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t).as_secs() >= 2)
+}
+
+#[test]
+fn rapid_reopening_shares_one_controls_scan() {
+    let start=std::time::Instant::now();
+    assert!(controls_due(None,start));
+    assert!(!controls_due(Some(start),start+std::time::Duration::from_millis(250)));
+    assert!(controls_due(Some(start),start+std::time::Duration::from_secs(2)));
 }

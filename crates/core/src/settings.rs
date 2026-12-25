@@ -57,7 +57,7 @@ pub struct Settings {
     // Null shows all enabled pages in the configured order. An empty list pins only Home.
     pub pinned_pages: Option<Vec<i32>>,
     pub show_all_page_icons: bool,
-    /// Clicking another page slides the strip to it (off: the page fades in where you look, faster).
+    /// On for new and partial profiles. An explicit false selects a crossfade.
     pub page_slide: bool,
     /// The closed notch's size: small, standard, large or xl (NotchWindow.NotchSize).
     pub notch_size: String,
@@ -95,8 +95,22 @@ pub struct Settings {
     pub music_remaining: bool,
     /// How far one notch of the wheel on the song's bar moves, in seconds.
     pub music_seek_step: i32,
-    /// What the closed notch shows beside the face, in this order (clock, date, battery, weather, cpu, claude); and the order of all of them in Preferences.
+    /// Selected idle readings in display order. Preserve legacy ordering when present.
     pub closed_parts: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_idle_info: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_closed_face: bool,
+    #[serde(skip_serializing_if = "default_idle_icon_size")]
+    pub idle_icon_size: i32,
+    #[serde(skip_serializing_if = "default_idle_text_size")]
+    pub idle_text_size: i32,
+    #[serde(skip_serializing_if = "default_idle_rotate_seconds")]
+    pub idle_rotate_seconds: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_idle_timer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_media_info: bool,
     pub closed_part_order: Vec<String>,
     /// Every Pixo window left out of screen captures (calls, recordings, screenshots): Services/CaptureGuard.
     pub hide_from_capture: bool,
@@ -559,6 +573,13 @@ impl Default for Settings {
             music_remaining: true,
             music_seek_step: 5,
             closed_parts: Vec::new(),
+            hide_idle_info: false,
+            hide_closed_face: false,
+            idle_icon_size: 17,
+            idle_text_size: 12,
+            idle_rotate_seconds: 5,
+            hide_idle_timer: false,
+            hide_media_info: false,
             closed_part_order: Vec::new(),
             hide_from_capture: false,
             script_notices: true,
@@ -795,11 +816,24 @@ impl Default for Settings {
     }
 }
 
+fn default_idle_icon_size(v: &i32) -> bool { *v == 17 }
+fn default_idle_text_size(v: &i32) -> bool { *v == 12 }
+fn default_idle_rotate_seconds(v: &i32) -> bool { *v == 5 }
 fn default_personality(value: &str) -> bool { value == "companion" }
 fn default_chat_sounds(value: &bool) -> bool { *value }
 fn default_alert_volume(v: &i32) -> bool { *v == 100 }
 
 impl Settings {
+    pub fn idle_info(&self) -> bool {
+        !self.hide_idle_info && self.closed_style != "line" && self.closed_parts.iter().any(|key|
+            matches!(key.as_str(), "clock" | "date" | "battery" | "weather" | "cpu" | "devices" | "ram" | "volume" | "mic" | "focus" | "uptime" | "weekday" | "battery_time" | "watts" | "saver" | "bluetooth"))
+    }
+    pub fn idle_part(&self, key: &str) -> bool {
+        !self.hide_idle_info && self.closed_style != "line" && self.closed_parts.iter().any(|k| k == key)
+    }
+    pub fn closed_face(&self) -> bool {
+        self.notch_face && (self.closed_style == "line" || !self.hide_closed_face)
+    }
     pub fn shared_alert_seconds(&self) -> f64 {
         if !self.alert_seconds.is_finite() { return 3.; }
         (self.alert_seconds.clamp(0.1, 5.) * 10.).round() / 10.
@@ -1067,6 +1101,21 @@ mod tests {
     }
 
     #[test]
+    fn idle_preferences_round_trip_without_overwriting_old_choices() {
+        let mut s = parse(PIXO2.as_bytes()).unwrap();
+        assert_eq!(s.closed_parts, ["clock", "battery"]);
+        assert_eq!((s.idle_icon_size, s.idle_text_size, s.idle_rotate_seconds), (17,12,5));
+        s.hide_closed_face = true;
+        s.hide_idle_info = true;
+        s.hide_idle_timer = true;
+        s.hide_media_info = true;
+        s.idle_icon_size = 22;
+        s.idle_text_size = 14;
+        s.idle_rotate_seconds = 9;
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
     fn companion_options_preserve_old_profiles_and_round_trip() {
         let mut s = parse(PIXO2.as_bytes()).unwrap();
         assert_eq!((s.ai_personality.as_str(), s.ai_expression, s.ai_face_sounds), ("companion", 100, true));
@@ -1148,9 +1197,17 @@ mod tests {
 
     #[test]
     fn animation_defaults_preserve_saved_choices() {
-        let fresh = parse(b"{}").unwrap();
-        assert!(fresh.page_slide && !fresh.eco_on_battery && fresh.animated_visualizer);
-        assert_eq!(fresh.island_style, "classic");
+        let dir = crate::test_dir("motion-defaults");
+        let defaults = |fresh: Settings| {
+            assert!(fresh.page_slide && !fresh.eco_on_battery && fresh.animated_visualizer);
+            assert_eq!(fresh.island_style, "classic");
+        };
+        defaults(load_from(&dir));
+        for old in [r#"{}"#, r#"{"Welcomed":true}"#, r#"{"PageSlide":null}"#] {
+            fs::write(dir.join(FILE), old).unwrap();
+            defaults(load_from(&dir));
+        }
+        fs::remove_dir_all(&dir).unwrap();
 
         let saved = parse(br#"{"PageSlide":false,"EcoOnBattery":true,"IslandStyle":"mercury","AnimatedVisualizer":false}"#).unwrap();
         assert!(!saved.page_slide && saved.eco_on_battery && !saved.animated_visualizer);

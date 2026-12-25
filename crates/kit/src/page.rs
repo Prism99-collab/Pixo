@@ -171,6 +171,8 @@ pub trait Page {
 
     /// Consume asynchronous results on a service wake, even when the page is hidden.
     fn background(&mut self, _settings: &mut pixo_core::settings::Settings) {}
+    fn running_seconds(&self) -> Option<u64> { None }
+    fn outside_temperature(&self) -> Option<(i16, bool)> { None }
     fn start_timer(&mut self, _seconds:u64)->bool {false}
     fn timed_action(&mut self, _settings: &pixo_core::settings::Settings) -> Option<Cmd> { None }
 }

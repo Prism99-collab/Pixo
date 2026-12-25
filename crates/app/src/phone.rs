@@ -1,4 +1,5 @@
 //! Phone transfers use a local, opt-in session. Preview mode never binds a socket.
+mod remote;
 use crate::transfer::Payload;
 use pixo_core::{loc::t, settings::Settings, Wake};
 use pixo_kit::{capsule, circle_button, progress, sys, Cmd, Cx, Page, Theme, Tone};
@@ -32,6 +33,7 @@ pub struct PhonePage {
     feedback: Option<&'static str>,
     visible: bool,
     offset: usize,
+    remote: Option<remote::Remote>,
     composing: bool,
     draft: String,
 }
@@ -56,6 +58,7 @@ impl PhonePage {
             feedback: None,
             visible: false,
             offset: 0,
+            remote: None,
             composing: false,
             draft: String::new(),
         }
@@ -313,6 +316,7 @@ impl Page for PhonePage {
     }
     fn hidden(&mut self) {
         self.visible = false;
+        self.remote = None;
         self.composing = false;
         self.renew_until = 0.;
         self.stop_until = 0.;
@@ -382,7 +386,17 @@ impl Page for PhonePage {
             self.compose(ui, cx, x, y);
             return;
         }
-        let card = rect(x, y, 150., 150.);
+        if let Some(remote) = &mut self.remote {
+            if remote.draw(ui, cx, x, y, &self.wake) {
+                self.remote = None;
+            }
+            return;
+        }
+        // Reserve a full action row below the transfer QR, independent of
+        // pairing, the queue and the optional address caption.
+        let show_address = cx.settings.phone_show_address && self.snapshot.address.is_some();
+        let size = if show_address { 126. } else { 142. };
+        let card = rect(x + (150. - size) / 2., y, size, size);
         let on = self.snapshot.running;
         let ready = self.snapshot.qr.is_some();
         let connected = self.snapshot.phone.is_some();
@@ -433,57 +447,55 @@ impl Page for PhonePage {
                 ui.animate();
             }
         }
-        let status = self
-            .snapshot
-            .phone
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                t(if ready {
-                    "Scan to connect"
-                } else if on {
-                    "Phone"
-                } else {
-                    "Offline"
-                })
-            });
         let status = match (self.snapshot.queued, self.snapshot.skipped) {
-            (0, 0) => status,
+            (0, 0) => self.snapshot.phone.as_deref().filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| t(if connected {
+                    "Phone connected"
+                } else if ready {
+                    "Scan for transfers"
+                } else if on {
+                    "Check your connection"
+                } else {
+                    "Transfers paused"
+                })),
             (n, 0) => format!("{n} queued"),
             (0, n) => format!("{n} skipped"),
             (n, m) => format!("{n} queued · {m} skipped"),
         };
         ui.cv.text(
             &status,
-            rect(x, y + 154., 150., 20.),
+            rect(x, card.bottom() + 4., 150., 18.),
             &th.text(11.).middle().center().trim(),
         );
-        if !cx.settings.phone_show_address {
-            let detail = if connected {
-                "Phone connected"
-            } else if ready {
-                "Click QR to copy link"
-            } else if on {
-                "Check your connection"
-            } else {
-                "Transfers paused"
-            };
-            ui.cv.text(
-                &t(detail),
-                rect(x, y + 174., 150., 18.),
-                &th.text_dim(10.).middle().center().trim(),
-            );
-        }
-        if cx.settings.phone_show_address {
-            if let Some(address) = &self.snapshot.address {
-                let a = rect(x, y + 174., 150., 20.);
-                ui.cv
-                    .text(address, a, &th.text_dim(9.).center().middle().trim());
-                if ui.interact(id("phone.address"), a).clicked {
-                    pixo_ui::win::set_clipboard_text(address);
-                }
+        if let Some(address) = self.snapshot.address.as_deref().filter(|_| show_address) {
+            let a = rect(x, y + 148., 150., 16.);
+            ui.cv.text(address, a, &th.text_dim(9.).center().middle().trim());
+            let copy = ui.interact(id("phone.address"), a);
+            ui.tip(&copy, a, &t("Click to copy the address"));
+            if copy.hovered {
+                ui.cursor(pixo_ui::Cursor::Hand);
             }
+            if copy.clicked && pixo_ui::win::set_clipboard_text(address) {
+                self.feedback = Some("Address copied");
+                ui.animate();
+            }
+        }
+        let remote_box = rect(x, y + 167., 150., 31.);
+        let (remote, scale) = pixo_kit::draw_capsule(ui, th, id("phone.remote"), remote_box, Tone::Accent);
+        let ink = pixo_kit::capsule_ink(th, Tone::Accent);
+        ui.push_zoom(scale, remote_box.center());
+        ui.cv.text("\u{E7F8}", rect(x + 9., remote_box.y, 20., remote_box.h),
+            &th.icon(15.).color(ink).middle().center());
+        ui.cv.text(&t("Remote control"), remote_box.inset_xy(30., 0.),
+            &th.text(11.5).medium().color(ink).middle().center().trim());
+        ui.cv.text("\u{E76C}", rect(x + 123., remote_box.y, 18., remote_box.h),
+            &th.icon(10.).color(ink).middle().center());
+        ui.pop();
+        ui.tip(&remote, remote_box, &t("Control this PC from your phone"));
+        if remote.clicked && cx.current && self.link.is_some() {
+            self.remote = Some(remote::Remote::open(&self.wake));
+            ui.animate();
         }
         let x = x + 168.;
         let folder = PathBuf::from(&cx.settings.phone_folder);
@@ -845,6 +857,40 @@ fn draw_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_button_has_a_separate_full_width_hit_target() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 220, 1.).unwrap();
+        let mut page = PhonePage::sample();
+        page.snapshot.address = Some("https://example.invalid/preview".into());
+        for (show, x, y, target) in [
+            (false, 40., 190., "phone.remote"),
+            (true, 154., 190., "phone.remote"),
+            (true, 97., 163., "phone.address"),
+            (false, 97., 100., "phone.code"),
+        ] {
+            let mut settings = Settings { phone_show_address: show, ..Default::default() };
+            let th = Theme::for_key(if show { "neon" } else { "mono" }, 12);
+            let mut state = UiState::default();
+            let mut input = Input::default();
+            input.mouse_in = true;
+            input.focused = true;
+            input.mouse = pixo_ui::pt(x, y);
+            for frame in 0..2 {
+                input.pressed[0] = frame == 1;
+                input.down[0] = frame == 1;
+                let mut cx = Cx { th: &th, settings: &mut settings, cmds: &mut vec![], menu: &mut Default::default(), current: true };
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64);
+                page.draw(&mut ui, &mut cx, rect(0., 0., 440., 220.));
+                surface.end(&gfx, ui.end()).unwrap();
+                input.end_frame();
+            }
+            assert_eq!(state.active, id(target), "{target} at {x},{y}");
+        }
+    }
+
     #[test]
     fn draft_focus_does_not_pin_or_reclaim_the_notch() {
         use pixo_ui::{win, Gfx, Input, UiState};

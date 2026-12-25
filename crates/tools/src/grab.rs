@@ -902,7 +902,7 @@ fn html_decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest[..rest.len().min(12)].find(';');
+        let end = rest.as_bytes().iter().take(12).position(|&b| b == b';');
         let decoded = end.and_then(|e| {
             let name = &rest[1..e];
             match name {
@@ -1362,11 +1362,15 @@ fn prepare_tools(tools: &[Tool], st: &mut State, report: Report, cancel: &Cancel
     Ok(())
 }
 
-/// A shared watch link can point into the middle of a list. Only recognize
-/// YouTube's own list parameter, never a nested redirect or a video ID.
+fn youtube(link: &Link) -> bool {
+    ["youtube.com", "youtube-nocookie.com", "youtu.be"].iter().any(|d| on_domain(link.host(), d))
+}
+
+// A watch URL identifies a video, even when copied from a mix or playlist.
 fn youtube_playlist(url: &str) -> Option<String> {
     let link = Link::parse(url)?;
-    if !["youtube.com", "youtube-nocookie.com", "youtu.be"].iter().any(|d| on_domain(link.host(), d)) {
+    if !youtube(&link) || on_domain(link.host(), "youtu.be")
+        || !matches!(link.path.trim_end_matches('/'), "/playlist" | "/embed/videoseries") {
         return None;
     }
     let raw = link.query.strip_prefix('?')?.split('&').find_map(|v| v.strip_prefix("list="))?;
@@ -1374,12 +1378,46 @@ fn youtube_playlist(url: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'-'|b'_'))).then_some(id)
 }
 
+fn collection_folder(url: &str, o: &Options) -> Option<PathBuf> {
+    if let Some(id) = youtube_playlist(url) {
+        return Some(o.folder.join(format!("YouTube - {id}")));
+    }
+    let link = Link::parse(url)?;
+    if !o.playlist || !soundcloud_audio(&link) { return None; }
+    let mut parts = link.path.trim_matches('/').split('/');
+    let (Some(artist), Some("sets"), Some(name)) = (parts.next(), parts.next(), parts.next()) else { return None };
+    // Never include private link tokens or query strings in folder names.
+    Some(o.folder.join(safe_name(&format!("SoundCloud - {artist} - {name}"))))
+}
+
+// Keep the original URL in history. Strip only playback context for the extractor,
+// preserving timestamps, private share tokens and unrelated sites' query strings.
+fn media_target(url: &str, other_lists: bool) -> (String, bool) {
+    let Some(mut link) = Link::parse(url) else { return (url.into(), other_lists) };
+    let remove: &[&str] = if youtube(&link) {
+        if youtube_playlist(url).is_some() { return (url.into(), true); }
+        &["list", "index", "start_radio", "playnext"]
+    } else if soundcloud_audio(&link) {
+        if matches!(link.path.trim_matches('/').split('/').collect::<Vec<_>>().as_slice(), [_, "sets", _, ..]) {
+            return (url.into(), other_lists);
+        }
+        &["in", "in_system_playlist"]
+    } else {
+        return (url.into(), other_lists);
+    };
+    let query = link.query.trim_start_matches('?').split('&')
+        .filter(|part| !remove.contains(&part.split('=').next().unwrap_or("")))
+        .collect::<Vec<_>>().join("&");
+    link.query = if query.is_empty() { query } else { format!("?{query}") };
+    (link.as_string(), false)
+}
+
 /// What yt-dlp is started with (the link last, after `--`: nothing in it is ever read as an option).
 fn media_args(url: &str, o: &Options, audio: bool, ffmpeg_dir: &Path, quickjs: Option<&Path>) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--ignore-config", "--no-colors", "--newline", "--encoding", "utf-8", "--no-mtime", "--windows-filenames"].map(OsString::from).to_vec();
     let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
     add(&["--retries", "5", "--fragment-retries", "5", "--concurrent-fragments", "8", "--http-chunk-size", "10M", "--throttled-rate", "100K"]);
-    let list = youtube_playlist(url);
+    let list = collection_folder(url, o);
     if list.is_some() {
         // One cancellable process, ordered filenames, resumable on retry.
         add(&["--playlist-start", "1", "--no-overwrites", "-o", "%(playlist_index)05d - %(title).90B [%(id)s].%(ext)s"]);
@@ -1391,10 +1429,15 @@ fn media_args(url: &str, o: &Options, audio: bool, ffmpeg_dir: &Path, quickjs: O
     add(&["--print", "before_dl:PIXOTITLE|%(title)s", "--print", "before_dl:PIXOINFO|%(thumbnail)s|%(duration)s|%(height)s|%(width)s", "--print", "after_move:PIXOFILE|%(filepath)s"]);
     add(&["--no-simulate", "--progress", "--no-quiet", "--embed-metadata"]);
     // One unavailable item must not stop later entries.
-    if list.is_some() || o.playlist {
+    let (target, multiple) = media_target(url, o.playlist);
+    if multiple {
         add(&["--yes-playlist", "--ignore-errors"]);
     } else {
         add(&["--no-playlist"]);
+        // Some extractors return a collection even under --no-playlist.
+        if Link::parse(url).is_some_and(|l| youtube(&l) || soundcloud_audio(&l)) {
+            add(&["--playlist-items", "1"]);
+        }
     }
     if audio {
         add(&["-f", "ba/b", "-x", "--audio-format", if o.audio_format == "m4a" { "m4a" } else { "mp3" }, "--audio-quality", "0", "--embed-thumbnail"]);
@@ -1408,7 +1451,7 @@ fn media_args(url: &str, o: &Options, audio: bool, ffmpeg_dir: &Path, quickjs: O
     args.push(ffmpeg_dir.into());
     args.push("-P".into());
     args.push(match list {
-        Some(id) => o.folder.join(format!("YouTube - {id}")).into_os_string(),
+        Some(dir) => dir.into_os_string(),
         None => o.folder.as_os_str().into(),
     });
     if let Some(q) = quickjs {
@@ -1416,7 +1459,7 @@ fn media_args(url: &str, o: &Options, audio: bool, ffmpeg_dir: &Path, quickjs: O
         args.push(with_suffix(Path::new("quickjs:"), &q.to_string_lossy()).into());
     }
     args.push("--".into());
-    args.push(url.into());
+    args.push(target.into());
     args
 }
 
@@ -1449,7 +1492,7 @@ fn media_line(l: &str, st: &mut State, out: &mut MediaOut) -> bool {
         let Some(index) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { return false };
         out.expected = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         out.position = if out.expected >= index { format!("{index}/{} · ", out.expected) } else { format!("{index} · ") };
-        out.playlist_title = fields.next().filter(|s| *s != "NA").unwrap_or("YouTube").trim().to_string();
+        out.playlist_title = fields.next().filter(|s| *s != "NA").unwrap_or("Playlist").trim().to_string();
         *st = State { files: st.files, title: format!("{}{}", out.position, out.playlist_title), ..Default::default() };
         true
     } else if let Some(title) = l.strip_prefix("PIXOTITLE|") {
@@ -1516,12 +1559,11 @@ fn media_prepared(url: &str, o: &Options, audio: bool, st: &mut State, report: R
     let quickjs = heavy::is_ready(Tool::QuickJs).then(|| heavy::tool_path(Tool::QuickJs));
     let mut cmd = Command::new(heavy::tool_path(Tool::YtDlp));
     cmd.args(media_args(url, o, audio, &heavy::ffmpeg_dir(), quickjs.as_deref())).env("PYTHONIOENCODING", "utf-8");
-    finish_media(&mut cmd, youtube_playlist(url), o, st, report, cancel)
+    finish_media(&mut cmd, collection_folder(url, o), o, st, report, cancel)
 }
 
-fn finish_media(cmd: &mut Command, list: Option<String>, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+fn finish_media(cmd: &mut Command, folder: Option<PathBuf>, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
     let mut out = MediaOut::default();
-    let folder = list.map(|id| o.folder.join(format!("YouTube - {id}")));
     let ended = run_program(cmd, None, cancel, &mut |line| {
         if let (Some(dir), Some(path)) = (&folder, line.strip_prefix("PIXOFILE|")) {
             let path = Path::new(path.trim());
@@ -1540,10 +1582,10 @@ fn finish_media(cmd: &mut Command, list: Option<String>, o: &Options, st: &mut S
         _ => return Err(stopped()),
     };
     if is_cancelled(cancel) { return Err(stopped()); }
-    media_result(exit_ok, folder.is_some() || o.playlist, &out)?;
+    media_result(exit_ok, folder.is_some(), &out)?;
     if let Some(dir) = folder {
         st.file = dir.to_string_lossy().into_owned();
-        st.title = if out.playlist_title.is_empty() { "YouTube".into() } else { out.playlist_title };
+        st.title = if out.playlist_title.is_empty() { "Playlist".into() } else { out.playlist_title };
         if out.expected > st.files {
             st.title = format!("{} / {} · {}", st.files, out.expected, st.title);
         }
@@ -1553,6 +1595,9 @@ fn finish_media(cmd: &mut Command, list: Option<String>, o: &Options, st: &mut S
         st.duration = -1.;
         st.height = -1;
         report(st);
+        if !exit_ok || out.expected > st.files || !out.last_error.is_empty() {
+            return Err(fail(format!("Saved {} items. Retry to finish the playlist.", st.files)));
+        }
         return Ok(dir);
     }
     Ok(tidy(Path::new(&out.last_file), &o.folder, st, report))
@@ -2213,12 +2258,21 @@ impl Grab {
         let hint = if mode == Mode::Auto { suggested_mode(&link) } else { mode };
         let kind = Kind::from_key(hint.key());
         let mut q = lock(&self.0.queue);
+        let options = Options::from_settings(settings, mode);
+        let target = media_target(&url, options.playlist);
+        if let Some(existing) = q.jobs.iter().find(|e| {
+            matches!(e.job.status, Status::Waiting | Status::Running) && e.options == options
+                && !e.cancel.as_ref().is_some_and(is_cancelled)
+                && media_target(&e.job.url, options.playlist) == target
+        }) {
+            return Some(existing.job.id);
+        }
         let id = q.next_id;
         q.next_id += 1;
         q.at_once = settings.dl_at_once.clamp(1, 4) as usize;
         let title = typed.filter(|_| link.host() == "music.youtube.com").unwrap_or_else(|| link.site().to_string());
         let job = Job { id, url, title, kind, mode, at: pixo_core::time::now_unix(), duration: -1.0, height: -1, ..Default::default() };
-        q.jobs.insert(0, Entry { job, options: Options::from_settings(settings, mode), cancel: None, thumb_asked: false });
+        q.jobs.insert(0, Entry { job, options, cancel: None, thumb_asked: false });
         drop(q);
         pump(&self.0);
         (self.0.wake)();
@@ -2472,7 +2526,7 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
                 (st.files, st.done, st.duration, st.height)
             }).unwrap_or((0, 0, -1., -1));
         let playlist = files > 0 && matches!(options.mode, Mode::Auto | Mode::Video | Mode::Audio)
-            && youtube_playlist(url).is_some() && path.is_dir();
+            && path.is_dir() && collection_folder(url, options).is_some();
         let kind = if playlist {
             if options.mode == Mode::Audio || (options.mode == Mode::Auto && Link::parse(url).is_some_and(|l| suggested_mode(&l) == Mode::Audio)) {
                 Kind::Audio
@@ -2573,6 +2627,21 @@ mod tests {
         assert!(!cleared.request_save());
         assert!(cleared.finish_load(vec![Job::default()]));
         assert!(cleared.jobs.is_empty());
+    }
+
+    #[test]
+    fn repeated_submit_reuses_pending_download() {
+        let mut q = Queue { loaded: true, next_id: 1, ..Default::default() };
+        q.finish_load(vec![Job { status: Status::Running, ..Default::default() }]);
+        let grab = Grab(Arc::new(Inner {
+            wake: pixo_core::no_wake(), queue: Mutex::new(q), saving: Mutex::new(()),
+        }));
+        let mut s = Settings { dl_at_once: 1, dl_kind:"audio".into(), dl_folder:"test".into(), ..Settings::default() };
+        let url = "https://youtube.com/watch?v=video";
+        let id = grab.start(url, &s).unwrap();
+        assert_eq!(grab.start(&format!("{url}&list=RDvideo"), &s), Some(id));
+        s.dl_kind = "video".into();
+        assert_ne!(grab.start(url, &s), Some(id));
     }
 
     #[test]
@@ -2823,11 +2892,37 @@ mod tests {
     }
 
     #[test]
+    fn individual_links_stay_single_in_audio_and_video() {
+        assert_eq!(html_decode("A &amp; 日本語の曲"), "A & 日本語の曲");
+        for (url, target) in [
+            ("https://m.youtube.com/watch?v=abc&list=PL_test&index=5", "https://m.youtube.com/watch?v=abc"),
+            ("https://youtu.be/abc?list=RDabc&t=12", "https://youtu.be/abc?t=12"),
+            ("https://music.youtube.com/watch?list=RDabc&v=abc&start_radio=1", "https://music.youtube.com/watch?v=abc"),
+            ("https://youtube.com/shorts/abc?list=PLabc", "https://youtube.com/shorts/abc"),
+            ("https://soundcloud.com/a/b?in=a/sets/c&secret_token=x", "https://soundcloud.com/a/b?secret_token=x"),
+        ] {
+            assert!(youtube_playlist(url).is_none());
+            for playlist in [false, true] {
+                for audio in [false, true] {
+                    let args = media_args(url, &Options { playlist, ..Default::default() }, audio, Path::new("ffmpeg"), None);
+                    assert_eq!(args.last().unwrap(), target);
+                    assert!(args.iter().any(|x| x == "--no-playlist"));
+                    assert!(!args.iter().any(|x| x == "--yes-playlist" || x == "--ignore-errors"));
+                }
+            }
+        }
+        let set = "https://soundcloud.com/artist/sets/album";
+        assert_eq!(media_target(set, true), (set.into(), true));
+        assert_eq!(collection_folder(set, &Options::default()), None);
+        assert_eq!(collection_folder(&format!("{set}/private?secret_token=x"), &Options { playlist:true, ..Default::default() }),
+            Some(PathBuf::from("SoundCloud - artist - album")));
+    }
+
+    #[test]
     fn youtube_lists_override_single_video_preference() {
         for url in [
             "https://www.youtube.com/playlist?list=PL_test-1",
-            "https://m.youtube.com/watch?v=abc&list=PL_test-1&index=5",
-            "https://youtu.be/abc?si=x&list=PL_test-1",
+            "https://www.youtube-nocookie.com/embed/videoseries?list=PL_test-1",
             "https://music.youtube.com/playlist?list=PL%5Ftest-1",
         ] {
             assert_eq!(youtube_playlist(url).as_deref(), Some("PL_test-1"));
@@ -2848,7 +2943,7 @@ mod tests {
         let folder = crate::test_dir("playlist-fixture");
         let ff = tools.join("ffmpeg");
         let clip = Command::new(ff.join("ffmpeg.exe")).args(["-v","error","-f","lavfi","-i","color=blue:s=64x64:d=0.3",
-            "-c:v","mpeg4","-movflags","frag_keyframe+empty_moov","-f","mp4","pipe:1"]).output().unwrap();
+            "-f","lavfi","-i","anullsrc=d=0.3","-c:a","aac","-c:v","mpeg4","-movflags","frag_keyframe+empty_moov","-f","mp4","pipe:1"]).output().unwrap();
         assert!(clip.status.success());
         let feed = Arc::new(std::sync::OnceLock::<String>::new());
         let response = feed.clone();
@@ -2861,9 +2956,20 @@ mod tests {
         });
         let items = (1..=3).map(|n| format!("<item><title>Clip {n}</title><link>{host}/{n}.mp4</link></item>")).collect::<String>();
         feed.set(format!(r#"<rss version="2.0"><channel><title>Example</title>{items}</channel></rss>"#)).unwrap();
+        // Even if the extractor returns three entries, a watch URL saves only one.
+        let single = Options { folder:folder.join("one"), playlist:true, ..Default::default() };
+        let mut args = media_args("https://youtube.com/watch?v=x&list=RDx",&single,true,&ff,None);
+        *args.last_mut().unwrap() = format!("{host}/rss").into();
+        let mut cmd = Command::new(tools.join("yt-dlp.exe"));
+        cmd.args(args);
+        let mut state = State::default();
+        let saved = finish_media(&mut cmd,None,&single,&mut state,&mut |_| {},&new_cancel()).unwrap();
+        assert_eq!(state.files, 1);
+        assert_eq!(saved.extension().unwrap(), "mp3");
+        assert_eq!(fs::read_dir(&single.folder).unwrap().count(), 1);
         for stop in [true,false] {
             let o = Options { folder:folder.clone(), ..Options::default() };
-            let url = "https://youtube.com/watch?v=x&list=PLtest";
+            let url = "https://youtube.com/playlist?list=PLtest";
             let mut args = media_args(url,&o,false,&ff,None);
             *args.last_mut().unwrap() = format!("{host}/rss").into();
             let mut cmd = Command::new(tools.join("yt-dlp.exe"));
@@ -2871,7 +2977,7 @@ mod tests {
             let mut st = State::default();
             let flag = new_cancel();
             let mut positions = Vec::new();
-            let result = finish_media(&mut cmd,youtube_playlist(url),&o,&mut st,&mut |s| {
+            let result = finish_media(&mut cmd,collection_folder(url, &o),&o,&mut st,&mut |s| {
                 if stop && s.files == 1 { flag.store(true, Ordering::Release); }
                 if s.title.contains("/3 · ") { positions.push(s.title.clone()); }
             },&flag);
@@ -2916,7 +3022,7 @@ mod tests {
             assert_eq!((pair(&a, "-f").as_deref(), pair(&a, "--audio-format").as_deref(), pair(&a, "--audio-quality").as_deref()), (Some("ba/b"), Some(want), Some("0")), "{format}");
             assert!(a.iter().any(|x| x == "-x") && a.iter().any(|x| x == "--embed-thumbnail") && pair(&a, "-S").is_none());
         }
-        let list = args_of(&Options { playlist: true, ..o.clone() }, false, false);
+        let list = media_args("https://example.org/list", &Options { playlist: true, ..o.clone() }, false, Path::new("ffmpeg"), None);
         assert!(list.iter().any(|x| x == "--yes-playlist") && list.iter().any(|x| x == "--ignore-errors") && !list.iter().any(|x| x == "--no-playlist"));
     }
 

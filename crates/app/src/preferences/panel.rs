@@ -1,4 +1,8 @@
 mod catalog;
+mod edits;
+mod reorder;
+mod idle;
+const IDLE_PAGE: usize = 20;
 mod clocks;
 mod overlay;
 mod sounds;
@@ -20,8 +24,8 @@ const MUSIC_PAGE: usize = 17;
 const FPS_PAGE: usize = 18;
 const CLOCKS_PAGE: usize = 19;
 const SIDEBAR: [usize; 16] = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-const LOOK_PAGES: [usize; 5] = [2, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
-const SECTIONS: [(&str, &str, &str); 20] = [
+const LOOK_PAGES: [usize; 6] = [2, IDLE_PAGE, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
+const SECTIONS: [(&str, &str, &str); 21] = [
     ("General", "\u{E713}", "Language, startup and power"),
     (
         "Updates",
@@ -54,6 +58,7 @@ const SECTIONS: [(&str, &str, &str); 20] = [
     ("Music", "", "Music"),
     ("Game overlay", "", "FPS"),
     ("Salat clock", "", "Clocks"),
+    ("Idle", "", "Collapsed display"),
 ];
 
 #[derive(Default)]
@@ -65,8 +70,12 @@ pub(super) struct Panel {
     filter: String,
     overlay_colors: [Option<String>; 13],
     menu: Menu,
+    volume_tracks: Vec<Rect>,
     providers: [providers::KeyField; 3],
-    saved_until: f64,
+    edits: edits::History,
+    order_open: bool,
+    resize: style::Resize,
+    reorder: reorder::Preview,
     reset: bool,
     diagnostics: diagnostics::Diagnostics,
 }
@@ -95,8 +104,11 @@ fn section(name: &str) -> usize {
 impl Panel {
     pub fn select(&mut self, name: &str) {
         self.page = section(name);
+        self.order_open=false;
+        self.reorder=Default::default();
         self.diagnostics = Default::default();
         self.filter.clear();
+        self.volume_tracks.clear();
         self.menu.close();
         self.reset = false;
         self.shortcuts = Default::default();
@@ -134,7 +146,9 @@ impl Panel {
                 ui.cv
                     .fill_rrect(rect(b.x + 1., b.y + 7., 3., 19.), 1.5, th.accent);
             }
-            if row_button(ui, th, mix(nav_key, i as u64), b).clicked {
+            let item = row_button(ui, th, mix(nav_key, i as u64), b);
+            if compact { ui.tip(&item, b, &t(name)); }
+            if item.clicked {
                 self.select(name);
                 ui.set_focus(0);
                 ui.st.scroll(id("prefs.body")).jump(0.);
@@ -149,7 +163,7 @@ impl Panel {
                     &t(name),
                     rect(b.x + 40., b.y, b.w - 44., b.h),
                     &th.text(13.)
-                        .color(if on { th.accent } else { th.ink })
+                        .color(if on { th.ink.mix(th.accent, 0.35) } else { th.ink })
                         .middle()
                         .trim(),
                 );
@@ -179,8 +193,9 @@ impl Panel {
             self.filter.clear();
             ui.set_focus(0);
         }
-        let bar = rect(x, 16., (width - 110.).min(424.), 34.);
+        let bar = rect(x, 16., (width - 200.).clamp(80.,424.), 34.);
         if field(ui, th, search, bar, &mut self.filter, &t("Find a setting")).changed {
+            self.volume_tracks.clear();
             ui.st.scroll(id("prefs.body")).jump(0.);
         }
         if !self.filter.is_empty()
@@ -196,15 +211,15 @@ impl Panel {
         {
             self.filter.clear();
             ui.set_focus(search);
+            self.volume_tracks.clear();
+            ui.st.scroll(id("prefs.body")).jump(0.);
         }
-        if self.saved_until > ui.st.time {
-            ui.cv.text(
-                &t("Saved"),
-                rect(w - 94., 16., 66., 34.),
-                &th.text(12.).color(th.accent).right().middle(),
-            );
-            ui.wake_in(self.saved_until - ui.st.time);
+        let undone = self.edits.header(ui, th, s, w-28., self.menu.is_open());
+        if undone {
+            self.overlay_colors=Default::default();
+            self.shortcuts=Default::default();
         }
+        self.edits.begin(ui,s);
         let query = self.filter.trim().to_lowercase();
         let look = LOOK_PAGES.iter().position(|&i| i == self.page);
         let (heading, _, sub) = SECTIONS[if look.is_some() { 2 } else { self.page }];
@@ -222,7 +237,7 @@ impl Panel {
             &th.text(24.).semibold().middle(),
         );
         if let Some(active) = look.filter(|_| query.is_empty()) {
-            let names = ["Layout", "Themes", "Clocks", "Music", "FPS"].map(t);
+            let names = ["Layout", "Idle", "Themes", "Clocks", "Music", "FPS"].map(t);
             let labels = names.each_ref().map(String::as_str);
             if let Some(next) = pixo_kit::tab_segment(ui, th, id("prefs.look"), rect(x, 97., width - 10., 28.), &labels, active) {
                 if next != active {
@@ -246,12 +261,27 @@ impl Panel {
         }
         let viewport = rect(x, 132., width, (h - 148.).max(1.));
         let body = id("prefs.body");
+        // Reserve wheel packets only on the last painted mixer tracks. The
+        // parent scroll would otherwise consume them before controls draw.
+        let adjust = ui.input.wheel != 0. && ui.contains_mouse(viewport)
+            && self.volume_tracks.iter().any(|r| r.contains(ui.input.mouse));
+        self.volume_tracks.clear();
+        let wheel = if adjust {
+            let scroll = ui.st.scroll(body);
+            scroll.jump(scroll.y);
+            std::mem::take(&mut ui.input.wheel)
+        } else { 0. };
         ui.scroll_begin(body, viewport);
+        if adjust { ui.input.wheel = wheel; }
         let mut form = Form {
             ui,
             th,
             menu: &mut self.menu,
+            volume_tracks: &mut self.volume_tracks,
             overlay_colors: &mut self.overlay_colors,
+            order_open: &mut self.order_open,
+            resize: &mut self.resize,
+            reorder: &mut self.reorder,
             query: &query,
             page: self.page,
             area: viewport,
@@ -329,11 +359,9 @@ impl Panel {
         }
         ui.scroll_end(body, viewport, height, &Paint::from(th.dim));
         self.menu.draw(ui, th, r);
-        if changed {
-            self.saved_until = ui.st.time + 1.4;
-            ui.animate();
-        }
-        changed
+        self.edits.end(ui,s,changed);
+        if changed || undone {ui.animate();}
+        changed || undone
     }
 }
 fn open_path(path: std::path::PathBuf) {
@@ -346,6 +374,10 @@ struct Form<'a, 'b, 'g> {
     ui: &'a mut Ui<'b, 'g>,
     th: &'a Theme,
     menu: &'a mut Menu,
+    volume_tracks: &'a mut Vec<Rect>,
+    order_open: &'a mut bool,
+    resize: &'a mut style::Resize,
+    reorder: &'a mut reorder::Preview,
     overlay_colors: &'a mut [Option<String>; 13],
     query: &'a str,
     page: usize,
@@ -534,16 +566,18 @@ impl Form<'_, '_, '_> {
                 change = sign * step;
             }
         }
+        let next = (((n + change) * 100.).round() / 100.).clamp(min, max);
+        let display = if name.contains("(%)") { format!("{next:.0}%") } else { next.to_string() };
         self.ui.cv.text(
-            &n.to_string(),
+            &display,
             rect(b.right() - 104., b.y, 60., b.h),
             &self.th.number(13.).middle().center(),
         );
-        if change == 0. {
+        if change == 0. || next == n {
             None
         } else {
             self.changed = true;
-            Some((((n + change) * 100.).round() / 100.).clamp(min, max))
+            Some(next)
         }
     }
     fn pages(&mut self, s: &mut Settings) {

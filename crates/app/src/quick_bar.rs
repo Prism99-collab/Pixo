@@ -25,7 +25,8 @@ impl QuickBar {
     ) -> f32 {
         let right = status.right() - battery - if battery > 0. { 8. } else { 0. };
         let now = ui.st.time;
-        if ui.contains_mouse(rect(right - 26., status.y, 26., status.h)) {
+        let trigger = if s.search_button { 50. } else { 27. };
+        if ui.contains_mouse(rect(right - trigger, status.y, trigger, status.h)) {
             self.unfold_until = now + 0.45;
         }
         let expanded = home || self.unfold_until > now;
@@ -33,7 +34,7 @@ impl QuickBar {
             self.desktop = shell::desktop_icons_shown();
             self.checked = Some(now);
         }
-        let mut buttons = Vec::with_capacity(4);
+        let mut buttons = Vec::with_capacity(5);
         let next = theme::next_key(if s.neon { "neon" } else { &s.theme });
         if expanded {
             if let Some(shown) = self.desktop {
@@ -58,6 +59,8 @@ impl QuickBar {
                 t("Lock the notch · unlock from the tray icon"),
             ));
         }
+        // Keep these buttons anchored as the extra actions unfold to their left.
+        buttons.push(("header.preferences", "\u{E713}", t("Settings…")));
         if s.search_button {
             buttons.push((
                 "search",
@@ -68,8 +71,6 @@ impl QuickBar {
                     "Open search"
                 }),
             ));
-        } else if !expanded {
-            buttons.push(("more", "\u{E712}", t("Quick controls")));
         }
         let width = buttons.len() as f32 * 23. + 4.;
         let plate = rect(right - width, status.cy() - 12., width, 24.);
@@ -99,11 +100,51 @@ impl QuickBar {
                         cmds.push(Cmd::SettingsChanged);
                     }
                     "lock" => cmds.push(Cmd::LockNotch),
+                    "header.preferences" => cmds.push(Cmd::OpenPrefs(String::new())),
                     "search" => cmds.push(Cmd::OpenLauncher),
                     _ => {}
                 }
             }
         }
         status.right() - right - battery + width
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pixo_ui::{pt, win, Gfx, Input, UiState};
+
+    #[test]
+    fn gear_opens_preferences_even_as_controls_unfold() {
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(396, 32, 1.).unwrap();
+        let th = Theme::for_key("neon", 12);
+        for home in [false, true] {
+            for search in [false, true] {
+                let mut bar = QuickBar { checked: Some(0.), desktop: Some(true), ..Default::default() };
+                let mut settings = Settings { search_button: search, ..Default::default() };
+                let mut cmds = Vec::new();
+                let mut input = Input::default();
+                let mut state = UiState::default();
+                input.mouse_in = true;
+                input.focused = true;
+                let status = rect(24., 0., 348., 32.);
+                let x = status.right() - 60. - 8. - 14. - if search { 23. } else { 0. };
+                for frame in 0..4 {
+                    input.mouse = pt(if frame == 0 { 30. } else { x }, 16.);
+                    input.pressed[0] = frame == 2;
+                    input.down[0] = frame == 2;
+                    input.released[0] = frame == 3;
+                    let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 * 0.05);
+                    let used = bar.draw(&mut ui, &th, status, 60., home, &mut settings, &mut cmds, false);
+                    assert!(status.w - 60. - used >= 160.);
+                    surface.end(&gfx, ui.end()).unwrap();
+                    input.end_frame();
+                }
+                assert!(matches!(cmds.as_slice(), [Cmd::OpenPrefs(name)] if name.is_empty()));
+            }
+        }
     }
 }
