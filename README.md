@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/Pixo-Setup-3.5.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/Pixo-Setup-3.5.0-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.0/Pixo-Setup-3.6.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.0/Pixo-Setup-3.6.0-arm64.exe)**
 
-[What’s new in 3.5.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.5.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.6.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.6.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -21,7 +21,7 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 1. Run the installer. Move your pointer to the top edge of the screen or press <kbd>Win</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd>.
 2. Pick a page along the bottom of the notch. You can also swipe sideways with two fingers on a touchpad.
 3. Open **… → Reorder** in the notch. Drag a page or tap it and then tap its new spot. Home stays first. Choose **Done** to return.
-4. Right-click the tray icon and open **Preferences → Pages** to hide pages you rarely use. Under **Appearance**, try the notch, island or line.
+4. Click the gear beside Search to open **Preferences**. In **Appearance → Idle**, choose what you want to see when the notch is closed. Drag a reading to move it or pull the edges to resize the preview.
 
 **Updating from Pixo 3.0.3 or earlier?** Run this installer once over your existing copy. Your settings stay in place.
 
@@ -29,7 +29,7 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.5.0/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.0/SHA256SUMS.txt).
 
 ## Inside the notch
 
@@ -48,7 +48,7 @@ The installers are unsigned. You can compare your download with the [SHA-256 che
 - **Search** finds apps, files and folders. Press **Alt + Space** for the full launcher with previews. Switch to **Notes** to save an idea or **Ask AI** to ask about a document. AI chat needs a provider.
 - **Flow** puts recent files, a project shortcut and unread chats on **Resume**. Open **Activity** for the weekly chart. Which messages appear and whether you can reply depend on the app and your Windows permissions.
 - **Downloads** shows progress, speed and time left. Click a thumbnail to preview a file, or open a failed download to edit its link and retry.
-- **Phone** sends files and text both ways over your local network. Scan the QR code with your phone and keep the link private.
+- **Phone** sends files and text both ways over your local network. Scan the QR code with your phone and keep the link private. For desktop control, [set up Phone Remote](docs/PHONE-REMOTE.md) with TailRemote.
 - **Hardware** shows recent activity and the readings your PC makes available.
 - **AI usage** shows limits and estimated costs. To see Claude or ChatGPT limits, open **Limits → Choose providers** and choose which sign-ins Pixo can use.
 
