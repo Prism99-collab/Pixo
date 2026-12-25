@@ -91,17 +91,21 @@ fn idle_controls_keep_choices_when_switched_off_and_back_on() {
             input.end_frame();
         }
     };
-    click(&mut s, 300., 410.);
+    click(&mut s, 300., 475.);
     assert!(s.idle_part("clock"));
-    click(&mut s, 460., 575.);
+    click(&mut s, 460., 692.);
     assert!(s.idle_part("ram"));
-    click(&mut s, 832., 320.);
+    click(&mut s, 832., 385.);
     assert!(s.notch_face && !s.closed_face());
-    click(&mut s, 832., 268.);
+    click(&mut s, 832., 333.);
     assert!(!s.idle_info());
-    click(&mut s, 832., 268.);
+    click(&mut s, 832., 333.);
     assert!(s.idle_info());
     assert_eq!(s.closed_parts, ["clock", "ram"]);
+    click(&mut s, 812., 437.);
+    assert_eq!((s.notch_width, s.notch_height), (132., 28.));
+    click(&mut s, 755., 32.);
+    assert_eq!((s.notch_width, s.notch_height), (0., 0.));
 }
 
 #[test]
@@ -156,11 +160,24 @@ fn idle_preview_drag_order_and_undo() {
         assert!(s.closed_part_order.is_empty());
         s.closed_parts.pop();
         s.hide_closed_face=false;
-        drag(&mut s,813.,216.,0.,0.);
-        drag(&mut s,836.,450.,0.,0.);
+        drag(&mut s,813.,281.,0.,0.);
+        drag(&mut s,836.,515.,0.,0.);
         assert_eq!(s.closed_part_order,["date","clock"]);
         drag(&mut s,755.,32.,0.,0.);
         assert!(s.closed_part_order.is_empty());
+        s.closed_parts = crate::idle::FIELDS.iter().map(|f| f.0.to_owned()).collect();
+        crate::idle::adjust(&mut s);
+        drag(&mut s, 341., 150., 0., 28.);
+        assert_eq!(s.closed_part_order[8], "clock");
+        drag(&mut s, 755., 32., 0., 0.);
+        assert!(s.closed_part_order.is_empty());
+        s.closed_style = "line".into();
+        s.line_gap = 5.;
+        drag(&mut s, 609., 142., 25., 0.);
+        assert_eq!(s.line_length, 168.);
+        drag(&mut s, 550., 150., 0., 5.);
+        assert_eq!(s.line_thickness, 11.);
+        assert_eq!((s.notch_width, s.notch_height), (512., 56.));
     }
 }
 
@@ -393,6 +410,35 @@ fn mixer_uses_exact_percentages_and_keeps_the_list_still() {
             input.end_frame();
             assert_eq!(s.ui_volume, [100,100,107,107,108,107,107,108,107,105][i], "width {width} frame {i}");
             assert_eq!(state.scroll(id("prefs.body")).target, 0.);
+        }
+    }
+}
+
+#[test]
+fn idle_preview_sizes_render_without_mutating_geometry() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    for (style, width, n) in [("capsule", 906, 0), ("notch", 906, 16), ("line", 700, 0),
+                              ("capsule", 700, 16), ("capsule", 906, 5)] {
+        let mut s = Settings { closed_style: style.into(), notch_width: 24., notch_height: 24.,
+            idle_icon_size: 22, idle_text_size: 14, line_thickness: 2., line_length: 24.,
+            ..Default::default() };
+        s.closed_parts = crate::idle::FIELDS[..n].iter().map(|f| f.0.to_owned()).collect();
+        if n > 0 { crate::idle::adjust(&mut s); }
+        let before = crate::shape::Sizes::from(&s);
+        let off = g.offscreen(width, 710, 1.).unwrap();
+        let mut panel = Panel::default();
+        panel.select("Idle");
+        let mut input = pixo_ui::Input::default();
+        let mut st = pixo_ui::UiState::default();
+        for i in 0..3 {
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, 1. + i as f64 * 0.1);
+            assert!(!panel.draw(&mut ui, &mut s, width as f32, 710., false));
+            off.end(&g, ui.end()).unwrap();
+        }
+        assert_eq!(before, crate::shape::Sizes::from(&s));
+        if let Some(dir) = std::env::var_os("PIXO_IDLE_PREVIEW_DIR") {
+            off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("{style}-{width}-{n}.png"))).unwrap();
         }
     }
 }

@@ -372,6 +372,16 @@ mod tests {
     }
 
     #[test]
+    fn previous_release_receives_the_patch_once() {
+        let release = serde_json::json!({"tag_name":"v3.6.1","draft":false,"prerelease":false,
+            "assets":[{"state":"uploaded","name":format!("Pixo-Setup-3.6.1-{ARCH}.exe"),
+                       "size":7000000,"digest":format!("sha256:{}", "a".repeat(64))}]});
+        let data = release.to_string();
+        assert_eq!(package(data.as_bytes(), ARCH, "3.6.0").unwrap().unwrap().tag, "3.6.1");
+        assert!(package(data.as_bytes(), ARCH, "3.6.1").unwrap().is_none());
+    }
+
+    #[test]
     fn release_must_be_stable_newer_exact_arch_and_hashed() {
         let doc = metadata();
         let json = doc.to_string();

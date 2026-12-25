@@ -296,7 +296,7 @@ pub fn draw(
     hat: &str,
     state: &Reactions,
 ) {
-    if body.h < 18. || body.w < 42. {
+    if body.h < 18. || body.w < 24. {
         return;
     }
     let time = ui.st.time;

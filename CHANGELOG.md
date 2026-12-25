@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.6.1] — 2026-12-25
+
+If your Dynamic Island turned into a thin line after you resized it, this update fixes that. Pixo now keeps your custom size when you hide the face or turn off idle information, even over a maximized window.
+
+### Try it in Preferences → Appearance
+
+- **Layout or Idle** — Drag the sides to change the width and the bottom edge to change the height. The closed notch follows as you drag. For a round Dynamic Island, try 44 × 44.
+- **Idle → Adjust** — Pick the readings you want, then click **Adjust** below **Hide face when collapsed**. Pixo fits them in one or two rows, with room for all 16. Drag readings between rows to reorder them.
+- **Line** — Adjust its length and thickness separately. Switching back keeps your notch or island dimensions.
+
+Use **Undo** to step back or **Save** to keep the layout.
+
+### Updating from 3.6.0
+
+Open **Preferences → Updates → Check now** and choose **Install and restart**. Finish any transfers first. Your settings carry over.
+
+For a fresh install, choose **x64** for Intel or AMD, or **ARM64** for Windows on Arm. The installers are unsigned. SHA-256 checksums are included below.
+
 ## [3.6.0] — 2026-12-25
 
 Pixo 3.6.0 lets you decide what’s worth seeing when the notch is closed. You can also control your PC from your phone, and the notch should be easier to find after a fullscreen video or game.

@@ -99,6 +99,7 @@ pub struct Window {
     panel: panel::Panel,
     chat: Option<Detached>,
     dirty: bool,
+    pub resizing: bool,
     size: (u32, u32, f32),
 }
 impl Drop for Window {
@@ -191,6 +192,7 @@ impl Window {
             panel: Default::default(),
             chat,
             dirty: true,
+            resizing: false,
             size: (w, y, scale),
         };
         window.show(section);
@@ -329,7 +331,12 @@ impl Window {
                 SetTimer(Some(self.hwnd), 1, ms, None);
             }
         }
-        Ok(Some(changed))
+        // Only the outline needs updating during a drag. Run the normal settings
+        // pipeline once at release, even if the last mouse position didn't change.
+        let was_resizing = self.resizing;
+        self.resizing = self.input.down[0] && (0..4).any(|i|
+            self.state.active == pixo_ui::mix(pixo_ui::id("prefs.shape.handle"), i));
+        Ok(Some(changed || (was_resizing && !self.resizing)))
     }
 }
 

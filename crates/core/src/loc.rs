@@ -117,9 +117,9 @@ mod tests {
     fn the_table_is_sorted_and_whole() {
         let t = table::TABLE;
         assert!(t.windows(2).all(|w| w[0].key() < w[1].key()), "sorted, no key twice");
-        assert_eq!(t.len(), 2128);
-        assert_eq!(t.iter().filter(|r| !r.translation(true).is_empty()).count(), 2125);
-        assert_eq!(t.iter().filter(|r| !r.translation(false).is_empty()).count(), 2126);
+        assert_eq!(t.len(), 2138);
+        assert_eq!(t.iter().filter(|r| !r.translation(true).is_empty()).count(), 2135);
+        assert_eq!(t.iter().filter(|r| !r.translation(false).is_empty()).count(), 2136);
         assert_eq!(find(FR, "open"), Some("ouvertes"));
         assert_eq!(find(AR, "Duplicate windows may be skipped"), Some("قد يتم تخطي النوافذ المكررة"));
         assert_eq!(find(FR, "Songs"), Some("Morceaux"));

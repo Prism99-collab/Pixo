@@ -8,18 +8,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E790}",
-        "Your idle display",
-        "Drag readings in Appearance → Idle to put them in order.",
+        "Resize the closed notch",
+        "Drag the edges in Appearance → Idle to resize it live.",
     ),
     (
         "\u{E9D9}",
-        "Control your PC from your phone",
-        "Open Phone → Remote control for setup and pairing.",
+        "Fit selected readings",
+        "Choose Adjust to fit your readings in one or two rows.",
     ),
     (
         "\u{E9D2}",
-        "Back after fullscreen",
-        "Pixo finds its place again when you leave a video or game.",
+        "Line has its own size",
+        "Change Line without resizing your Dynamic Island.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.6.0",
+        VERSION, "3.6.1",
         "Refresh the three welcome highlights before shipping"
     );
 }

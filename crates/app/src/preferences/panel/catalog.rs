@@ -156,21 +156,18 @@ impl Form<'_, '_, '_> {
         if self.page == 2 && self.query.is_empty() {
             self.shape_preview(s, sizes);
         }
-        if !line && s.idle_info() && self.visible(2, "Fit selected readings") {
-            if self.action("Fit selected readings", "Widen the display up to 400 px. Extra items rotate.", "Fit width") {
-                s.notch_width = crate::idle::suggested(s) as f64;
-                self.changed = true;
-            }
+        if !line && self.page == 2 && self.query.is_empty() && s.idle_info() {
+            self.adjust_readings(s);
         }
-        let min = if s.idle_info() {crate::idle::minimum(s.closed_face()) as f64} else {110.};
+        use crate::shape::{MIN_WIDTH, MAX_WIDTH, MIN_HEIGHT, MAX_HEIGHT, MIN_LINE, MAX_LINE};
         if !line && self.visible(2, "Custom notch width") {
-            if let Some(v) = self.number("Custom notch width", sizes.idle.w as f64, min, 400., 1.)
+            if let Some(v) = self.number("Custom notch width", sizes.idle.w as f64, MIN_WIDTH as f64, MAX_WIDTH as f64, 1.)
             {
                 s.notch_width = v;
             }
         }
         if !line && self.visible(2, "Custom notch height") {
-            if let Some(v) = self.number("Custom notch height", sizes.idle.h as f64, 22., 44., 1.)
+            if let Some(v) = self.number("Custom notch height", sizes.idle.h as f64, MIN_HEIGHT as f64, MAX_HEIGHT as f64, 1.)
             {
                 s.notch_height = v;
             }
@@ -188,12 +185,12 @@ impl Form<'_, '_, '_> {
             }
         }
         if line && self.visible(2, "Line length") {
-            if let Some(v) = self.number("Line length", s.line_length as f64, 60., 320., 1.) {
+            if let Some(v) = self.number("Line length", s.line_length as f64, MIN_WIDTH as f64, MAX_WIDTH as f64, 1.) {
                 s.line_length = v;
             }
         }
         if line && self.visible(2, "Line thickness") {
-            if let Some(v) = self.number("Line thickness", s.line_thickness as f64, 3., 8., 0.5) {
+            if let Some(v) = self.number("Line thickness", s.line_thickness as f64, MIN_LINE as f64, MAX_LINE as f64, 0.5) {
                 s.line_thickness = v;
             }
         }

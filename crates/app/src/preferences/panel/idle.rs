@@ -1,9 +1,19 @@
 use super::*;
 
 impl Form<'_, '_, '_> {
+    pub(super) fn adjust_readings(&mut self, s: &mut Settings) {
+        if self.action("Fit selected readings", "Set the width and height to show all selected readings.", "Adjust") {
+            crate::idle::adjust(s);
+            self.changed = true;
+        }
+    }
+
     pub(super) fn idle_settings(&mut self, s: &mut Settings) {
         if self.query.is_empty() && self.page != IDLE_PAGE {
             return;
+        }
+        if self.query.is_empty() {
+            self.shape_preview(s, crate::shape::Sizes::from(&*s));
         }
         if s.closed_style == "line" {
             if self.visible(IDLE_PAGE, "Idle information") {
@@ -13,9 +23,6 @@ impl Form<'_, '_, '_> {
                 );
             }
             return;
-        }
-        if self.query.is_empty() {
-            self.shape_preview(s, crate::shape::Sizes::from(&*s));
         }
         if self.visible(IDLE_PAGE, "Idle information") {
             let mut on = s.idle_info();
@@ -44,6 +51,9 @@ impl Form<'_, '_, '_> {
         if self.query.is_empty() && *self.order_open {
             self.order_readings(s);
             return;
+        }
+        if s.idle_info() && (self.visible(IDLE_PAGE, "Fit selected readings") || self.visible(IDLE_PAGE, "Adjust")) {
+            self.adjust_readings(s);
         }
         let cols: usize = if self.area.w < 550. { 2 } else { 4 };
         let width = (self.area.w - 6.) / cols as f32;
@@ -130,17 +140,6 @@ impl Form<'_, '_, '_> {
             );
         }
         self.group(IDLE_PAGE, "Size & rotation");
-        if s.idle_info()
-            && self.query.is_empty()
-            && self.action(
-                "Fit selected readings",
-                "Widen the display up to 400 px. Extra items rotate.",
-                "Fit width",
-            )
-        {
-            s.notch_width = crate::idle::suggested(s) as f64;
-            self.changed = true;
-        }
         for (label, value, min, max) in [
             ("Idle icon size (px)", &mut s.idle_icon_size, 14., 22.),
             ("Idle text size (px)", &mut s.idle_text_size, 10., 14.),

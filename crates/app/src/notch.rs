@@ -485,11 +485,7 @@ impl Notch {
         if !line && self.view.live.song.as_ref().is_some_and(|s| s.playing) {
             return Mode::Media;
         }
-        if line || (!self.view.settings.idle_info() && ((self.view.settings.minimal_when_idle && !self.view.settings.closed_face()) || (self.over_top && self.view.settings.slim_over_windows))) {
-            Mode::Slim
-        } else {
-            Mode::Idle
-        }
+        shape::resting_mode(&self.view.settings, self.over_top)
     }
 
     /// The services' state changed: the notch shows the new values, and rests in the mode they call for.
@@ -1082,7 +1078,7 @@ impl Notch {
         let on_screen = p.x >= s.left && p.x < s.right && p.y >= s.top && p.y < s.bottom;
         let v = &mut self.view;
         let near = on_screen && dy < 130. && dx.abs() < v.shape.w.value / 2. + 90.;
-        let can_rest = v.settings.compact_when_resting && v.shown && matches!(v.mode,Mode::Idle|Mode::Media) && !v.bend.peek;
+        let can_rest = (v.mode != Mode::Idle || !shape::custom_size(&v.settings)) && v.settings.compact_when_resting && v.shown && matches!(v.mode,Mode::Idle|Mode::Media) && !v.bend.peek;
         if !can_rest || near { self.rest_at=now; }
         let rest=can_rest && now-self.rest_at>=5.;
         if rest != v.bend.rest { v.bend.rest=rest; v.retarget(); self.dirty=true; }
@@ -1906,6 +1902,12 @@ impl Notch {
                 self.pump_chat(now);
                 if let Some(prefs) = self.preferences.as_mut() {
                     match prefs.pump(&self.g, &mut self.view.settings, now, self.view.shortcut_taken, self.desk_keys.conflicts(), self.page_keys.conflicts) {
+                        Ok(Some(true)) if prefs.resizing => {
+                            self.view.preview_dimensions();
+                            let b = place(&self.screen, self.win, self.view.settings.pos_x);
+                            if b != self.bounds { self.reposition(); }
+                            self.dirty = true;
+                        }
                         Ok(Some(true)) => self.run(Cmd::SettingsChanged),
                         Ok(Some(false)) => {},
                         Ok(None) => self.preferences = None,

@@ -48,9 +48,9 @@ pub(super) struct Resize {
 
 impl Form<'_, '_, '_> {
     pub(super) fn shape_preview(&mut self, s: &mut Settings, sizes: crate::shape::Sizes) {
-        use crate::shape::{ClosedStyle, EXPANDED};
-        let b = rect(self.area.x, self.y, self.area.w - 10., 101.);
-        self.y += 111.;
+        use crate::shape::{ClosedStyle, EXPANDED, MIN_WIDTH, MAX_WIDTH, MIN_HEIGHT, MAX_HEIGHT, MIN_LINE, MAX_LINE};
+        let b = rect(self.area.x, self.y, self.area.w - 10., 166.);
+        self.y += 176.;
         if !self.ui.visible(b) {return;}
         let line = sizes.style == ClosedStyle::Line;
         let size = if line { sizes.slim } else { sizes.idle };
@@ -61,21 +61,22 @@ impl Form<'_, '_, '_> {
         self.ui.cv.fill_rrect(b, 10., self.th.ink.a(0.065));
         let shown = rect(body.x,body.y,body.w*scale,body.h*scale);
         let m=self.ui.mouse();
-        let original=(s.pos_x,s.notch_width,s.notch_height);
+        let original=(s.pos_x,s.notch_width,s.notch_height,s.line_length,s.line_thickness);
         // With the face hidden the readings occupy the whole interior.
         // Leave the preview surround available for horizontal positioning.
         let surround = self.page==IDLE_PAGE && !line && s.idle_info() && !s.closed_face()
             && !shown.inset(-10.).contains(m);
-        let side=if line {0.} else {9.};
-        let center=rect(shown.x+side,shown.y,shown.w-2.*side,(shown.h-5.).max(8.));
+        let side=9_f32.min(shown.w * 0.25);
+        let center=rect(shown.x+side,shown.y,shown.w-2.*side,(shown.h-5.).max(if line {shown.h} else {8.}));
         let zones=[
-            (rect(shown.x-9.,shown.y,18.,shown.h),Cursor::SizeWE,"Custom notch width"),
-            (rect(shown.right()-9.,shown.y,18.,shown.h),Cursor::SizeWE,"Custom notch width"),
-            (rect(center.x,center.bottom(),center.w,15.),Cursor::SizeNS,"Custom notch height"),
-            (if line || surround {rect(b.x,b.y,b.w,65.)} else {center},Cursor::SizeAll,"Horizontal offset")
+            (rect(shown.x-10.,shown.y,10.+side,shown.h.max(14.)),Cursor::SizeWE,if line {"Line length"}else{"Custom notch width"}),
+            (rect(shown.right()-side,shown.y,10.+side,shown.h.max(14.)),Cursor::SizeWE,if line {"Line length"}else{"Custom notch width"}),
+            (rect(center.x,center.bottom(),center.w,15.),Cursor::SizeNS,if line {"Line thickness"}else{"Custom notch height"}),
+            (if line || surround {rect(b.x,b.y,b.w,b.h-36.)} else {center},Cursor::SizeAll,"Horizontal offset")
         ];
-        for (i,(zone,cursor,label)) in zones.into_iter().enumerate(){
-            if line && i!=3 {continue;}
+        // Later interactions win hover. Give edge grips priority over the
+        // larger positioning area, especially for a very thin line.
+        for (i,(zone,cursor,label)) in zones.into_iter().enumerate().rev(){
             let drag=self.ui.drag_interact(mix(id("prefs.shape.handle"),i as u64),zone);
             if drag.hovered || drag.held {
                 self.ui.cursor(cursor);
@@ -83,8 +84,11 @@ impl Form<'_, '_, '_> {
             }
             if i<3 {
                 let ink=if drag.hovered || drag.held {self.th.accent} else {self.th.ink.a(0.48)};
-                let grip=if i==2 {rect(zone.cx()-13.,shown.bottom()+3.,26.,3.)}
-                    else {rect(zone.cx()+if i==0 {-6.} else {3.},zone.cy()-6.,3.,12.)};
+                let grip=if i==2 {
+                    let width = (shown.w * 0.44).clamp(10., 26.);
+                    rect(zone.cx()-width/2.,shown.bottom()+if line {6.} else {3.},width,3.)
+                }
+                    else {rect(zone.cx()+if i==0 {-6.} else {3.},shown.cy().max(b.y+6.)-6.,3.,12.)};
                 self.ui.cv.fill_rrect(grip,1.5,ink);
             }
             let r=&mut *self.resize;
@@ -95,22 +99,28 @@ impl Form<'_, '_, '_> {
             else if (drag.held || drag.clicked) && r.scale>0. {
                 let dx=m.x-r.x;
                 match i {
-                    0|1 if dx!=0. || s.notch_width>0. => {
-                        let min=if s.idle_info(){crate::idle::minimum(s.closed_face())}else{110.};
+                    0|1 if dx!=0. || drag.held => {
                         let dir=if i==0 {-1.} else {1.};
-                        s.notch_width=(r.width+2.*dir*dx/r.scale).round().clamp(min,400.) as f64;
+                        let leverage=(1. - dir*r.offset as f32).max(0.25);
+                        let width=(r.width+2.*dir*dx/(r.scale*leverage)).round().clamp(MIN_WIDTH,MAX_WIDTH) as f64;
+                        if line {s.line_length=width;} else {s.notch_width=width;}
                     }
-                    2 if m.y!=r.y || s.notch_height>0. => s.notch_height=(r.height+(m.y-r.y)/r.scale).round().clamp(22.,44.) as f64,
-                    3 if !line && (m.y-r.y).abs()>dx.abs().max(2.) => s.notch_height=(r.height+(m.y-r.y)/r.scale).round().clamp(22.,44.) as f64,
+                    2 if line => {
+                        let h=r.height+(m.y-r.y)/r.scale;
+                        s.line_thickness=((h*2.).round()*0.5).clamp(MIN_LINE,MAX_LINE) as f64;
+                    }
+                    2|3 if i==2 || (!line && (m.y-r.y).abs()>dx.abs().max(2.)) => {
+                        s.notch_height=(r.height+(m.y-r.y)/r.scale).round().clamp(MIN_HEIGHT,MAX_HEIGHT) as f64;
+                    }
                     3 if r.travel>0. && dx!=0. => s.pos_x=(r.offset+2.*(dx/r.travel) as f64).clamp(-1.,1.),
                     _=>{}
                 }
             }
         }
-        self.changed |= original!=(s.pos_x,s.notch_width,s.notch_height);
+        self.changed |= original!=(s.pos_x,s.notch_width,s.notch_height,s.line_length,s.line_thickness);
         self.ui.push_zoom(scale, body.pos());
         let color = if line {self.th.accent} else {self.th.top};
-        let radius = size.h*0.5;
+        let radius = size.h.min(size.w)*0.5;
         let top = if sizes.style==ClosedStyle::Notch {0.} else {radius};
         self.ui.cv.fill_rrect4(body, [top,top,radius,radius],color.a(s.body_opacity.clamp(40,100) as f32 / 100.));
         if !line {
@@ -130,12 +140,16 @@ impl Form<'_, '_, '_> {
             }
         }
         self.ui.pop();
-        if self.page==IDLE_PAGE && s.idle_info() && s.closed_parts.len()>1 && shown.bottom()<b.y+46. {
-            self.ui.cv.text(&t("Drag readings to reorder"),rect(b.x+10.,b.y+52.,b.w-20.,16.),&self.th.text_dim(11.).center().middle().trim());
+        if shown.bottom()<b.y+102. {
+            let count = crate::idle::FIELDS.iter().filter(|(key, _)| s.idle_part(key)).count();
+            let hint = if s.idle_info() && crate::idle::visible_capacity(body, s.closed_face(), false) < count {
+                "Use Adjust to fit all readings"
+            } else if self.page == IDLE_PAGE && count > 1 { "Drag readings to reorder" } else { "Drag the edges to resize" };
+            self.ui.cv.text(&t(hint),rect(b.x+10.,b.bottom()-56.,b.w-20.,16.),&self.th.text_dim(11.).center().middle().trim());
         }
         let label = format!("{}  {:.0} × {:.1}     ·     {}  {:.0} × {:.0}",
             t("Closed"), size.w, size.h, t("Open"), EXPANDED.w * sizes.k, EXPANDED.h * sizes.k);
-        if self.page==IDLE_PAGE && !line {
+        if self.page==IDLE_PAGE && !line && (*self.order_open || (s.idle_info() && s.closed_parts.len()>1)) {
             let button=rect(b.right()-108.,b.bottom()-32.,99.,26.);
             if capsule(self.ui,self.th,id("idle.order"),button,&t(if *self.order_open {"Done"}else{"Edit order"}),Tone::Selected).clicked {
                 *self.order_open=!*self.order_open;

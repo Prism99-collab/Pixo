@@ -162,6 +162,17 @@ pub fn minimum(face: bool) -> f32 {
         110.
     }
 }
+pub fn adjust(s: &mut Settings) {
+    let count = FIELDS.iter().filter(|(key, _)| s.idle_part(key)).count();
+    let face = s.closed_face();
+    let two = count > capacity(crate::shape::MAX_WIDTH, face, false);
+    let per_row = if two { count.div_ceil(2) } else { count };
+    let columns = if face { per_row.next_multiple_of(2) } else { per_row };
+    let padding = if two { 40. } else { 24. } + if face { CENTER } else { 0. };
+    s.notch_width = (columns as f32 * CELL + padding).clamp(minimum(face), crate::shape::MAX_WIDTH) as f64;
+    s.notch_height = if two { 56. } else { 28. };
+}
+
 pub fn suggested(s: &Settings) -> f32 {
     let count = FIELDS.iter().filter(|(key, _)| s.idle_part(key)).count();
     let face = s.closed_face();
@@ -194,7 +205,36 @@ pub(crate) fn capacity(width: f32, face: bool, media: bool) -> usize {
     }
 }
 
+// Keep preview hit testing, rotation and painting on the same grid.
+// A second row needs more inset at the rounded ends of the capsule.
+fn grid(body: Rect, face: bool, media: bool) -> (usize, f32) {
+    if !media && body.h >= 55.9 {
+        let inset = (body.h * 0.17).max(10.);
+        let columns = capacity(body.w - inset * 2. + 0.1, face, false);
+        if columns > 0 { return (columns, inset); }
+    }
+    (capacity(body.w + 0.1, face, media), 0.)
+}
+
+pub(crate) fn visible_capacity(body: Rect, face: bool, media: bool) -> usize {
+    let (columns, inset) = grid(body, face, media);
+    if inset > 0. { columns * 2 } else { columns }
+}
+
 pub(crate) fn slot(body: Rect, face: bool, media: bool, i: usize, count: usize) -> Rect {
+    let (columns, inset) = grid(body, face, media);
+    if inset > 0. && count > columns {
+        let first = count.div_ceil(2);
+        let mut row = body.inset_xy(inset, 0.);
+        row.h *= 0.5;
+        if i < first { return row_slot(row, face, false, i, first); }
+        row.y += row.h;
+        return row_slot(row, face, false, i-first, count-first);
+    }
+    row_slot(body, face, media, i, count)
+}
+
+fn row_slot(body: Rect, face: bool, media: bool, i: usize, count: usize) -> Rect {
     let pad = if media { 42. } else { 10. };
     let (start, end, k, n) = if !face {
         (body.x + pad, body.right() - pad, i, count)
@@ -246,7 +286,7 @@ pub(crate) fn draw_layout(
         return;
     }
     let face = s.closed_face();
-    let cap = capacity(body.w + 0.1, face, media);
+    let cap = visible_capacity(body, face, media);
     if cap == 0 {
         return;
     }
@@ -384,8 +424,8 @@ pub(crate) fn draw_layout(
         } else {
             items[(offset + i - pinned) % len]
         };
-        let size = (s.idle_text_size.clamp(10, 14) as f32).min(body.h * 0.54);
-        let icon = (s.idle_icon_size.clamp(14, 22) as f32).min(body.h - 4.);
+        let size = (s.idle_text_size.clamp(10, 14) as f32).min(b.h * 0.54);
+        let icon = (s.idle_icon_size.clamp(14, 22) as f32).min(b.h - 4.);
         let text = th.number(size).middle().center();
         match item {
             Item::Clock | Item::Date => {
@@ -613,6 +653,28 @@ mod tests {
     }
 
     #[test]
+    fn adjust_fits_every_selection_without_rotation() {
+        for face in [true, false] {
+            for n in 1..=FIELDS.len() {
+                let mut s = Settings { hide_closed_face: !face, ..Default::default() };
+                s.closed_parts = FIELDS[..n].iter().map(|f| f.0.to_owned()).collect();
+                adjust(&mut s);
+                let size = Sizes::from(&s).idle;
+                let body = rect(0., 0., size.w, size.h);
+                assert!(visible_capacity(body, face, false) >= n);
+                for i in 0..n {
+                    let b = slot(body, face, false, i, n);
+                    assert!(b.w >= CELL && b.h >= 26. && b.x >= 0. && b.right() <= body.w);
+                    for j in 0..i {
+                        let prev = slot(body, face, false, j, n);
+                        assert!(prev.right() <= b.x || prev.bottom() <= b.y);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_modes_and_line_are_independent() {
         let mut s = Settings::default();
         s.closed_parts = FIELDS.iter().map(|f| f.0.to_owned()).collect();
@@ -621,7 +683,7 @@ mod tests {
             s.hide_closed_face = false;
             s.notch_width = 110.;
             let z = Sizes::from(&s);
-            assert_eq!(z.idle.w, 168.);
+            assert_eq!(z.idle.w, 110.);
             let bend = Bend {
                 parts_w: z.idle.w,
                 rest: true,

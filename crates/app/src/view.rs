@@ -181,7 +181,7 @@ impl View {
         let bend = Bend { parts_w: if settings.idle_info() {sizes.idle.w} else {0.}, ..Default::default() };
         let mode = base_style_mode(&sizes);
         let (t, _) = shape::target(mode, &sizes, &bend);
-        let island=Island::of(&settings.island_style,mode);
+        let island=shell_style(&settings, mode);
         let t=island.footprint(mode,&bend,t);
         let order = visible_order(&settings);
         if !order.contains(&settings.last_page) { settings.last_page = pages::HOME; }
@@ -292,7 +292,7 @@ impl View {
     // Split media silhouettes leave no continuous surface behind the readings.
     fn resting_style(&self) -> Island {
         if self.mode == Mode::Media && self.show_readings() { Island::Classic }
-        else { Island::of(&self.settings.island_style, self.mode) }
+        else { shell_style(&self.settings, self.mode) }
     }
 
     pub fn release_graphics(&mut self) {
@@ -391,11 +391,28 @@ impl View {
         }
     }
 
+    pub fn preview_dimensions(&mut self) {
+        let k = self.sizes.k;
+        self.sizes = Sizes::from(&self.settings);
+        self.sizes.k = k;
+        self.bend.parts_w = if self.settings.idle_info() { self.sizes.idle.w } else { 0. };
+        if matches!(self.mode, Mode::Slim | Mode::Idle) {
+            self.mode = base_style_mode(&self.sizes);
+            self.bend.rest = false;
+            self.bend.peek = false;
+            self.retarget();
+            let (t, _) = shape::target(self.mode, &self.sizes, &self.bend);
+            self.shape.snap(t);
+            self.float.snap(self.float.target);
+        }
+    }
+
     /// Settings changed: the theme, the sizes and the pages follow.
     pub fn apply_settings(&mut self) {
         self.theme_hour = local_now().hour;
         self.th = Theme::from_settings(&self.settings, self.theme_hour);
         self.sizes = Sizes::from(&self.settings);
+        if shape::custom_size(&self.settings) && self.mode.is_base() { self.bend.rest = false; }
         self.bend.parts_w = if self.settings.idle_info() { self.sizes.idle.w } else { 0. };
         self.fit_panel(self.display);
         self.order = visible_order(&self.settings);
@@ -1321,6 +1338,17 @@ fn rgb_of(c: [u8; 3]) -> Color {
     Color::rgba(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0)
 }
 
+// Decorative silhouettes have fixed footprints. Preserve the user's geometry
+// instead when the closed body is explicitly sized or carrying readings.
+fn shell_style(s: &Settings, mode: Mode) -> Island {
+    if (mode == Mode::Idle && (shape::custom_size(s) || s.idle_info()))
+        || (mode == Mode::Slim && s.closed_style == "line") {
+        Island::Classic
+    } else {
+        Island::of(&s.island_style, mode)
+    }
+}
+
 fn base_style_mode(z: &Sizes) -> Mode {
     if z.style == ClosedStyle::Line {
         Mode::Slim
@@ -2158,6 +2186,34 @@ mod tests {
             let current = v.shape.h.value;
             v.set_mode(Mode::Idle);
             assert_eq!(v.shape.h.value, current);
+        }
+    }
+
+    #[test]
+    fn custom_geometry_wins_over_auto_slim_and_fixed_silhouettes() {
+        for style in ["capsule", "notch", "line"] {
+            let mut s = Settings { closed_style: style.into(), hide_closed_face: true,
+                minimal_when_idle: true, slim_over_windows: true, hide_idle_info: true,
+                island_style: "mercury".into(), ..Default::default() };
+            assert_eq!(shape::resting_mode(&s, true), Mode::Slim);
+            s.notch_width = 44.;
+            s.notch_height = 44.;
+            s.line_length = 246.;
+            s.line_thickness = 7.5;
+            let mut v = View::new(s);
+            v.mode = Mode::Slim;
+            v.bend.rest = true;
+            v.preview_dimensions();
+            assert!(!v.bend.rest);
+            assert_eq!(v.mode, shape::resting_mode(&v.settings, true));
+            let expected = if style == "line" { (246.,7.5) } else { (44.,44.) };
+            assert_eq!((v.shape.w.value, v.shape.h.value), expected);
+            for over in [true, false] {
+                let mode = shape::resting_mode(&v.settings, over);
+                v.set_mode(Mode::Expanded);
+                v.set_mode(mode);
+                assert_eq!((v.shape.w.target, v.shape.h.target), expected);
+            }
         }
     }
 

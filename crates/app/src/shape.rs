@@ -63,6 +63,27 @@ pub struct Sizes {
     pub k: f32,
 }
 
+pub const MIN_WIDTH: f32 = 24.;
+pub const MAX_WIDTH: f32 = 512.;
+pub const MIN_HEIGHT: f32 = 22.;
+pub const MAX_HEIGHT: f32 = 96.;
+pub const MIN_LINE: f32 = 2.;
+pub const MAX_LINE: f32 = 16.;
+
+pub fn custom_size(s: &Settings) -> bool {
+    s.notch_width > 0. || s.notch_height > 0.
+}
+
+// Automatic slimming is for presets. A manual size is an explicit resting shape.
+pub fn resting_mode(s: &Settings, over_top: bool) -> Mode {
+    if s.closed_style == "line" || (!custom_size(s) && !s.idle_info()
+        && ((s.minimal_when_idle && !s.closed_face()) || (over_top && s.slim_over_windows))) {
+        Mode::Slim
+    } else {
+        Mode::Idle
+    }
+}
+
 impl Sizes {
     pub fn from(s: &Settings) -> Sizes {
         let (pw, ph) = match s.notch_size.as_str() {
@@ -72,13 +93,13 @@ impl Sizes {
             _ => (150.0, 26.0),
         };
         let line = s.closed_style == "line";
-        let min = if s.idle_info() { crate::idle::minimum(s.closed_face()) } else { 110. };
+        let min = MIN_WIDTH;
         let w = if s.notch_width > 0.0 { s.notch_width as f32 } else if s.idle_info() {
             let limit = match s.notch_size.as_str() { "small"=>168., "large"=>336., "xl"=>400., _=>280. };
             crate::idle::suggested(s).min(limit).max(pw)
         } else { pw }
-            .clamp(min, if line { 260. } else { 400. });
-        let h = if s.notch_height > 0.0 { s.notch_height as f32 } else { ph }.clamp(22.0, if line { 36. } else { 44. });
+            .clamp(min, if line { 260. } else { MAX_WIDTH });
+        let h = if s.notch_height > 0.0 { s.notch_height as f32 } else { ph }.clamp(MIN_HEIGHT, if line { 36. } else { MAX_HEIGHT });
         let style = match s.closed_style.as_str() {
             "notch" => ClosedStyle::Notch,
             "capsule" => ClosedStyle::Capsule,
@@ -96,7 +117,7 @@ impl Sizes {
         Sizes {
             style,
             idle: size(w, h),
-            slim: size((s.line_length as f32).clamp(60.0, 320.0), (s.line_thickness as f32).clamp(3.0, 8.0)),
+            slim: size((s.line_length as f32).clamp(MIN_WIDTH, MAX_WIDTH), (s.line_thickness as f32).clamp(MIN_LINE, MAX_LINE)),
             // the music and a live activity stay as much wider and taller than the notch as they always were
             media: size((252.0 + dw).clamp(190.0, 330.0).max(w), (30.0 + dh).clamp(26.0, 44.0)),
             activity: size((230.0 + dw).clamp(180.0, 310.0).max(w), (30.0 + dh).clamp(26.0, if line {40.} else {44.})),
@@ -271,7 +292,7 @@ mod tests {
         assert_eq!((z.media.w, z.media.h), (252.0, 30.0));
         assert_eq!(z.gap, 0.0);
         s.notch_width = 999.0;
-        assert_eq!(Sizes::from(&s).idle.w, 400.0);
+        assert_eq!(Sizes::from(&s).idle.w, MAX_WIDTH);
     }
 
     #[test]

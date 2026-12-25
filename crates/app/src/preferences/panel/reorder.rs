@@ -1,5 +1,5 @@
 use super::*;
-use crate::idle::{capacity, slot};
+use crate::idle::{visible_capacity, slot};
 use pixo_ui::Cursor;
 
 pub(super) fn selected(s: &Settings) -> Vec<(&'static str, &'static str)> {
@@ -26,6 +26,7 @@ pub(super) struct Preview {
 struct Drag {
     from: usize,
     press: f32,
+    press_y: f32,
     grab: f32,
     edge: i8,
     advance: f64,
@@ -46,7 +47,7 @@ impl Preview {
     ) -> bool {
         let mut order = selected(s);
         let face = s.closed_face();
-        let count = capacity(body.w + 0.1, face, false).min(order.len());
+        let count = visible_capacity(body, face, false).min(order.len());
         if count == 0 || order.len() < 2 {
             *self = Self::default();
             crate::idle::draw(ui, th, body, s, now, live, sample, None, false);
@@ -98,6 +99,7 @@ impl Preview {
                 self.drag = Some(Drag {
                     from: self.start + i,
                     press: mouse.x,
+                    press_y: mouse.y,
                     grab: mouse.x - cell(i).cx(),
                     edge: 0,
                     advance: 0.,
@@ -112,7 +114,7 @@ impl Preview {
         let mut lifted = None;
         let mut changed = false;
         if let Some(d) = self.drag.as_mut().filter(|d| d.from < order.len()) {
-            d.moved |= (mouse.x - d.press).abs() >= 4.;
+            d.moved |= (mouse.x - d.press).abs().max((mouse.y - d.press_y).abs()) >= 4.;
             if d.moved && limit.contains(mouse) && (r.held || r.clicked) {
                 let edge = if mouse.x < body.x + 16. && self.start > 0 {
                     -1
@@ -133,13 +135,11 @@ impl Preview {
                     ui.wake_in((d.advance - time).max(0.01));
                 }
                 let x = mouse.x - d.grab;
-                let dest = (0..count)
-                    .min_by(|&a, &b| {
-                        (cell(a).cx() - x)
-                            .abs()
-                            .total_cmp(&(cell(b).cx() - x).abs())
-                    })
-                    .unwrap();
+                let distance = |i| {
+                    let c = cell(i);
+                    ((c.cx() - x) / c.w).powi(2) + ((c.cy() - mouse.y) / c.h).powi(2)
+                };
+                let dest = (0..count).min_by(|&a, &b| distance(a).total_cmp(&distance(b))).unwrap();
                 let to = self.start + dest;
                 if r.clicked && d.from != to {
                     let item = order.remove(d.from);
@@ -173,7 +173,8 @@ impl Preview {
             }
             let b = cell(i);
             let x = ui.spring_fine(motion(index), b.cx(), 0.19, 0.96);
-            layout.push((index, b.offset(x - b.cx(), 0.)));
+            let y = ui.spring_fine(mix(motion(index), id("row")), b.cy(), 0.19, 0.96);
+            layout.push((index, b.offset(x - b.cx(), y - b.cy())));
         }
         crate::idle::draw_layout(
             ui,
