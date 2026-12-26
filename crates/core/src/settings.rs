@@ -83,8 +83,6 @@ pub const AUDIO_PAGE_ID: i32 = 20;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Settings {
-    // Always persist this field to distinguish pre-Audio profiles on upgrade.
-    pub audio_fx: AudioFx,
     pub minimal_when_idle: bool,
     pub eco_on_battery: bool,
     /// Seconds of animation, independent of pointer dwell and leave delays.
@@ -379,6 +377,8 @@ pub struct Settings {
     pub language: String,
     /// Control-center pages switched off in Preferences (1 System, 2 Tools, 3 Clipboard & Files, 4 Colors).
     pub hidden_pages: Vec<i32>,
+    // Always persist this field to distinguish pre-Audio profiles on upgrade.
+    pub audio_fx: AudioFx,
     /// The first-start hello was shown (a new install says where the notch is and how to open it).
     pub welcomed: bool,
 
@@ -1157,7 +1157,7 @@ mod tests {
         let out = serde_json::to_value(Settings::default()).unwrap();
         let mut ours: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
         // Pixo 3's own settings, which Pixo 2 never had
-        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys"].contains(k));
+        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys", "AudioFx"].contains(k));
         ours.sort();
         let mut theirs: Vec<&str> = CSHARP_NAMES.split(' ').collect();
         assert_eq!(theirs.len(), 241);
@@ -1406,6 +1406,13 @@ mod tests {
             match ours.get(name) {
                 // (the upgrades: the old neon names)
                 Some(_) if name == "Theme" || name == "Neon" => {}
+                Some(kept) if name == "HiddenPages" => {
+                    let mut expected = value.as_array().unwrap().clone();
+                    if !expected.contains(&json!(AUDIO_PAGE_ID)) {
+                        expected.push(json!(AUDIO_PAGE_ID));
+                    }
+                    assert_eq!(kept, &Value::Array(expected));
+                }
                 Some(kept) => assert!(same(kept, value), "{name} changed on the way through"),
                 None => unknown.push(name.as_str()),
             }
