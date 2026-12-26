@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.1/Pixo-Setup-3.6.1-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.1/Pixo-Setup-3.6.1-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.2/Pixo-Setup-3.6.2-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.2/Pixo-Setup-3.6.2-arm64.exe)**
 
-[What’s new in 3.6.1](https://github.com/Prism99-collab/Pixo/releases/tag/v3.6.1) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.6.2](https://github.com/Prism99-collab/Pixo/releases/tag/v3.6.2) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -23,13 +23,15 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 3. Open **… → Reorder** in the notch. Drag a page or tap it and then tap its new spot. Home stays first. Choose **Done** to return.
 4. Click the gear beside Search to open **Preferences**. In **Appearance → Idle**, choose what you want to see when the notch is closed. Drag a reading to move it or pull the edges to resize the preview. Choose **Adjust** to fit all your readings in one or two rows.
 
+5. In **Appearance → Themes**, scroll to **Background effects**. Try the live preview, adjust motion and lighting, or turn off **Show particles** for a quieter notch.
+
 **Updating from Pixo 3.0.3 or earlier?** Run this installer once over your existing copy. Your settings stay in place.
 
 **On 3.0.4 or later?** Pixo checks for updates at startup and tries again if you’re offline. Choose **Install and restart** and Pixo will download the installer, check its SHA-256 against GitHub’s release information and reopen with a short list of changes. Choose **Later** if you’re busy. To check manually or turn off startup checks, go to **Preferences → Updates**.
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.1/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.6.2/SHA256SUMS.txt).
 
 ## Inside the notch
 
