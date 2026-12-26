@@ -6,6 +6,7 @@ You can use Pixo without creating an account. This page explains what stays on y
 
 Pixo 3 stores your profile in `%APPDATA%\Pixo3`. The first time you open it, Pixo can copy settings, notes, reminders, chats, clipboard items and activity history from `%APPDATA%\Pixo`. Your Pixo 2 profile stays separate. Changes you make later don’t sync between versions.
 
+- **Audio** processes local files on your PC. When you start Live, Pixo processes the mix of every app on the playback device you select. Live does not use the microphone, save the stream or upload it.
 - **Home, Hardware and Music** read system status, active media, audio devices and available sensor data. Optional battery helpers can query supported wireless receivers.
 - **Desks** saves layout names, app paths, window classes, display positions and window sizes in your local profile.
 - **Search and Flow** can use file names, recent activity, app and window titles, notification text and information exposed through Windows accessibility. A reply goes through the destination app. Check the recipient and draft before sending.

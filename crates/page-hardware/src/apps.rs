@@ -26,6 +26,7 @@ impl State {
             match self.sort {
                 1 => b.gpu.total_cmp(&a.gpu),
                 2 => b.memory.cmp(&a.memory),
+                3 => io_total(b).cmp(&io_total(a)),
                 _ => b.cpu.total_cmp(&a.cpu),
             }
             .then_with(|| a.name.cmp(&b.name))
@@ -33,6 +34,10 @@ impl State {
         self.offset = self.offset.min(self.rows.len().saturating_sub(6));
     }
 }
+fn io_total(app: &App) -> Option<u64> {
+    app.io.map(|[r, w]| r.saturating_add(w))
+}
+
 impl HardwarePage {
     pub(super) fn apps_view(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
@@ -43,10 +48,10 @@ impl HardwarePage {
             (self.snap.memory.total > 0).then(|| self.snap.memory.percent()),
         ];
         let sort_bar = rect(r.x, r.y, 332., 27.);
-        let wheel = pixo_kit::wheel_selection(ui, id("hw.sort.tabs"), sort_bar, 3, st.sort);
+        let wheel = pixo_kit::wheel_selection(ui, id("hw.sort.tabs"), sort_bar, 4, st.sort);
         let tabs_motion = pixo_kit::TabStrip::new(th, id("hw.sort.tabs"), sort_bar, st.sort);
-        for (by, label) in ["CPU", "GPU", "RAM"].iter().enumerate() {
-            let rr = rect(r.x + by as f32 * 112., r.y, 108., 27.);
+        for (by, label) in ["CPU", "GPU", "RAM", "I/O"].iter().enumerate() {
+            let rr = rect(r.x + by as f32 * 84., r.y, 80., 27.);
             let b = ui.interact(mix(id("hw.sort"), by as u64), rr);
             let color = metric(th, by);
             if b.hovered {
@@ -56,25 +61,36 @@ impl HardwarePage {
             tabs_motion.draw_above_meter(ui, by, rr, color, hover);
             ui.cv.text(
                 label,
-                rect(rr.x + 6., rr.y, 34., 25.),
+                rect(rr.x + 5., rr.y, if by == 3 { 70. } else { 30. }, 25.),
                 &th.text(11.).middle().color(color),
             );
-            let value = totals[by].map_or_else(|| fmt::DASH.to_string(), |v| format!("{v:.0}%"));
-            ui.cv.text(
-                &value,
-                rect(rr.x + 42., rr.y, 59., 25.),
-                &th.number(13.).middle().right(),
-            );
-            draw::meter(
-                ui,
-                th,
-                mix(id("hw.total"), by as u64),
-                rect(rr.x + 4., rr.bottom() - 3., 100., 2.),
-                totals[by].map(|v| v / 100.),
-                color,
-                None,
-            );
-            ui.tip(&b, rr, &format!("{} · {}", t("Sort by"), label));
+            if by < 3 {
+                let value =
+                    totals[by].map_or_else(|| fmt::DASH.to_string(), |v| format!("{v:.0}%"));
+                ui.cv.text(
+                    &value,
+                    rect(rr.x + 35., rr.y, 41., 25.),
+                    &th.number(13.).middle().right(),
+                );
+                draw::meter(
+                    ui,
+                    th,
+                    mix(id("hw.total"), by as u64),
+                    rect(rr.x + 4., rr.bottom() - 3., 72., 2.),
+                    totals[by].map(|v| v / 100.),
+                    color,
+                    None,
+                );
+            } else {
+                ui.cv.text(
+                    "↕",
+                    rect(rr.right() - 24., rr.y, 16., 25.),
+                    &th.text(12.).middle().color(color),
+                );
+            }
+            if b.hovered {
+                ui.tip(&b, rr, &format!("{} · {}", t("Sort by"), label));
+            }
             if b.clicked || wheel == Some(by) {
                 st.sort = by;
                 ui.animate();
@@ -114,7 +130,25 @@ impl HardwarePage {
                     &format!("{} · {} {}", app.display, app.count, t("processes")),
                 );
             }
-            row(ui, th, &self.icons, app, rr, self.snap.gpu_load().is_some());
+            let share = match st.sort {
+                0 => app.cpu / 100.,
+                1 if totals[1].is_some() => app.gpu / 100.,
+                2 => app.memory as f32 / self.snap.memory.total.max(1) as f32,
+                3 => {
+                    io_total(app).unwrap_or(0) as f32
+                        / st.rows.first().and_then(io_total).unwrap_or(1).max(1) as f32
+                }
+                _ => 0.,
+            };
+            if share > 0. {
+                let width = (rr.w - 23.) * share.clamp(0., 1.);
+                ui.cv.fill_rrect(
+                    rect(rr.x + 23., rr.bottom() - 2., width, 2.),
+                    1.,
+                    metric(th, st.sort).a(0.75),
+                );
+            }
+            row(ui, th, &self.icons, app, rr, totals[1].is_some(), st.sort);
             let Some(path) = app
                 .path
                 .as_ref()
@@ -159,12 +193,18 @@ impl HardwarePage {
 pub(super) fn metric(th: &Theme, i: usize) -> pixo_ui::Color {
     use pixo_kit::sys;
     if th.is_neon() {
-        return pixo_kit::theme::NEON_CYAN;
+        // Keep identity stable across the rail, graphs, app rows and reports.
+        return [
+            pixo_kit::theme::NEON_CYAN,
+            pixo_ui::rgb(0xC59AFF),
+            pixo_ui::rgb(0x43EAC1),
+            pixo_ui::rgb(0xFFA769),
+        ][i];
     }
     if th.key == "mono" {
         return th.ink;
     }
-    th.c([sys::CYAN, sys::PURPLE, sys::TEAL][i])
+    th.c([sys::CYAN, sys::PURPLE, sys::TEAL, sys::ORANGE][i])
         .mix(th.ink, 0.20)
 }
 fn column(r: Rect, i: usize) -> Rect {
@@ -176,6 +216,16 @@ fn column(r: Rect, i: usize) -> Rect {
     }
 }
 pub(super) fn headings(ui: &mut Ui, th: &Theme, r: Rect, sort: usize) {
+    if sort == 3 {
+        for (i, key) in ["Read", "Write"].iter().enumerate() {
+            ui.cv.text(
+                &t(key),
+                io_column(r, i),
+                &th.text(10.).middle().right().color(metric(th, i + 2)),
+            );
+        }
+        return;
+    }
     for (i, key) in ["CPU", "GPU", "RAM"].iter().enumerate() {
         let text = if sort == i {
             format!("{key} ↓")
@@ -189,6 +239,9 @@ pub(super) fn headings(ui: &mut Ui, th: &Theme, r: Rect, sort: usize) {
         );
     }
 }
+fn io_column(r: Rect, i: usize) -> Rect {
+    rect(r.right() - 146. + 74. * i as f32, r.y, 72., r.h)
+}
 pub(super) fn row(
     ui: &mut Ui,
     th: &Theme,
@@ -196,6 +249,7 @@ pub(super) fn row(
     app: &App,
     r: Rect,
     gpu_known: bool,
+    sort: usize,
 ) {
     icons.draw(ui, th, app, rect(r.x + 1., r.cy() - 9., 18., 18.));
     let name = if app.display.is_empty() {
@@ -208,6 +262,24 @@ pub(super) fn row(
         rect(r.x + 24., r.y, r.w - 174., r.h),
         &th.text(11.).middle().trim(),
     );
+    if sort == 3 {
+        for i in 0..2 {
+            let rate = app
+                .io
+                .map_or_else(|| fmt::DASH.to_owned(), |io| fmt::speed_text(io[i] as f64));
+            ui.cv.text(
+                &rate,
+                io_column(r, i),
+                &th.text(10.5)
+                    .tabular()
+                    .middle()
+                    .right()
+                    .trim()
+                    .color(metric(th, i + 2)),
+            );
+        }
+        return;
+    }
     let values = [
         format!("{:.1}%", app.cpu),
         if gpu_known {
@@ -228,5 +300,15 @@ pub(super) fn row(
                 .color(metric(th, i))
                 .trim(),
         );
+    }
+}
+
+#[test]
+fn neon_metrics_keep_distinct_colors_before_a_warning() {
+    let theme = Theme::for_key("neon", 14);
+    for index in 0..4 {
+        for other in 0..index {
+            assert_ne!(metric(&theme, index), metric(&theme, other));
+        }
     }
 }

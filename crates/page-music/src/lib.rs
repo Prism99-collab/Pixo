@@ -6,7 +6,7 @@
 //!    forth, and the words come back to now by themselves (or with "Now"). Untimed lyrics scroll freely.
 //!  • Under them: the progress (click or drag to seek, the wheel steps, a click on the time shows what's left)
 //!    and the controls (shuffle and repeat when the app has them, the playing app's own volume). The player's
-//!    name: a click moves to the next player.
+//!    name: click to move on, scroll to switch or open the list by title.
 //!  • ⋯ holds the rest: the view, the text size, the sync nudge for this song, the cover as the page's
 //!    background, the sleep timer, the visualizer's style, copying the words, looking them up on the web, the
 //!    mixer (every app's own volume) and "what's this song?".
@@ -110,6 +110,8 @@ pub struct MusicPage {
     pub(crate) finder: Option<Finder>,
     pub(crate) demo: Option<Demo>,
 
+    // A chooser must target the same session even if Windows reorders it while open.
+    source_ids: Vec<u32>,
     // the cover
     pub(crate) art: Option<Image>,
     art_px: Option<(usize, usize, Vec<u8>)>,
@@ -194,6 +196,7 @@ impl MusicPage {
 
     fn bare(wake: Wake) -> MusicPage {
         MusicPage {
+            source_ids: Vec::new(),
             media: None,
             audio: None,
             wake,
@@ -451,6 +454,8 @@ impl MusicPage {
         ui.cv.push_fade(r, &mask);
         ui.cv.image(img, r, 0.0, settings.music_bg_clear.clamp(10, 100) as f32 / 100.0, Fit::Cover);
         ui.cv.fill_rect(r, Paint::vertical(&[stop(0.0, argb(0x70000000)), stop(1.0, argb(0xD8000000))]));
+        // Give the type a stable dark field even with a bright video frame.
+        ui.cv.fill_rect(r, Paint::horizontal(&[stop(0., black(0.04)), stop(0.36, black(0.28)), stop(1., black(0.56))]));
         ui.cv.pop();
         ui.cv.pop();
     }
@@ -786,7 +791,8 @@ impl MusicPage {
     // ───────────────────────────── the content ─────────────────────────────
 
     /// The player's name under the cover: a click moves to the next player; what was just done flashes here.
-    fn draw_source(&mut self, ui: &mut Ui, th: &Theme, snap: &Snapshot, r: Rect) {
+    fn draw_source(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, r: Rect) {
+        let th = cx.th;
         let st = TextStyle::new(11.0, th.label.fade(0.8)).font(th.font_body).trim().middle();
         if let Some((text, until)) = &self.flash {
             if ui.st.time < *until {
@@ -799,24 +805,45 @@ impl MusicPage {
         if !snap.has_session() {
             return;
         }
-        let name = snap.current_player().map(|p| p.app_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pixo_media::tidy::app_name(&snap.source_app));
-        let many = snap.players.len() > 1;
-        let text = if many { format!("{name}  ·  {}", snap.players.len()) } else { name };
-        if !many {
-            ui.cv.text(&text, r, &st);
-            return;
+        let name = snap.current_player().map(|p| p.app_name.as_str()).filter(|n| !n.is_empty()).unwrap_or("Media");
+        let active = snap.players.iter().position(|p| Some(p.id) == snap.current).unwrap_or(0);
+        let count = snap.players.len();
+        let key = id("music.source");
+        let hue = self.accent(th, snap).mix(th.ink, 0.4);
+        let right = if count > 1 { 45. } else { 0. };
+        let hit = rect(r.x, r.y, r.w - right, r.h);
+        let resp = ui.interact(key, hit);
+        let menu_key = id("music.sources");
+        let mut next = cx.menu.picked(menu_key).and_then(|i| self.source_ids.get(i)).copied();
+        if count > 1 {
+            let list = rect(hit.right(), r.y, right, r.h);
+            let arrow = ui.interact(menu_key, list);
+            if resp.hovered || arrow.hovered { ui.cursor(Cursor::Hand); }
+            ui.tip(&resp, hit, &t("Several players: click for the next one"));
+            ui.tip(&arrow, list, &t("Choose a player"));
+            if resp.clicked { next = Some(snap.players[(active + 1) % count].id); }
+            if let Some(i) = pixo_kit::wheel_selection(ui, key, r, count, active) {
+                next = Some(snap.players[i].id);
+            }
+            if arrow.clicked || resp.right_clicked {
+                self.source_ids.clear();
+                let items = snap.players.iter().map(|p| {
+                    self.source_ids.push(p.id);
+                    let name = if p.is_web { format!("{} · {}", p.app_id, p.app_name) } else { p.app_name.clone() };
+                    let text = if p.title.is_empty() { name } else { format!("{}   ·   {}", name, p.title) };
+                    pixo_kit::MenuItem::new(&text).checked(Some(p.id) == snap.current).glyph(if p.playing { "\u{E768}" } else { "\u{E769}" })
+                }).collect();
+                cx.menu.open(ui, menu_key, list, items);
+            }
+            ui.cv.fill_rrect(list, 5., hue.a(if arrow.hovered { 0.22 } else { 0.10 }));
+            ui.cv.text(&format!("{}/{}", active + 1, count), rect(list.x + 1., list.y, 31., list.h), &th.number(10.).middle().center().trim());
+            ui.cv.text("\u{E70D}", rect(list.right()-15., list.y, 14., list.h), &TextStyle::icon(9., hue));
         }
-        let w = ui.cv.measure(&text, &st, r.w).w.min(r.w);
-        let hit = rect(r.x, r.y, w, r.h);
-        let resp = ui.interact(id("music.source"), hit);
-        if resp.hovered {
-            ui.cursor(Cursor::Hand);
-        }
-        ui.tip(&resp, hit, &t("Several players: click for the next one"));
-        ui.cv.text(&text, r, &st.color(if resp.hovered { th.ink } else { th.label.fade(0.8) }));
-        if resp.clicked {
-            let at = snap.players.iter().position(|p| Some(p.id) == snap.current).unwrap_or(0);
-            let next = snap.players[(at + 1) % snap.players.len()].id;
+        let dot = pt(hit.x + 5., hit.cy());
+        if snap.playing { ui.cv.fill_circle(dot, 5., hue.a(0.14)); }
+        ui.cv.fill_circle(dot, 2.4, if snap.playing { hue } else { th.dim });
+        ui.cv.text(name, rect(hit.x+14., hit.y, hit.w-17., hit.h), &st.color(if resp.hovered { th.ink } else { hue }).semibold());
+        if let Some(next) = next.filter(|id| snap.players.iter().any(|p| p.id == *id) && snap.current != Some(*id)) {
             if let Some(m) = &self.media {
                 m.select(next);
             } else if let Some(d) = &mut self.demo {
@@ -919,7 +946,7 @@ impl MusicPage {
                 let col = rect(content.x, cover.bottom() + 7.0, 112.0, 18.0);
                 Self::hint_line(ui, "music.title", &title, col, &th.text(13.5).semibold().trim());
                 Self::hint_line(ui, "music.artist", artist, rect(col.x, col.bottom(), col.w, 16.0), &TextStyle::new(12.0, soft).font(th.font_body).trim());
-                self.draw_source(ui, th, snap, rect(col.x, col.bottom() + 18.0, col.w, 15.0));
+                self.draw_source(ui, cx, snap, rect(col.x, col.bottom() + 16., col.w, 18.));
                 self.draw_words(ui, cx, snap, rect(content.x + 128.0, content.y, content.w - 128.0, content.h), false);
             }
             View::Stage => {
@@ -932,27 +959,36 @@ impl MusicPage {
                 } else {
                     String::new()
                 };
-                ui.cv.text(&head, rect(content.x, content.y, content.w, 15.0), &st);
+                if snap.players.len()>1 {
+                    self.draw_source(ui,cx,snap,rect(content.x, content.y, 116., 16.));
+                    ui.cv.text(&head, rect(content.x+127., content.y, content.w-127.,15.), &st);
+                } else {
+                    ui.cv.text(&head, rect(content.x, content.y, content.w, 15.0), &st);
+                }
                 self.draw_words(ui, cx, snap, rect(content.x, content.y + 16.0, content.w, content.h - 16.0), true);
             }
             View::Cover | View::Disc => {
-                let top = content.y + 2.0;
-                let cover = rect(content.x, top, 126.0, 126.0);
+                let cover = rect(content.x, content.cy()-66., 132., 132.);
                 let disc = self.artwork(ui, cx, snap, cover, view);
-                self.draw_source(ui, th, snap, rect(content.x, cover.bottom() + 2.0, 126.0, 15.0));
-
-                // the song's names large, the album, then the line being sung (Cover) or the visualizer (Disc)
-                let info = rect(content.x + 142.0, content.y + 6.0, content.w - 142.0, content.h - 6.0);
-                let ts = th.text(17.0).semibold().wrap().line_height(22.0).max_lines(2).trim();
-                let th_h = ui.cv.measure(&title, &ts, info.w).h.clamp(22.0, 44.0);
-                let album = if has { snap.album.as_str() } else { "" };
+                let col = rect(content.x + 150., content.y + 4., content.w - 150., content.h-8.);
+                self.draw_source(ui, cx, snap, rect(col.x, col.y, col.w - 88., 20.));
+                if has {
+                    let state = if snap.playing { "Playing" } else { "Paused" };
+                    ui.cv.text(&t(state), rect(col.right()-81.,col.y,81.,20.), &th.text_dim(10.5).middle().right().trim());
+                }
+                let info = rect(col.x, col.y+25., col.w, col.h-25.);
+                let ts = th.text(17.5).semibold().wrap().line_height(20.0).max_lines(2).trim();
+                let th_h = ui.cv.measure(&title, &ts, info.w).h.clamp(20.0, 40.0);
+                let album = if has && snap.album != title && snap.album != artist { snap.album.as_str() } else { "" };
                 let line = match self.synced() {
                     Some(lines) if disc < 1. && cx.settings.lyrics_online && self.line >= 0 => lines.get(self.line as usize).map_or("", |l| l.text.as_str()),
                     _ => "",
                 };
                 let ls = TextStyle::new(12.5, self.words_ink(th, snap)).font(th.font_body).wrap().max_lines(2).trim();
-                let line_h = if line.is_empty() { 0.0 } else { ui.cv.measure(line, &ls, info.w).h.min(36.0).ceil() };
-                let viz_h = if disc > 0. && has { 44.0 } else { 0.0 };
+                let details = (if artist.is_empty() { 0. } else { 20. }) + (if album.is_empty() { 0. } else { 18. });
+                let space = (info.h - th_h - details - 7.).max(0.);
+                let line_h = if line.is_empty() { 0.0 } else { ui.cv.measure(line, &ls, info.w).h.min(36.0).ceil().min(space) };
+                let viz_h = if disc > 0. && has { space.min(39.) } else { 0.0 };
                 let mut total = th_h;
                 if !artist.is_empty() {
                     total += 3.0 + 17.0;
@@ -961,10 +997,10 @@ impl MusicPage {
                     total += 2.0 + 16.0;
                 }
                 if line_h > 0.0 {
-                    total += (10.0 + line_h) * (1. - disc);
+                    total += (7.0 + line_h) * (1. - disc);
                 }
                 if viz_h > 0.0 {
-                    total += (12.0 + viz_h) * disc;
+                    total += (7.0 + viz_h) * disc;
                 }
                 let mut y = info.cy() - total / 2.0;
                 Self::hint_line(ui, "music.title", &title, rect(info.x, y, info.w, th_h), &ts);
@@ -980,12 +1016,12 @@ impl MusicPage {
                 if line_h > 0.0 && disc < 0.5 {
                     let a = ui.tween_from(mix(mix(id("music.bigline"), self.ly_rev), self.line as u64), 0.0, 1.0, 0.26, 0.0, Ease::OutCubic);
                     ui.cv.push_alpha(a * (1. - disc * 2.));
-                    Self::hint_line(ui, "music.line.now", line, rect(info.x, y + 10.0, info.w, line_h), &ls);
+                    Self::hint_line(ui, "music.line.now", line, rect(info.x, y + 7.0, info.w, line_h), &ls);
                     ui.cv.pop();
                 }
                 if viz_h > 0.0 && disc > 0.5 {
                     ui.push_alpha(disc * 2. - 1.);
-                    self.draw_visualizer(ui, cx, snap, rect(info.x, y + 12.0, viz_h * wave::W / wave::H, viz_h));
+                    self.draw_visualizer(ui, cx, snap, rect(info.x, y + 7.0, info.w, viz_h));
                     ui.pop();
                 }
             }
@@ -1079,6 +1115,7 @@ impl MusicPage {
             ui.cursor(Cursor::Hand);
         }
         ui.tip(&resp, r, &t("Click: the next style"));
+        // One style owns the entire visualizer area, including its click target.
         wave::draw(&mut ui.cv, r, style, &levels, phase, th.is_neon(), a, b);
         if resp.clicked {
             self.next_wave(ui, cx);
@@ -1114,7 +1151,8 @@ impl MusicPage {
         }
         let mut v = if self.seeking { self.seek_v } else if total > 0.0 { self.playhead.fraction(snap, pos.as_secs_f64(), ui.st.time) } else { 0.0 };
         let live = snap.playing && cx.current && !ui.st.reduce_motion && total > 0.0;
-        let fill = Paint::Solid(self.accent(th, snap));
+        let accent = self.accent(th, snap).mix(th.ink,0.16);
+        let fill = Paint::horizontal(&[stop(0., accent), stop(1., accent.mix(th.accent,0.55))]);
         if total <= 0.0 {
             // no timeline (nothing playing, a live stream): no bar, rather than one stuck at its start
             self.seeking = false;
@@ -1181,7 +1219,8 @@ impl MusicPage {
         let hover = ui.feedback(mix(bid, 1), &resp, 0.78);
         ui.push_alpha(if on { 1.0 - 0.12 * hover } else { 0.3 });
         ui.push_zoom(k, r.center());
-        let (fill, ink) = if th.is_neon() { (th.tile_flat.mix(th.accent, 0.23), th.ink) } else { (th.ink, if th.ink.luma() > 0.5 { Color::BLACK } else { Color::WHITE }) };
+        let fill = if th.quiet { th.ink } else { th.accent.mix(th.ink, if th.is_neon() { 0.30 } else { 0.60 }) };
+        let ink = if fill.luma() > 0.52 { Color::BLACK } else { Color::WHITE };
         if th.is_neon() {
             ui.cv.fill_rrect(r.inset(1.), 8., fill);
             ui.cv.stroke_rrect(r.inset(1.5), 7.5, th.accent.mix(th.ink, 0.22).a(0.62), 1.);

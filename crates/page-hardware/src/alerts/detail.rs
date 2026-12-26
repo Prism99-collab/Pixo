@@ -12,7 +12,9 @@ pub(super) fn anonymized(e: &StrainEvent) -> StrainEvent {
         event.name = target.map_or("Reading", |t| t.name).into();
     }
     event.unit = target.map_or("", |t| t.unit).into();
-    event.at = time::parse_iso(&e.at).map(time::iso_utc).unwrap_or_default();
+    event.at = time::parse_iso(&e.at)
+        .map(time::iso_utc)
+        .unwrap_or_default();
     event.foreground = None;
     event.cpu_name = "CPU".into();
     if !matches!(
@@ -28,10 +30,13 @@ pub(super) fn anonymized(e: &StrainEvent) -> StrainEvent {
         .chain(&mut event.top_gpu)
         .chain(&mut event.top_memory)
     {
-        let idx = names.iter().position(|v| v == &app.name).unwrap_or_else(|| {
-            names.push(app.name.clone());
-            names.len() - 1
-        });
+        let idx = names
+            .iter()
+            .position(|v| v == &app.name)
+            .unwrap_or_else(|| {
+                names.push(app.name.clone());
+                names.len() - 1
+            });
         app.name = format!("App {}", idx + 1);
     }
     // The Windows collector supplies predefined summaries without raw event text.
@@ -113,7 +118,8 @@ impl Incident {
                 };
                 let age = end - at;
                 if (0..=60).contains(&age) {
-                    series[60 - age as usize] = METRICS.map(|key| sample.pick(key).filter(|v| v.is_finite()));
+                    series[60 - age as usize] =
+                        METRICS.map(|key| sample.pick(key).filter(|v| v.is_finite()));
                 }
             }
         }
@@ -160,7 +166,11 @@ impl Incident {
         let plot = rect(r.x + 48., r.y + 19., r.w - 159., height);
         let selected = if ui.contains_mouse(plot) {
             ui.cursor(Cursor::SizeWE);
-            self.nearest(((ui.mouse().x - plot.x) / plot.w * 60.).round().clamp(0., 60.) as usize)
+            self.nearest(
+                ((ui.mouse().x - plot.x) / plot.w * 60.)
+                    .round()
+                    .clamp(0., 60.) as usize,
+            )
         } else {
             60
         };
@@ -178,9 +188,13 @@ impl Incident {
         };
         let value_x = plot.right() + 5.;
         let dim = th.text_dim(10.).middle().trim();
+        ui.cv.text(
+            &t("Previous minute"),
+            rect(r.x, r.y, value_x - r.x, 17.),
+            &dim,
+        );
         ui.cv
-            .text(&t("Previous minute"), rect(r.x, r.y, value_x - r.x, 17.), &dim);
-        ui.cv.text(&label, rect(value_x, r.y, 60., 17.), &dim.right());
+            .text(&label, rect(value_x, r.y, 60., 17.), &dim.right());
         ui.cv
             .text(&t("Avg"), rect(value_x + 63., r.y, 43., 17.), &dim.right());
         draw::well(ui, th, rect(plot.x - 3., plot.y, plot.w + 6., plot.h));
@@ -201,15 +215,21 @@ impl Incident {
         );
         for (row, i) in rows.into_iter().enumerate() {
             let y = plot.y + row as f32 * 28.;
-            let color = [
-                palette.trace,
-                palette.warm,
-                palette.good,
-                palette.warm,
-                palette.hot,
-            ][i];
+            let base = if i < 3 {
+                crate::apps::metric(th, i)
+            } else {
+                palette.trace
+            };
+            let (warm, hot) = match i {
+                3 => (78., 88.),
+                4 => (80., 92.),
+                _ => (75., 90.),
+            };
+            let tint = |v: f64| draw::severity(base, v as f32, warm, hot);
+            let color = self.series[selected][i].map_or(th.dim, tint);
             let unit = if i < 3 { "%" } else { "°C" };
-            let format_value = |v: Option<f64>| v.map_or_else(|| "—".into(), |n| format!("{n:.0}{unit}"));
+            let format_value =
+                |v: Option<f64>| v.map_or_else(|| "—".into(), |n| format!("{n:.0}{unit}"));
             ui.cv.text(
                 NAMES[i],
                 rect(r.x, y, 44., 28.),
@@ -253,6 +273,7 @@ impl Incident {
                     continue;
                 };
                 let p = pt(x_at(second), y_at(value));
+                let color = tint(value);
                 if let Some((prior, point)) = previous {
                     if second - prior <= 6 {
                         ui.cv.line(point, p, color, &Stroke::round(1.45));
@@ -264,10 +285,16 @@ impl Incident {
             }
         }
         for (i, label) in [(0, "−60s"), (30, "−30s"), (60, "0s")] {
-            ui.cv
-                .text(label, rect(x_at(i) - 17., plot.bottom(), 34., 17.), &dim.center());
+            ui.cv.text(
+                label,
+                rect(x_at(i) - 17., plot.bottom(), 34., 17.),
+                &dim.center(),
+            );
         }
-        let hint = if self.series[..60].iter().all(|v| v.iter().all(Option::is_none)) {
+        let hint = if self.series[..60]
+            .iter()
+            .all(|v| v.iter().all(Option::is_none))
+        {
             "No earlier readings in this minute. — unavailable"
         } else if self.series[60].iter().all(Option::is_none) {
             "No reading at this second. Hover to inspect earlier samples."
@@ -306,7 +333,13 @@ pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, incident: &Incident) {
     } else if windows(e) {
         t(&e.name)
     } else {
-        format!("{}  {:.0}{}  ·  {}s", t(&e.name), e.value, e.unit, e.seconds)
+        format!(
+            "{}  {:.0}{}  ·  {}s",
+            t(&e.name),
+            e.value,
+            e.unit,
+            e.seconds
+        )
     };
     ui.cv.text(
         &title,
@@ -319,7 +352,11 @@ pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, incident: &Incident) {
         &th.text_dim(10.).middle().right().trim(),
     );
     y += 23.;
-    if incident.series.iter().all(|v| v.iter().all(Option::is_none)) {
+    if incident
+        .series
+        .iter()
+        .all(|v| v.iter().all(Option::is_none))
+    {
         line(
             ui,
             &mut y,
@@ -362,12 +399,30 @@ pub(super) fn show(ui: &mut Ui, th: &Theme, r: Rect, incident: &Incident) {
             } else {
                 String::new()
             };
-            line(
-                ui,
-                &mut y,
-                &format!("{}{}   ·   {}", app.name, count, value),
-                false,
+            let (share, index) = match metric {
+                "CPU" => (app.cpu as f32 / 100., 0),
+                "GPU" => (app.gpu as f32 / 100., 1),
+                _ => {
+                    let max = list.iter().map(|a| a.memory_mb as f32).fold(1., f32::max);
+                    (app.memory_mb as f32 / max, 2)
+                }
+            };
+            let color = crate::apps::metric(th, index);
+            ui.cv.text(
+                &format!("{}{count}", app.name),
+                rect(x, y, w - 85., 16.),
+                &th.text_dim(11.).trim(),
             );
+            ui.cv.text(
+                &value,
+                rect(x + w - 84., y, 84., 16.),
+                &th.number(11.).right().color(color),
+            );
+            ui.cv
+                .fill_rrect(rect(x, y + 17., w, 3.), 1.5, th.ink.a(0.09));
+            ui.cv
+                .fill_rrect(rect(x, y + 17., w * share.clamp(0., 1.), 3.), 1.5, color);
+            y += 26.;
         }
     }
     let mut details = vec![];

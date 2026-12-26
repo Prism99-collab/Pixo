@@ -95,6 +95,8 @@ pub fn ghz(mhz: f32) -> String {
 
 /// An app's memory: "812 MB", "1.4 GB".
 pub fn app_memory(bytes: u64) -> String {
+    if bytes == 0 { return DASH.into(); }
+    if bytes < 1 << 20 { return "<1 MB".into(); }
     let mb = bytes >> 20;
     if mb >= 1024 {
         format!("{:.1} GB", mb as f64 / 1024.0)

@@ -158,3 +158,29 @@ BatteryHub and HeadsetControl run as separate programs. The installer includes t
 Optional tools such as yt-dlp, FFmpeg, QuickJS and whisper.cpp have their own licenses. Windows supplies system fonts and icons. Pixo uses Inno Setup for packaging.
 
 See the [Pixo 2 notices](https://github.com/Prism99-collab/Pixo/blob/v2.4.0/THIRD-PARTY-NOTICES.md) for the earlier Windows desktop app.
+
+## Wublet DSP and WASAPI routing
+
+Adapted from https://github.com/theonlyasdk/wublet at 482bf35a3bf28c57f64f6984e349e4d1d667a3a9.
+
+MIT License
+
+Copyright (c) 2026 ASDK
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

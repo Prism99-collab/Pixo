@@ -248,7 +248,7 @@ impl View {
     pub fn drop_destination(&self) -> Option<usize> {
         if self.update_sheet.is_some() || !self.shown || self.settings.locked || self.mode == Mode::Game { return None; }
         if self.mode == Mode::Expanded && !self.launcher
-            && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD)
+            && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD | pages::AUDIO)
         {
             return self.order.contains(&self.page).then_some(self.page);
         }

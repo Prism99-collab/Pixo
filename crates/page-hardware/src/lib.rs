@@ -93,22 +93,25 @@ pub(crate) struct Hist {
     pub up: Series,
     /// Watts in or out of the battery (unsigned).
     pub watts: Series,
+    pub thermal: Series,
 }
 
 impl Hist {
     /// One reading more on every trace.
     fn push(&mut self, s: &pixo_hw::monitor::Trend) {
         let ms = s.ms;
-        if let Some(v) = s.cpu { self.cpu.push_at(ms, v); }
-        if let Some(v) = s.ram { self.mem.push_at(ms, v); }
-        if let Some(v) = s.cards.iter().filter_map(|g| g.1).reduce(f32::max) {
-            self.gpu.push_at(ms, v);
-        }
+        let update = |series: &mut Series, value: Option<f32>| {
+            if let Some(v) = value { series.push_at(ms, v); } else { series.clear(); }
+        };
+        update(&mut self.cpu, s.cpu);
+        update(&mut self.mem, s.ram);
+        update(&mut self.thermal, s.thermal);
+        update(&mut self.gpu, s.cards.iter().filter_map(|g| g.1).reduce(f32::max));
         self.cards.retain(|luid, _| s.cards.iter().any(|g| g.0 == *luid));
         for &(id, load, temp) in &s.cards {
             let (loads, temps) = self.cards.entry(id).or_default();
-            if let Some(v) = load { loads.push_at(ms, v); }
-            if let Some(v) = temp { temps.push_at(ms, v); }
+            update(loads, load);
+            update(temps, temp);
         }
         if let Some((down, up)) = s.network {
             self.down.push_at(ms, down);
@@ -123,7 +126,7 @@ impl Hist {
     /// Other instruments may be changing, but only a visible moving trace needs frames.
     fn moving(&self, view: View) -> bool {
         match view {
-            View::Overview => !self.cpu.still() || !self.mem.still() || !self.gpu.still() || !self.down.still() || !self.up.still(),
+            View::Overview => !self.thermal.still() || !self.cpu.still() || !self.mem.still() || !self.gpu.still() || !self.down.still() || !self.up.still(),
             View::Cpu => !self.cpu.still(),
             View::Gpu => self.cards.values().any(|(load, temp)| !load.still() || !temp.still()),
             View::Memory => !self.mem.still(),
@@ -155,6 +158,7 @@ pub struct HardwarePage {
     /// When the newest reading started gliding in.
     glide_at: f64,
     hist: Hist,
+    network_range: usize,
     /// A battery was seen once: its view stays on the rail even between readings.
     had_battery: bool,
     apps: apps::State,
@@ -180,7 +184,7 @@ impl HardwarePage {
     }
 
     fn build(monitor: Option<Arc<Monitor>>, wake: Wake, snap: Snapshot, chip: Chip, log: LogSource) -> Self {
-        HardwarePage { monitor, wake, view: View::Overview, editing: false, icons: Default::default(), snap, chip, seen_seq: 0, pushed_at: 0, glide_at: -10.0, hist: Hist::default(), had_battery: false, apps: apps::State::default(), alerts: alerts::State::default(), log }
+        HardwarePage { monitor, wake, view: View::Overview, editing: false, icons: Default::default(), snap, chip, seen_seq: 0, pushed_at: 0, glide_at: -10.0, hist: Hist::default(), network_range: 2, had_battery: false, apps: apps::State::default(), alerts: alerts::State::default(), log }
     }
 
     /// The overload log the page shows. The shell's strain watch adds its warnings here. `None` on sample data.
@@ -222,9 +226,9 @@ impl HardwarePage {
         self.alerts = alerts::State::default();
     }
 
-    /// Sorts the apps view (0 CPU, 1 GPU, 2 memory).
+    /// Sorts the apps view (0 CPU, 1 GPU, 2 memory, 3 I/O).
     pub fn sort_apps(&mut self, by: usize) {
-        self.apps.sort = by.min(2);
+        self.apps.sort = by.min(3);
         self.apps.reorder();
     }
 
@@ -252,8 +256,8 @@ impl HardwarePage {
         self.had_battery |= s.battery.is_some();
         if s.apps_seq != self.snap.apps_seq {
             self.apps.fresh(&s.apps, &self.wake);
-            self.apps.ready = !s.apps.is_empty();
         }
+        self.apps.ready = s.apps_ready;
         self.snap = s;
     }
 
@@ -294,8 +298,20 @@ impl HardwarePage {
             let resp = ui.interact(mix(rid, i as u64), row);
             let on = *v == self.view;
             if !on {
-                ui.cv.fill_rrect(row.inset_xy(0., 1.), 4., th.ink.a(if resp.hovered { 0.12 } else { 0.045 }));
+                ui.cv.fill_rrect(row.inset_xy(0., 1.), 4., th.ink.a(if resp.hovered { 0.10 } else { 0. }));
                 if resp.hovered { ui.cursor(Cursor::Hand); }
+            }
+            // A quiet baseline shows load even while looking at another instrument.
+            let metric = match v {
+                View::Cpu => self.snap.cpu.map(|n| (0, n)),
+                View::Gpu => self.snap.gpu_load().map(|n| (1, n)),
+                View::Memory if self.snap.memory.total > 0 => Some((2, self.snap.memory.percent())),
+                _ => None,
+            };
+            if let Some((index, n)) = metric {
+                let width = (row.w - 17.) * (n / 100.).clamp(0., 1.);
+                let color = draw::severity(apps::metric(th, index), n, 75., 90.);
+                ui.cv.fill_rrect(rect(row.x + 9., row.bottom()-2., width, 1.5), 0.75, color);
             }
             let mut st = th.text(11.0).middle().trim();
             st.color = if on && th.is_neon() { NEON_YELLOW } else if on || resp.hovered { th.ink } else { th.dim };
@@ -410,6 +426,28 @@ impl Page for HardwarePage {
 }
 
 #[test]
+fn network_keeps_five_minutes_through_collapse_and_resets_on_adapter_change() {
+    use pixo_hw::monitor::{Trend, CHART_MS};
+    let (mut snap, _, _) = sample::make(Sample::Idle);
+    let mut hist = Hist::default();
+    hist.push(&Trend::from_snapshot(&snap, 0));
+    snap.level = Level::Light;
+    for ms in (2500..CHART_MS).step_by(2500) {
+        snap.net.down_bps = if ms == 2500 { 8_000_000. } else { 500. };
+        snap.net.up_bps = 75.;
+        hist.push(&Trend::from_snapshot(&snap, ms));
+    }
+    snap.level = Level::Full;
+    hist.push(&Trend::from_snapshot(&snap, CHART_MS));
+    assert_eq!(hist.down.peak_in(CHART_MS), 8_000_000.);
+    assert_eq!(hist.up.peak_in(CHART_MS), 320_000.);
+    assert_eq!(hist.down.peak_in(60_000), 500.);
+    snap.net.ready = false;
+    hist.push(&Trend::from_snapshot(&snap, CHART_MS + 400));
+    assert!(hist.down.is_empty() && hist.up.is_empty());
+}
+
+#[test]
 fn battery_shortcut_works_before_first_sample_and_exits_layout() {
     let mut p = HardwarePage::sample(Sample::Busy);
     p.had_battery = false;
@@ -426,4 +464,20 @@ fn reopen_keeps_overlay_settings() {
     p.set_view(View::Overlay);
     p.hidden();
     assert!(p.view == View::Overlay);
+}
+
+#[test]
+fn missing_readings_end_the_trace() {
+    let (mut snap, _, _) = sample::make(Sample::Busy);
+    let mut hist = Hist::default();
+    hist.push(&pixo_hw::monitor::Trend::from_snapshot(&snap, 400));
+    assert!(!hist.cpu.is_empty() && !hist.gpu.is_empty() && !hist.mem.is_empty());
+    snap.cpu = None;
+    snap.memory.total = 0;
+    snap.gpus[0].load = None;
+    snap.gpus[0].temp_c = None;
+    snap.thermal_zone = None;
+    hist.push(&pixo_hw::monitor::Trend::from_snapshot(&snap, 800));
+    assert!(hist.cpu.is_empty() && hist.mem.is_empty() && hist.gpu.is_empty() && hist.thermal.is_empty());
+    assert!(hist.cards.values().all(|(l,t)| l.is_empty() && t.is_empty()));
 }

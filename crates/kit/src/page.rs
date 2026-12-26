@@ -33,11 +33,12 @@ pub mod pages {
     pub const SALAT: usize = 17;
     pub const CLEANUP: usize = 18;
     pub const DESKS: usize = 19;
-    pub const COUNT: usize = 20;
+    pub const AUDIO: usize = pixo_core::settings::AUDIO_PAGE_ID as usize;
+    pub const COUNT: usize = 21;
 
-    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup", "Desks"];
-    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}", "\u{E8A9}"];
-    pub const DEFAULT_ORDER: [usize; COUNT] = [0, 13, 7, DESKS, 8, 15, 6, 1, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
+    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup", "Desks", "Audio"];
+    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}", "\u{E8A9}", "\u{E9E9}"];
+    pub const DEFAULT_ORDER: [usize; COUNT] = [0, MUSIC, AUDIO, 7, DESKS, 8, 15, 6, 1, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
 
     /// The saved order made whole: every page once, unknown numbers dropped, new pages in their default place.
     pub fn order(saved: &[i32]) -> Vec<usize> {

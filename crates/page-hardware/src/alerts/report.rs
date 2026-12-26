@@ -12,6 +12,7 @@ pub(super) enum Navigation {
 pub(super) struct Report {
     events: Vec<StrainEvent>,
     loads: [Option<f32>; 3],
+    plots: Vec<[Option<f32>; 61]>,
     stamp: i64,
     feedback: Option<(bool, f64)>,
 }
@@ -33,10 +34,11 @@ const LABELS: [&str; 3] = ["CPU", "GPU", "RAM"];
 
 fn readings(ui: &mut Ui, th: &Theme, r: Rect, values: [Option<f32>; 3]) {
     let width = (r.w - 12.) / 3.;
-    let palette = draw::pal(th);
     for (i, v) in values.into_iter().enumerate() {
         let b = rect(r.x + i as f32 * (width + 6.), r.y, width, 52.);
-        let color = [palette.trace, palette.warm, palette.good][i];
+        let color = v.map_or(th.dim, |n| {
+            draw::severity(crate::apps::metric(th, i), n, 75., 90.)
+        });
         draw::well(ui, th, b);
         ui.cv.text(
             LABELS[i],
@@ -81,11 +83,33 @@ pub(super) fn empty_log(ui: &mut Ui, th: &Theme, r: Rect, snap: &Snapshot) {
     readings(ui, th, rect(x, y + 96., r.w - 4., 52.), loads(snap));
 }
 
+// Keep missing seconds empty. A Windows incident has no single load metric.
+fn event_plot(e: &StrainEvent) -> [Option<f32>; 61] {
+    let mut data = [None; 61];
+    let Some(end) = time::parse_iso(&e.at) else {
+        return data;
+    };
+    for sample in e.before.iter().chain(std::iter::once(&e.now)) {
+        let Some(at) = time::parse_iso(&sample.at) else {
+            continue;
+        };
+        let age = end - at;
+        if (0..=60).contains(&age) {
+            data[60 - age as usize] = sample
+                .pick(&e.key)
+                .filter(|v| v.is_finite())
+                .map(|v| v as f32);
+        }
+    }
+    data
+}
+
 impl Report {
     pub(super) fn new(events: &[StrainEvent], snap: &Snapshot) -> Self {
         Self {
             events: events.iter().map(detail::anonymized).collect(),
             loads: loads(snap),
+            plots: events.iter().map(event_plot).collect(),
             stamp: time::now_unix(),
             feedback: None,
         }
@@ -156,15 +180,15 @@ impl Report {
             rect(x + w - 110., y, 110., 24.),
             &th.text_dim(11.).middle().right(),
         );
-        y += 29.;
+        y += 24.;
         readings(ui, th, rect(x, y, w, 52.), self.loads);
-        y += 60.;
+        y += 54.;
         ui.cv.text(
             &format!("{}   ·   {}", t("Incidents"), self.events.len()),
             rect(x, y, w, 21.),
             &th.text(12.).semibold().middle(),
         );
-        y += 24.;
+        y += 19.;
         if self.events.is_empty() {
             ui.cv.text(&t("No incidents recorded. When a limit is crossed, the timeline and likely causes will appear here."),rect(x,y,w,54.),&th.text_dim(11.).wrap());
             y += 54.;
@@ -194,21 +218,71 @@ impl Report {
                 rect(x + w - 106., row.y + 4., 96., 18.),
                 &th.text_dim(10.).middle().right().trim(),
             );
-            let cause = e
-                .causes
-                .first()
-                .cloned()
-                .unwrap_or_else(|| if detail::windows(e) { t("Windows event") } else { format!("{}  {:.0}{}", t("Limit"), e.line, e.unit) });
-            ui.cv.text(
-                &cause,
-                rect(x + 10., row.y + 23., w - 20., 17.),
-                &th.text_dim(11.).trim(),
-            );
-            ui.cv.text(
-                &t("Timeline and causes  ›"),
-                rect(x + 10., row.y + 40., w - 20., 16.),
-                &th.text(10.).color(th.accent).trim(),
-            );
+            let plot = &self.plots[i];
+            if plot.iter().flatten().count() >= 2 {
+                let bar = rect(x + 10., row.y + 27., w - 94., 24.);
+                let max = if e.unit == "%" { 100. } else { 120. };
+                let limit = (e.line as f32).clamp(0., max);
+                let progress = ui.tween_from(
+                    mix(id("hw.report.reveal"), i as u64),
+                    0.,
+                    1.,
+                    0.22,
+                    0.,
+                    Ease::OutCubic,
+                );
+                if limit > 0. {
+                    ui.cv.fill_rect(
+                        rect(bar.x, bar.bottom() - bar.h * limit / max, bar.w, 1.),
+                        th.ink.a(0.22),
+                    );
+                }
+                for (j, value) in plot.iter().enumerate() {
+                    let Some(v) = value else { continue };
+                    let h = (bar.h * (v / max).clamp(0., 1.) * progress).max(1.);
+                    let color = if limit > 0. && *v >= limit {
+                        draw::pal(th).hot
+                    } else {
+                        th.accent
+                    };
+                    ui.cv.fill_rrect(
+                        rect(
+                            bar.x + j as f32 * bar.w / 61.,
+                            bar.bottom() - h,
+                            bar.w / 61. - 1.,
+                            h,
+                        ),
+                        1.,
+                        color,
+                    );
+                }
+                ui.cv.text(
+                    "−60s  ›",
+                    rect(bar.right() + 3., bar.y, 64., bar.h),
+                    &th.text_dim(11.).right().middle(),
+                );
+            } else {
+                let cause = e.causes.first().cloned().unwrap_or_else(|| {
+                    if detail::windows(e) {
+                        t("Windows event")
+                    } else {
+                        format!("{}  {:.0}{}", t("Limit"), e.line, e.unit)
+                    }
+                });
+                ui.cv.text(
+                    &cause,
+                    rect(x + 10., row.y + 26., w - 40., 22.),
+                    &th.text_dim(11.).middle().trim(),
+                );
+                ui.cv.text(
+                    "›",
+                    rect(x + w - 27., row.y + 26., 16., 22.),
+                    &th.text(14.).middle().color(th.accent),
+                );
+            }
+            if hit.hovered {
+                ui.tip(&hit, row, &t("Timeline and causes  ›"));
+            }
             if hit.clicked {
                 result = Navigation::Inspect(Box::new(e.clone()));
                 ui.animate();
@@ -233,12 +307,15 @@ fn inline_report_round_trip() {
         at: time::iso_utc(at),
         name: "CPU".into(),
         unit: "%".into(),
-        before: (1..=12).rev().map(|i| pixo_hw::strain::StrainSample {
-            at: time::iso_utc(at - 5 * i),
-            cpu: (98 - 5 * i) as f64,
-            ram: 50.,
-            ..Default::default()
-        }).collect(),
+        before: (1..=12)
+            .rev()
+            .map(|i| pixo_hw::strain::StrainSample {
+                at: time::iso_utc(at - 5 * i),
+                cpu: (98 - 5 * i) as f64,
+                ram: 50.,
+                ..Default::default()
+            })
+            .collect(),
         value: 94.,
         line: 90.,
         seconds: 8,
@@ -253,11 +330,16 @@ fn inline_report_round_trip() {
     let mut cmds = vec![];
     let mut menu = Default::default();
     for (n, (x, y)) in [
-        (204., 12.), (90., 170.), (290., 12.), (290., 12.), // anonymized report and back
-        (100., 43.), (129., 82.), (290., 12.), // log row, chart inspection, back
+        (204., 12.),
+        (90., 170.),
+        (290., 12.),
+        (290., 12.), // anonymized report and back
+        (100., 43.),
+        (129., 82.),
+        (290., 12.), // log row, chart inspection, back
     ]
-        .into_iter()
-        .enumerate()
+    .into_iter()
+    .enumerate()
     {
         input.mouse = pixo_ui::pt(x, y);
         for i in 0..3 {

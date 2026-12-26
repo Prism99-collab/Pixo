@@ -60,11 +60,31 @@ impl Particles {
     }
 }
 
+/// Output effects. A live connection is always started explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioFx {
+    pub bands: [i8; 10],
+    pub bass: i8,
+    pub treble: i8,
+    pub pitch: i8,
+    pub gain: i8,
+    pub balance: i8,
+    pub width_delta: i8,
+    pub effects: [i8; 6],
+    pub bypass: bool,
+    pub manual_gain: bool,
+}
+/// Stable page ID shared with the navigation layer.
+pub const AUDIO_PAGE_ID: i32 = 20;
+
 /// User preferences. Fields missing from the file take their default; fields the file has and Pixo doesn't know are
 /// ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Settings {
+    // Always persist this field to distinguish pre-Audio profiles on upgrade.
+    pub audio_fx: AudioFx,
     pub minimal_when_idle: bool,
     pub eco_on_battery: bool,
     /// Seconds of animation, independent of pointer dwell and leave delays.
@@ -572,6 +592,7 @@ impl Default for Settings {
             eco_on_battery: false,
             notch_open_seconds: 0.35,
             notch_close_seconds: 0.25,
+            audio_fx: AudioFx::default(),
             page_order: Vec::new(),
             last_page: 0,
             pinned_pages: None,
@@ -736,7 +757,7 @@ impl Default for Settings {
             color_panel: None,
             color_pills: None,
             language: "en".into(),
-            hidden_pages: Vec::new(),
+            hidden_pages: vec![AUDIO_PAGE_ID],
             welcomed: false,
             smart_battery_drain: true,
             smart_charge_reminder: true,
@@ -949,7 +970,12 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
     let mut json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     // (a null where a value is expected: that setting's default, not the whole file thrown away)
     json.as_object_mut()?.retain(|_, value| !value.is_null());
-    Some(upgrade(serde_json::from_value(json).ok()?))
+    let predates_audio = json.get("AudioFx").is_none();
+    let mut settings: Settings = serde_json::from_value(json).ok()?;
+    if predates_audio && !settings.hidden_pages.contains(&AUDIO_PAGE_ID) {
+        settings.hidden_pages.push(AUDIO_PAGE_ID);
+    }
+    Some(upgrade(settings))
 }
 
 /// Settings saved by older versions, in today's words (the neon theme had another name before 1.8.1).
@@ -1022,6 +1048,15 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
+    #[test]
+    fn audio_is_opt_in_and_stays_enabled_after_restart() {
+        assert!(Settings::default().hidden_pages.contains(&AUDIO_PAGE_ID));
+        let mut s = parse(br#"{"HiddenPages":[4]}"#).unwrap();
+        assert_eq!(s.hidden_pages, [4, AUDIO_PAGE_ID]);
+        s.hidden_pages.retain(|id| *id != AUDIO_PAGE_ID);
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap().hidden_pages, [4]);
+    }
+
     /// Every property of Pixo 2's Settings.cs, in its order.
     const CSHARP_NAMES: &str = "MinimalWhenIdle EcoOnBattery PageOrder PinnedPages ShowAllPageIcons PageSlide NotchSize BodyOpacity ClosedStyle NotchWidth NotchHeight EdgeGap LineLength LineThickness DisplayTarget PosX LineGap LineProgress PanelSize NotchFont TextSharpness MusicView MusicSize MusicCoverBg MusicBgBlur MusicBgClear LyricsOnline MusicRemaining MusicSeekStep ClosedParts ClosedPartOrder HideFromCapture ScriptNotices TerminalFolder TerminalHistory NotificationAlerts AlertSound DeviceHub SearchPageAi SearchPageNotes FaceHelloDay ChatsCleared CalmAlerts CheckUpdates UpdateNotified PhoneOn PhoneFolder PhoneOpen PhoneCopyText PhoneOpenLinks PhoneShowAddress ShowBatteryTile ShowWifiName PhoneNotify PhoneStopAfter PhoneKeepCode PhoneToken PhonePort ToolboxSaveTo ToolboxFolder ToolboxThen ToolboxCopyText ToolboxPictureQuality ToolboxVideoQuality ToolboxGifSeconds ToolboxGifFps ToolboxGifWidth ToolboxOfferCopied ToolboxShowRecent ToolboxKeep ToolboxRecent ToolboxInDrop AlertSame AlertSeconds FaceHints QuietApps ClipboardAlerts ClipHistoryOn ClipKeepTexts NotifKeepDays SnoozeHours SystemAlerts AppLaunchAlerts ShowMediaActivity AnimatedVisualizer MusicWave IslandStyle HoverToOpen HideInFullscreen GameStats SlimOverWindows StartWithWindows KeepRunning ShelfDrop Locked Neon Theme SettingsLook HoverHints DlFolder DlKind DlPage DlLargeImages DlQuality DlAudio DlAtOnce DlNotify DlThen DlPlaylist TimerFocusMin TimerBreakMin TimerLongBreakMin TimerRounds TimerAutoNext TempUnit WindUnit StrainWarnings StrainCpu StrainGpu StrainRam StrainGpuTemp StrainCpuTemp StrainCpuLine StrainGpuLine StrainRamLine StrainGpuTempLine StrainCpuTempLine FpsCpu FpsGpu FpsCpuTemp FpsGpuTemp FpsCpuColor FpsGpuColor FpsScale ColorAccent ColorGlow ColorEdge ColorClock ColorPanel ColorPills Language HiddenPages Welcomed SmartBatteryDrain SmartChargeReminder SmartConnection SmartDownloads SmartBreaks BreakMinutes MeetingMode Companion CompanionInCalls NotchFace FaceCompanion CompanionLike FaceOutfit CompactWhenResting IslandLook TypingSounds TuckPills FaceSounds UiSounds SoundKit FaceVoice UiVolume FaceVolume TypingVolume SoundsOff FaceTips FaceTipsSeen FpsHiddenTips CompanionSize LastDownloadsNag CallsOpenOnCall CallShortcuts CallButtons CallPauseMusic CallQuietOthers CallQuietLevel CallFocus MutedTalkWarning PresenterHidesIcons CallHistory CallReplies RecentHidden SearchHotkey SearchTypeToOpen SearchButton SearchFrequent SearchRecent SearchTry SearchHiddenApps SearchWholePc SearchInsideFiles SearchWindows SearchClipboard SearchCommands SearchLearn SearchEngine SearchAssistant AiDayBudget AiMonthBudget AiDayAlert AiMonthAlert AiChat WorkRecentHidden WorkPaused AiModel AiTools AiWeb AiHistory AiContinue AiStyle AiCreativity AiInstructions AiChatExtra AiPopBounds AiPopTopmost AiConfirm AiAsk AiVoice AiVoiceEngine AiVoiceModel AiVoiceDoubleCheck AiVoiceAutoMoved AiVoiceLastLang AiVoiceLanguage AiVoiceLangMoved AiVoiceSend AiVoiceSendMoved AiSpeak AiVoiceId AiVoiceRate AiImageModel AiSearchEngine AiProvider AiGeminiModel AiMemory AiAlerts AiGroqAsked AiKeepDays";
 
@@ -1088,7 +1123,7 @@ mod tests {
         assert!(s.neon && !s.legacy_neon, "the old name of the neon switch");
         assert_eq!(s.theme, "neon", "the old name of the neon theme");
         assert_eq!((s.fps_cpu_color.as_deref(), s.fps_gpu_color.as_deref(), s.color_accent.as_deref()), (Some("#FF8800"), None, None));
-        assert_eq!((s.language.as_str(), s.hidden_pages.as_slice(), s.call_replies.len()), ("fr", &[4][..], 1));
+        assert_eq!((s.language.as_str(), s.hidden_pages.as_slice(), s.call_replies.len()), ("fr", &[4, AUDIO_PAGE_ID][..], 1));
         assert_eq!(s.last_downloads_nag.as_deref().and_then(crate::time::parse_iso), Some(1_795_158_930));
         assert_eq!((s.ai_day_budget, s.ai_month_budget, s.ai_model.as_str(), s.ai_voice_rate), (1.5, 20.0, "google/gemini-flash", 1.25));
         // what the file doesn't say is the default

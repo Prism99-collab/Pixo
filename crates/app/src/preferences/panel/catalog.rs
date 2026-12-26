@@ -44,6 +44,47 @@ impl Form<'_, '_, '_> {
     }
 
     pub(super) fn settings(&mut self, s: &mut Settings, taken: bool, providers: &mut [providers::KeyField; 3]) {
+        self.group(21, "Windows output");
+        if self.visible(21, "Playback device") && self.action(
+            "Playback device", "Choose speakers, headphones or device enhancements.", "Sound settings",
+        ) {
+            crate::search_page::launch("ms-settings:sound");
+        }
+        if self.visible(21, "App volume") && self.action(
+            "App volume", "For Audio → Live, send an app to a spare playback device.", "Volume mixer",
+        ) {
+            crate::search_page::launch("ms-settings:apps-volume");
+        }
+        self.group(21, "Player and live audio");
+        if self.visible(21, "Bypass equalizer") {
+            self.toggle("Bypass equalizer", "Skip processing for both local playback and Live.", &mut s.audio_fx.bypass);
+        }
+        if self.visible(21, "Automatic headroom") {
+            let mut auto = !s.audio_fx.manual_gain;
+            self.toggle("Automatic headroom", "Lower input gain when boosting bands. Peak limiting stays on.", &mut auto);
+            s.audio_fx.manual_gain = !auto;
+        }
+        if self.visible(21, "Reset audio effects") && self.action(
+            "Reset audio effects", "Restore a flat EQ, normal pitch and stereo width.", "Reset",
+        ) {
+            s.audio_fx = Default::default();
+            self.changed = true;
+        }
+        let fx = &mut s.audio_fx;
+        for (label, field, lo, hi, offset) in [
+            ("Adaptive bass (dB)", &mut fx.bass, 0., 12., 0.),
+            ("Treble (dB)", &mut fx.treble, -12., 12., 0.),
+            ("Pitch (semitones)", &mut fx.pitch, -12., 12., 0.),
+            ("Preamp (dB)", &mut fx.gain, -18., 6., 0.),
+            ("Balance (left to right)", &mut fx.balance, -100., 100., 0.),
+            ("Stereo width (%)", &mut fx.width_delta, 0., 200., 100.),
+        ] {
+            if self.visible(21, label) {
+                if let Some(n) = self.number(label, *field as f64 + offset, lo, hi, 1.) {
+                    *field = (n - offset) as i8;
+                }
+            }
+        }
         self.group(0, "System");
         if self.visible(0, "Language") {
             self.choice("Language", &mut s.language, &["en", "fr", "ar"]);

@@ -77,8 +77,28 @@ pub fn draw(cv: &mut Canvas, into: Rect, style: &str, levels: &[f32; 5], phase: 
     if k <= 0.0 {
         return;
     }
-    cv.push_translate(into.cx() - W * k / 2.0, into.cy() - H * k / 2.0);
-    cv.push_scale(k, k, pt(0.0, 0.0));
+    // At page width keep a single continuous meter. Dots have a round
+    // resting shape and grow into soft capsules as their level increases.
+    if into.w > into.h * 2.5 && matches!(style, "dots" | "pillars") {
+        let count = (into.w / 5.).round().clamp(16., 54.) as usize;
+        let step = into.w / count as f32;
+        let width = step * 0.52;
+        for i in 0..count {
+            let u = i as f32 / (count - 1) as f32;
+            let level = level_at(levels, u);
+            let shape = 0.68 + 0.32 * (u * 24. + phase * 1.6).sin();
+            let height = width + (into.h - width).max(0.) * level * shape;
+            let x = into.x + (i as f32 + 0.5) * step;
+            let y = if style == "dots" { into.cy() - height * 0.5 } else { into.bottom() - height };
+            cv.fill_rrect(rect(x - width * 0.5, y, width, height), width * 0.5,
+                a.mix(b, u).mix(Color::WHITE, 0.14).a(0.76 + 0.24 * level));
+        }
+        return;
+    }
+    // Circular styles keep their proportions. Line styles span the title.
+    let sx = if matches!(style, "pulse" | "bounce") { k } else { into.w / W };
+    cv.push_translate(into.cx() - W * sx / 2.0, into.cy() - H * k / 2.0);
+    cv.push_scale(sx, k, pt(0.0, 0.0));
     let ink = Ink { a, b, fine };
     match style {
         "pillars" => pillars(cv, &ink, levels, angular),

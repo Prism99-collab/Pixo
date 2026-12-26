@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E790}",
-        "Make the background yours",
-        "Open Appearance → Themes to preview new effects.",
-    ),
-    (
         "\u{E9D9}",
-        "Choose how particles move",
-        "Set direction, depth and spin, or switch them off.",
+        "Track network activity",
+        "See five minutes of traffic in Hardware → Network.",
     ),
     (
         "\u{E9D2}",
-        "Try softer lighting",
-        "Pick Aurora, Tide or Orbit. Keep it still if you prefer.",
+        "Review before cleaning",
+        "Pick apps and disk caches in Cleanup.",
+    ),
+    (
+        "\u{E9E9}",
+        "Try the Audio page",
+        "Enable Audio in Preferences → Pages.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.6.2",
+        VERSION, "3.6.3",
         "Refresh the three welcome highlights before shipping"
     );
 }

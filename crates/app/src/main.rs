@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod cleanup;
+mod studio;
 mod alerts;
 mod device_feedback;
 mod ambient;

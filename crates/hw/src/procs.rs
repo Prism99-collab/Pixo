@@ -31,6 +31,8 @@ pub struct App {
     pub gpu: f32,
     /// Bytes: private working set.
     pub memory: u64,
+    /// Process I/O bytes/s (read, write), including cached and device I/O.
+    pub io: Option<[u64; 2]>,
     /// Yours, in this session, not part of Windows, not Pixo itself: may be offered to end.
     pub can_end: bool,
 }
@@ -51,6 +53,7 @@ struct Proc<'a> {
     /// kernel + user, in 100 ns
     time: i64,
     private: u64,
+    transfer: [u64; 2],
 }
 
 /// Every process in one call to Windows (name, session, CPU time, memory): nothing is opened per process.
@@ -87,6 +90,7 @@ fn snapshot(buf: &mut Vec<u64>, mut each: impl FnMut(Proc)) -> bool {
                     session: (e.add(100) as *const u32).read_unaligned(),
                     born: read(32) as i64,
                     time: (read(40) as i64).wrapping_add(read(48) as i64), // user + kernel
+                    transfer: [read(232), read(240)], // ReadTransferCount, WriteTransferCount
                     private: read(8),                                     // WorkingSetPrivateSize
                 });
                 if next == 0 {
@@ -187,6 +191,7 @@ struct Group {
     gpu: f32,
     engines: HashMap<(u64, u32), f32>,
     memory: u64,
+    io: Option<[u64; 2]>,
     pid: u32,
     mine: bool,
     me: bool,
@@ -211,9 +216,22 @@ fn app_load_combines_processes_only_on_the_same_gpu_engine() {
     assert_eq!(group.gpu, 44.);
 }
 
+fn io_rates(old: [u64; 2], new: [u64; 2], ms: f64) -> Option<[u64; 2]> {
+    if !(1.0..6000.).contains(&ms) { return None; }
+    let delta = [new[0].checked_sub(old[0])?, new[1].checked_sub(old[1])?];
+    Some(delta.map(|n| (n as f64 * 1000. / ms).round() as u64))
+}
+
+#[test]
+fn rates_ignore_resets_and_long_pauses() {
+    assert_eq!(io_rates([100, 25], [300, 75], 500.), Some([400, 100]));
+    assert_eq!(io_rates([100, 25], [90, 75], 500.), None);
+    assert_eq!(io_rates([0; 2], [100; 2], 6000.), None);
+}
+
 pub(crate) struct Procs {
     buf: Vec<u64>,
-    last: HashMap<u32, (i64, i64)>,
+    last: HashMap<u32, (i64, i64, [u64; 2])>,
     last_at: Option<Instant>,
     displayed: bool,
     /// name → (path, display name), looked up once per app that made the list
@@ -228,7 +246,7 @@ impl Procs {
         Procs { buf: Vec::new(), last: HashMap::new(), last_at: None, displayed: false, known: HashMap::new(), session: my_session(), me: unsafe { GetCurrentProcessId() }, windows: windows_folder() }
     }
 
-    /// The ten busiest apps by CPU, GPU and memory (at most 30), unsorted.
+    /// The ten busiest apps by CPU, GPU memory and I/O (at most 40), unsorted.
     /// The first call only establishes CPU counters. The monitor discards it,
     /// so skip sorting, path lookups and file version reads on that pass.
     pub fn sample(&mut self, gpu_by_pid: &crate::gpu::ProcessEngines) -> Vec<App> {
@@ -236,7 +254,7 @@ impl Procs {
         if self.last_at.is_none() {
             snapshot(&mut self.buf, |p| {
                 if p.pid != 0 {
-                    self.last.insert(p.pid, (p.born, p.time));
+                    self.last.insert(p.pid, (p.born, p.time, p.transfer));
                 }
             });
             self.last_at = Some(now);
@@ -252,12 +270,10 @@ impl Procs {
             if p.pid == 0 {
                 return; // the idle "process"
             }
-            times.insert(p.pid, (p.born, p.time));
+            times.insert(p.pid, (p.born, p.time, p.transfer));
             // (a process id is reused after its process ends: only the same process, by its start time, is compared)
-            let cpu = match last.get(&p.pid) {
-                Some(&(born, time)) if born == p.born => cpu_percent(p.time - time, wall_ms, threads),
-                _ => 0.0,
-            };
+            let prior = last.get(&p.pid).filter(|v| v.0 == p.born);
+            let cpu = prior.map_or(0., |v| cpu_percent(p.time - v.1, wall_ms, threads));
             let name = proc_name(&p);
             let g = groups.entry(name.to_lowercase()).or_default();
             if g.count == 0 {
@@ -270,6 +286,12 @@ impl Procs {
                     g.add_engine(engine, load);
                 }
             }
+            if let Some(&(_, _, before)) = prior {
+                if let Some(rates) = io_rates(before, p.transfer, wall_ms) {
+                    let io = g.io.get_or_insert([0; 2]);
+                    for i in 0..2 { io[i] = io[i].saturating_add(rates[i]); }
+                }
+            }
             g.memory += p.private;
             g.mine |= p.session == session;
             g.me |= p.pid == me;
@@ -277,12 +299,20 @@ impl Procs {
         self.last = times;
         self.last_at = Some(now);
 
-        let mut notable: Vec<&String> = Vec::with_capacity(30);
+        let mut notable: Vec<&String> = Vec::with_capacity(40);
         let mut order: Vec<(&String, &Group)> = groups.iter().collect();
-        let keys: [fn(&Group) -> f64; 3] = [|g| g.cpu as f64, |g| g.gpu as f64, |g| g.memory as f64];
-        for by in keys {
-            order.sort_unstable_by(|a, b| by(b.1).total_cmp(&by(a.1)));
-            for (key, _) in order.iter().take(10) {
+        let keys: [fn(&Group) -> f64; 4] = [
+            |g| g.cpu as f64, |g| g.gpu as f64, |g| g.memory as f64,
+            |g| g.io.map_or(0., |[r,w]| r as f64 + w as f64),
+        ];
+        for (metric, by) in keys.into_iter().enumerate() {
+            // Only membership in the top ten matters. The visible page sorts its own rows.
+            if order.len() > 10 {
+                order.select_nth_unstable_by(10, |a, b| by(b.1).total_cmp(&by(a.1))
+                    .then_with(|| a.0.cmp(b.0)));
+            }
+            for (key, group) in order.iter().take(10) {
+                if metric == 3 && by(group) == 0. { continue; }
                 if !notable.contains(key) {
                     notable.push(key);
                 }
@@ -313,6 +343,7 @@ impl Procs {
                 cpu: g.cpu.min(100.0),
                 gpu: g.gpu.min(100.0),
                 memory: g.memory,
+                io: g.io,
                 can_end: g.mine && !g.me && !PROTECTED.contains(&key.as_str()) && path.as_ref().is_some_and(|p| !p.to_lowercase().starts_with(&self.windows)),
             });
         }
@@ -394,6 +425,24 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_transfer_counts_match_windows() {
+        let counters = || unsafe {
+            let mut c = IO_COUNTERS::default();
+            GetProcessIoCounters(GetCurrentProcess(), &mut c).unwrap();
+            [c.ReadTransferCount, c.WriteTransferCount]
+        };
+        let before = counters();
+        let mut captured = None;
+        assert!(snapshot(&mut Vec::new(), |p| {
+            if p.pid == std::process::id() { captured = Some(p.transfer); }
+        }));
+        let after = counters();
+        for i in 0..2 {
+            assert!((before[i]..=after[i]).contains(&captured.unwrap()[i]));
+        }
+    }
+
+    #[test]
     fn lists_this_pc() {
         let mut p = Procs::new();
         assert!(p.sample(&HashMap::new()).is_empty());
@@ -404,7 +453,7 @@ mod tests {
             spin = spin.wrapping_add(1);
         }
         let apps = p.sample(&HashMap::new());
-        assert!(spin > 0 && !apps.is_empty() && apps.len() <= 30);
+        assert!(spin > 0 && !apps.is_empty() && apps.len() <= 40);
         assert!(apps.iter().all(|a| a.count >= 1 && (0.0..=100.0).contains(&a.cpu)));
         // this test is busy on one core, so it's in the list, and never offered to end itself
         let me = process_name(std::process::id()).expect("my own name");

@@ -48,6 +48,15 @@ fn next_wake(ui: Option<f64>, notice: Option<f64>) -> Option<f64> {
     }
 }
 
+// A continuously moving graph or album cover should not submit a full notch
+// at 144–360 Hz. Give direct input and transitions the panel's native cadence.
+// Count rendering and the compositor wait against the passive frame budget.
+fn passive_wait_ms(elapsed: f64, since_input: f64) -> u32 {
+    if since_input < 0.5 { return 0; }
+    let ms = ((1. / 60. - elapsed.max(0.)) * 1000.).floor() as u32;
+    if ms < 2 { 0 } else { ms }
+}
+
 fn windows_motion_enabled() -> bool {
     let mut enabled = 1i32;
     unsafe {
@@ -236,6 +245,7 @@ pub struct Notch {
     // ── the pointer
     last_ptr: POINT,
     moved_at: f64,
+    interaction_at: f64,
     rest_at: f64,
     still_from: POINT,
     edge_since: Option<f64>,
@@ -312,7 +322,7 @@ impl Notch {
         view.set_page(pixo_kit::pages::TERMINAL, Box::new(pixo_page_terminal::TerminalPage::new(waker())));
         view.set_page(pixo_kit::pages::WEATHER, Box::new(pixo_page_weather::WeatherPage::new(waker())));
         view.set_page(pixo_kit::pages::DESKS, Box::new(pixo_page_desks::DesksPage::new(waker())));
-        view.set_page(pixo_kit::pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::new(waker())));
+        view.set_page(pixo_kit::pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::new(waker()).with_audio(services.audio.clone())));
         view.set_page(pixo_kit::pages::SALAT, Box::new(pixo_page_weather::SalatPage::new(waker())));
         let grab = pixo_tools::grab::Grab::new(waker());
         let device_feedback = crate::device_feedback::DeviceFeedback::new(clipboard.history());
@@ -321,6 +331,7 @@ impl Notch {
         view.set_page(pixo_kit::pages::TOOLBOX, Box::new(pixo_page_toolbox::ToolboxPage::new(waker())));
         view.set_page(pixo_kit::pages::CONVERTER, Box::new(pixo_page_converter::ConverterPage::new(waker())));
         view.set_page(pixo_kit::pages::MUSIC, Box::new(pixo_page_music::MusicPage::new(services.media.clone(), services.audio.clone(), waker())));
+        view.set_page(pixo_kit::pages::AUDIO, Box::new(crate::studio::Studio::new(Some(services.audio.clone()))));
         let mut preferences = pixo_page_settings::SettingsPage::new(waker());
         preferences.set_asker(crate::chat_panel::settings_asker());
         view.set_page(pixo_kit::pages::SETTINGS, Box::new(preferences));
@@ -371,6 +382,7 @@ impl Notch {
             dirty: true,
             last_ptr: POINT::default(),
             moved_at: 0.0,
+            interaction_at: 0.0,
             rest_at: 0.0,
             still_from: POINT::default(),
             edge_since: None,
@@ -1219,6 +1231,11 @@ impl Notch {
     fn drain(&mut self) {
         let inbox = INBOX.with(|q| std::mem::take(&mut *q.borrow_mut()));
         for (msg, wparam, lparam) in inbox {
+            if matches!(msg, WM_MOUSEFIRST..=WM_MOUSELAST | WM_POINTERDOWN | WM_POINTERUPDATE
+                | WM_POINTERUP | WM_KEYFIRST..=WM_KEYLAST | WM_HOTKEY | WM_TRAY)
+            {
+                self.interaction_at = self.now();
+            }
             if matches!(msg, WM_DEVICECHANGE | WM_SETTINGCHANGE) { self.digitizer = win::digitizer(); }
             if msg == WM_POINTERDOWN && (wparam.0 >> 16) as u32 & POINTER_MESSAGE_FLAG_PRIMARY != 0 {
                 self.touch_until = self.now() + 12.;
@@ -1918,10 +1935,23 @@ impl Notch {
                     self.frame();
                 }
                 // Pace all three windows together without redrawing an idle notch.
-                if (self.st.animating || self.secondary_animating())
-                    && windows::Win32::Graphics::Dwm::DwmFlush().is_err()
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(7));
+                let secondary = self.secondary_animating();
+                if self.st.animating || secondary {
+                    let failed = windows::Win32::Graphics::Dwm::DwmFlush().is_err();
+                    let shape = &self.view.shape;
+                    let passive = self.st.animating && !secondary && self.view.mode == Mode::Expanded
+                        && !self.dirty && !self.input.down.iter().any(|&v| v)
+                        && shape.w.settled() && shape.h.settled() && shape.r.settled();
+                    let wait = if passive {
+                        let now = self.now();
+                        passive_wait_ms(now - self.st.time, now - self.interaction_at)
+                    } else { 0 };
+                    // Unlike sleep, queued keyboard, pointer and timer messages
+                    // interrupt this immediately, including a new swipe.
+                    let wait = wait.max(if failed { 7 } else { 0 });
+                    if wait > 0 && INBOX.with(|q| q.borrow().is_empty()) {
+                        let _ = MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    }
                 }
             }
         }
@@ -1932,6 +1962,14 @@ impl Notch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passive_graphs_share_the_frame_budget_with_dwm() {
+        assert_eq!(passive_wait_ms(1. / 144., 1.), 9);
+        assert_eq!(passive_wait_ms(1. / 60., 1.), 0);
+        assert_eq!(passive_wait_ms(0.040, 1.), 0);
+        assert_eq!(passive_wait_ms(0.004, 0.49), 0);
+    }
 
     #[test]
     fn notice_deadline_wakes_an_idle_notch_without_delaying_other_frames() {

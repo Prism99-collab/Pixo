@@ -94,6 +94,12 @@ impl Series {
         value + (prev.value - value) * glide * glide * (3. - 2. * glide)
     }
 
+    pub fn peak_in(&self, window_ms: u64) -> f32 {
+        let Some(last) = self.latest else { return 0. };
+        self.points().filter(|s| last.ms.saturating_sub(s.ms) <= window_ms)
+            .map(|s| s.value).fold(0., f32::max)
+    }
+
     fn peak(&self) -> f32 {
         let recent = self.latest.into_iter().chain(self.previous).map(|r| r.value).fold(0., f32::max);
         self.past.iter().map(|b| b.hi.value).fold(recent, f32::max)
@@ -109,9 +115,14 @@ impl Series {
     }
 }
 
+pub fn severity(base: Color, value: f32, warm: f32, hot: f32) -> Color {
+    if value >= hot { pixo_ui::rgb(0xFF5464) }
+    else if value >= warm { pixo_ui::rgb(0xFFBA55) }
+    else { base }
+}
+
 /// The page's inks on a theme.
 pub struct Pal {
-    pub ink: Color,
     pub dim: Color,
     /// A trace, a bar's fill.
     pub trace: Color,
@@ -125,12 +136,11 @@ pub struct Pal {
 pub fn pal(th: &Theme) -> Pal {
     let neon = th.is_neon();
     Pal {
-        ink: th.ink,
         dim: th.dim,
         trace: if neon { NEON_CYAN } else { th.accent },
         readout: if neon { NEON_YELLOW } else { th.ink },
-        warm: th.c(sys::ORANGE),
-        hot: th.c(sys::RED),
+        warm: pixo_ui::rgb(0xFFBA55),
+        hot: pixo_ui::rgb(0xFF5464),
         good: th.c(sys::GREEN),
     }
 }
@@ -179,6 +189,9 @@ pub struct Trace<'a> {
     pub limit: Option<f32>,
     /// 1 → 0 as the newest reading slides into place.
     pub glide: f32,
+    pub window_ms: Option<u64>,
+    pub thresholds: Option<(f32, f32)>,
+    pub dashed: bool,
 }
 
 /// A smooth line through the readings, the newest at the right edge.
@@ -193,11 +206,14 @@ pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
     let step = t.data.previous.map_or(0, |prev| end.ms.saturating_sub(prev.ms));
     let slide = t.glide * step as f32;
     // Give a cold start a full minute of width, then grow continuously to five.
-    let window = (end.ms.saturating_sub(t.data.first_ms) as f32 - slide).clamp(60_000., CHART_MS as f32);
+    let window = t.window_ms.map(|v| v as f32).unwrap_or_else(||
+        (end.ms.saturating_sub(t.data.first_ms) as f32 - slide).clamp(60_000., CHART_MS as f32));
     let mut p = [pt(0., 0.); SPAN];
     let mut n = 0;
     for sample in t.data.points() {
         let age = end.ms.saturating_sub(sample.ms) as f32 - slide;
+        // Keep one point before the left edge to draw the incoming segment.
+        if age > window && n > 0 { n = 0; }
         p[n] = pt(r.right() - age * r.w / window, y_of(sample.value));
         n += 1;
     }
@@ -229,7 +245,19 @@ pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
     if let Some(mut b) = PathBuilder::new(ui.cv.g) {
         curve(&mut b);
         if let Some(geo) = b.finish() {
-            ui.cv.stroke_geom(&geo, t.color, &Stroke::round(1.4));
+            let stroke = if t.dashed { Stroke::round(1.5).dash(&[3., 2.], 0.) }
+                else { Stroke::round(if r.h >= 40. { 1.8 } else { 1.5 }) };
+            let ink = if let Some((warm, hot)) = t.thresholds {
+                // Color each recorded peak, not the entire history after a spike.
+                let amber = pixo_ui::rgb(0xFFBA55);
+                Paint::Linear {
+                    from: pt(0., y_of(0.)), to: pt(0., y_of(top)), absolute: true,
+                    stops: vec![stop(0., t.color), stop((warm - 6.) / top, t.color),
+                        stop(warm / top, amber), stop((hot - 3.) / top, amber),
+                        stop(hot / top, pixo_ui::rgb(0xFF5464))],
+                }
+            } else { Paint::from(t.color) };
+            ui.cv.stroke_geom(&geo, ink, &stroke);
         }
     }
     ui.pop();
@@ -279,6 +307,14 @@ pub fn fact(ui: &mut Ui, th: &Theme, r: Rect, label: &str, value: &str, unit: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_range_excludes_older_spikes() {
+        let mut s = Series::default();
+        for i in 0..61 { s.push_at(i * 1000, if i == 5 { 500. } else { 2. }); }
+        assert_eq!(s.peak_in(30_000), 2.);
+        assert_eq!(s.peak_in(60_000), 500.);
+    }
 
     #[test]
     fn peak_and_dip_survive_five_minutes_at_the_fastest_cadence() {

@@ -1,11 +1,11 @@
 //! The reading views: overview, CPU, GPU, memory, drives, network, battery.
 
 use pixo_core::loc::{fmt as tf, t};
-use pixo_hw::{Battery, DriveKind, Gpu, Level as Sampling};
+use pixo_hw::{Battery, DriveKind, Gpu};
 use pixo_kit::{capsule, capsule_width, Cmd, Cx, Theme, Tone};
 use pixo_ui::{id, mix, pt, rect, Color, Cursor, Rect, Ui};
 
-use crate::draw::{fact, meter, pal, readout, trace, well, Pal, Series, Trace};
+use crate::draw::{fact, meter, pal, readout, severity, trace, well, Pal, Series, Trace};
 use crate::fmt::{self, heat_level, load_level, Level, DASH};
 use crate::{head, HardwarePage, View};
 
@@ -21,7 +21,15 @@ fn fahrenheit(cx: &Cx) -> bool {
 /// A chart on its plate: one filled trace.
 fn chart(ui: &mut Ui, th: &Theme, r: Rect, s: &Series, top: f32, color: Color, limit: Option<f32>, glide: f32) {
     well(ui, th, r);
-    trace(ui, r, &Trace { data: s, top, color, fill: true, limit, glide });
+    for i in 1..4 {
+        ui.cv.fill_rect(rect(r.x + 3., (r.y + r.h * i as f32 / 4.).round(), r.w - 6., 1.), th.ink.a(0.075));
+    }
+    trace(ui, r, &Trace { data: s, top, color, fill: true, limit, glide, window_ms: None, thresholds: Some((75.,90.)), dashed: false });
+}
+
+fn component_palette(th: &Theme, index: usize) -> Pal {
+    let hue = crate::apps::metric(th, index);
+    Pal { trace: hue, readout: hue, ..pal(th) }
 }
 
 /// The big reading of a detail view: the number, or a dash and why.
@@ -45,10 +53,18 @@ fn caption(ui: &mut Ui, th: &Theme, r: Rect, text: &str) {
 
 /// A labelled scale: name on the left, "3.1 of 8.0 GB" on the right, the bar under them.
 fn scale_row(ui: &mut Ui, th: &Theme, p: &Pal, mid: pixo_ui::Id, r: Rect, label: &str, used: u64, total: u64) {
-    ui.cv.text(label, rect(r.x, r.y, r.w, 14.0), &th.text_dim(10.5).trim());
     let share = fmt::percent(used, total);
-    let value = if total > 0 { fmt::of_gb(used, total) } else { t("not reported") };
-    ui.cv.text(&value, rect(r.x, r.y, r.w, 14.0), &th.text(10.5).tabular().right().color(if total > 0 { th.ink } else { th.faint }));
+    let value = if total > 0 {
+        format!("{} / {} GB", fmt::gb(used), fmt::gb(total))
+    } else { DASH.into() };
+    let value_w = ui.cv.text(&value, rect(r.x, r.y, r.w * 0.66, 14.).offset(r.w*0.34, 0.),
+        &th.text(10.).tabular().right().trim().color(if total > 0 { th.ink } else { th.faint })).w;
+    ui.cv.text(label, rect(r.x, r.y, (r.w-value_w-5.).max(1.), 14.), &th.text_dim(10.).trim());
+    let hit = ui.interact(mix(mid, 17), r);
+    if hit.hovered {
+        let usage = if total > 0 { fmt::of_gb(used, total) } else { t("not reported") };
+        ui.tip(&hit, r, &format!("{label} · {usage}"));
+    }
     let lv = share.map_or(Level::Calm, load_level);
     meter(ui, th, mid, rect(r.x, r.y + 19.0, r.w, 4.0), share.map(|s| s / 100.0), p.level_fill(lv), None);
 }
@@ -83,20 +99,7 @@ pub(crate) fn battery_watts(b: &Battery) -> Option<String> {
     Some(format!("{}{:.1}", if w > 0.0 { "+" } else { "−" }, w.abs()))
 }
 
-struct Cell {
-    label: String,
-    value: String,
-    unit: String,
-    detail: String,
-    color: Color,
-    view: View,
-}
-
 impl HardwarePage {
-    fn full(&self) -> bool {
-        self.monitor.is_none() || self.snap.level == Sampling::Full
-    }
-
     pub(crate) fn overview(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
         let (th, p, glide, f) = (cx.th, pal(cx.th), self.glide(ui), fahrenheit(cx));
         let s = &self.snap;
@@ -113,7 +116,7 @@ impl HardwarePage {
         ui.cv.text(&format!("{}  ›", t("Apps")), rect(c.x, apps_y, 120., 16.), &th.text(11.).semibold().middle());
         crate::apps::headings(ui, th, rect(c.x, apps_y, c.w, 16.), self.apps.sort);
         if let Some(app) = self.apps.visible(1).first() {
-            crate::apps::row(ui, th, &self.icons, app, rect(c.x, apps_y + 17., c.w, 27.), s.gpu_load().is_some());
+            crate::apps::row(ui, th, &self.icons, app, rect(c.x, apps_y + 17., c.w, 27.), s.gpu_load().is_some(), self.apps.sort);
         } else {
             ui.cv.text(
                 &t(if self.apps.ready { "No apps" } else { "Reading…" }),
@@ -156,7 +159,7 @@ impl HardwarePage {
                 value: card.and_then(|g| g.load),
                 detail: match card {
                     None if s.sensors_seq == 0 && self.monitor.is_some() => t("Reading…"),
-                    None => t("No GPU found"),
+                    None => t("Not reported"),
                     Some(g) if g.load.is_none() => t("Load not reported"),
                     Some(g) => g.short_name.clone(),
                 },
@@ -176,7 +179,7 @@ impl HardwarePage {
         ];
         for (i, m) in mains.iter().enumerate() {
             let x = c.x + i as f32 * 116.0;
-            let hit = rect(x - 6.0, c.y - 3.0, 112.0, 96.0);
+            let hit = rect(x - 6.0, c.y - 3.0, 112.0, 88.0);
             let resp = ui.interact(mix(id("hw.ov.main"), i as u64), hit);
             let hover = ui.feedback(mix(id("hw.ov.main.h"), i as u64), &resp, 0.78);
             if resp.hovered {
@@ -184,10 +187,6 @@ impl HardwarePage {
             }
             if hover > 0.01 {
                 pixo_kit::fill_shape(ui, th, hit, th.radius(10.0), th.ink.a(0.05 * hover));
-            }
-            ui.cv.text(&t(m.label), rect(x, c.y, 100.0, 14.0), &th.text_dim(10.5).trim());
-            if let Some((text, color)) = &m.side {
-                ui.cv.text(text, rect(x, c.y, 100.0, 14.0), &th.text(10.5).tabular().right().color(*color));
             }
             let hue = crate::apps::metric(th, i);
             if resp.hovered {
@@ -209,82 +208,94 @@ impl HardwarePage {
                     ui.tip(&resp, hit, &tip);
                 }
             }
-            match m.value {
-                Some(v) => {
-                    _ = readout(
-                        ui,
-                        th,
-                        pt(x, c.y + 14.0),
-                        &format!("{:.0}", m.series.display(v, glide)),
-                        "%",
-                        23.0,
-                        if th.is_neon() || !matches!(load_level(v), Level::Calm) { p.level(load_level(v)) } else { hue },
-                    )
-                }
-                None => _ = ui.cv.text_at(DASH, pt(x, c.y + 14.0), &th.number(23.0).color(th.faint)),
+            ui.cv.text(m.label, rect(x, c.y, 38., 24.), &th.title(11.).middle());
+            let value = m.value.map(|v| format!("{:.0}%", m.series.display(v, glide))).unwrap_or_else(|| DASH.into());
+            let ink = m.value.map_or(th.faint, |v| severity(hue, v, 75., 90.));
+            ui.cv.text(&value, rect(x+34., c.y, 66., 24.), &th.number(19.).right().middle().color(ink));
+            let plot = rect(x, c.y+26., 100., 42.);
+            chart(ui, th, plot, m.series, 100., hue, m.limit, glide);
+            let mut w = 100.;
+            if let Some((text, color)) = &m.side {
+                w -= ui.cv.text(text, rect(x, c.y+69., 100., 15.), &th.text(10.5).tabular().middle().right().color(*color)).w + 3.;
             }
-            ui.cv.text(&m.detail, rect(x, c.y + 43.0, 100.0, 14.0), &th.text_dim(10.5).tabular().trim());
-            let lv = m.value.map_or(Level::Calm, load_level);
-            chart(
-                ui,
-                th,
-                rect(x, c.y + 60.0, 100.0, 30.0),
-                m.series,
-                100.0,
-                if matches!(lv, Level::Calm) { hue } else { p.level_fill(lv) },
-                m.limit,
-                glide,
-            );
+            ui.cv.text(&m.detail, rect(x, c.y+69., w, 15.), &th.text_dim(10.5).tabular().middle().trim());
             if resp.clicked {
                 go = Some(m.view);
             }
         }
-        ui.cv.fill_rect(rect(c.x, c.y + 95.0, c.w, 1.0), th.line);
-
-        // the rest, quiet: whatever this PC has, three at most
-        let mut cells: Vec<Cell> = Vec::new();
-        let net = &s.net;
-        cells.push(match (&net.adapter, net.online) {
-            _ if !net.ready && self.monitor.is_some() => Cell { label: t("Network"), value: String::new(), unit: String::new(), detail: t("Reading…"), color: p.ink, view: View::Network },
-            (Some(a), true) => {
-                let (v, u) = fmt::speed(self.hist.down.display(net.down_bps as f32, glide) as f64);
-                let ping = s.ping.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
-                Cell { label: a.name.clone(), value: v, unit: u, detail: format!("↑ {}{ping}", fmt::speed_text(self.hist.up.display(net.up_bps as f32, glide) as f64)), color: p.ink, view: View::Network }
-            }
-            _ => Cell { label: t("Network"), value: t("Offline"), unit: String::new(), detail: t("No connection"), color: p.dim, view: View::Network },
-        });
-        if let Some(b) = &s.battery {
-            let pct = b.percent.map(|v| v.to_string()).unwrap_or_default();
-            let color = if b.percent.is_some_and(|v| v <= 20) && !b.on_ac { p.hot } else if b.charging { p.good } else { p.ink };
-            let watts = battery_watts(b).map(|w| format!(" · {w} W")).unwrap_or_default();
-            cells.push(Cell { label: t("Battery"), value: pct, unit: "%".into(), detail: format!("{}{watts}", battery_line(b)), color, view: View::Battery });
-        }
-        if let Some(z) = &s.thermal_zone {
-            let shown = if f { z.celsius * 9.0 / 5.0 + 32.0 } else { z.celsius };
-            let color = match heat_level(z.celsius, 80.0, 92.0) {
-                Level::Calm => p.ink,
-                l => p.level(l),
-            };
-            cells.push(Cell { label: t("System temperature"), value: format!("{shown:.0}"), unit: if f { "°F" } else { "°C" }.into(), detail: t("Thermal zone, not the CPU's own"), color, view: View::Cpu });
-        }
-        if s.uptime_s > 0 {
-            cells.push(Cell { label: t("Uptime"), value: fmt::duration(s.uptime_s), unit: String::new(), detail: t("Since Windows started"), color: p.ink, view: View::Cpu });
-        }
-        for (i, cell) in cells.iter().take(3).enumerate() {
-            let r = rect(c.x + i as f32 * 116.0, c.y + 99.0, 100.0, 56.0);
-            let hit = rect(r.x - 6.0, r.y - 2.0, 112.0, 59.0);
-            let resp = ui.interact(mix(id("hw.ov.cell"), i as u64), hit);
-            let hover = ui.feedback(mix(id("hw.ov.cell.h"), i as u64), &resp, 0.78);
-            if resp.hovered {
-                ui.cursor(Cursor::Hand);
-            }
+        ui.cv.fill_rect(rect(c.x, c.y+87., c.w, 1.), th.line);
+        for i in 0..3 {
+            let x = c.x + i as f32 * 116.;
+            let y = c.y+91.;
+            let hit = rect(x-6., y-2., 112., 66.);
+            let resp = ui.interact(mix(id("hw.ov.cell"), i), hit);
+            let hover = ui.feedback(mix(id("hw.ov.cell.h"), i), &resp, 0.78);
+            if resp.hovered { ui.cursor(Cursor::Hand); }
             if hover > 0.01 {
-                pixo_kit::fill_shape(ui, th, hit, th.radius(10.0), th.ink.a(0.05 * hover));
+                pixo_kit::fill_shape(ui, th, hit, th.radius(8.), th.ink.a(0.05 * hover));
             }
-            fact(ui, th, r, &cell.label, &cell.value, &cell.unit, &cell.detail, cell.color);
-            if resp.clicked {
-                go = Some(cell.view);
-            }
+            let header = rect(x, y, 100., 16.);
+            let plot = rect(x, y+19., 100., 26.);
+            let footer = rect(x, y+47., 100., 16.);
+            let label = th.text_dim(10.5).middle().trim();
+            let num = th.number(12.).middle().right().trim();
+            let view = if i == 0 {
+                let net = &s.net;
+                if let Some(a) = net.adapter.as_ref().filter(|_| net.ready && net.online) {
+                    let down = crate::apps::metric(th, 2);
+                    let up = crate::apps::metric(th, 1);
+                    let ping = s.ping.ms.map(|v| format!("{v} ms")).unwrap_or_default();
+                    let w = ui.cv.text(&ping, header, &th.text_dim(10.).middle().right()).w;
+                    ui.cv.text(&a.name, rect(x,y,96.-w,16.), &label);
+                    let top = 1024_f32.max(self.hist.down.peak_in(60000).max(self.hist.up.peak_in(60000))*1.1);
+                    for (data,color,dashed) in [(&self.hist.down,down,false),(&self.hist.up,up,true)] {
+                        trace(ui, plot, &Trace { data, top, color, fill: !dashed, limit: None, glide,
+                            window_ms: Some(60000), thresholds: None, dashed });
+                    }
+                    let rate = fmt::speed_text(self.hist.down.display(net.down_bps as f32,glide) as f64);
+                    ui.cv.text(&format!("↓ {rate}"), footer, &th.number(11.).middle().color(down).trim());
+                    if resp.hovered { ui.tip(&resp, hit, &format!("↓ {rate}   ↑ {}",fmt::speed_text(net.up_bps))); }
+                } else {
+                    ui.cv.text(&t("Network"), header, &label);
+                    ui.cv.text(&t(if net.ready { "Offline" } else if self.monitor.is_none() { "Not reported" } else { "Reading…" }), plot, &label);
+                }
+                View::Network
+            } else if i == 1 {
+                let (name, pct, detail, ink, target) = if let Some(b) = &s.battery {
+                    let color = if b.percent.is_some_and(|v| v <= 20) && !b.on_ac { p.hot } else { p.good };
+                    if resp.hovered {
+                        if let Some(h) = b.health_pct { ui.tip(&resp, hit, &format!("{}  {h:.0}%",t("Health"))); }
+                    }
+                    (t("Battery"), b.percent.map(f32::from), battery_line(b), color, View::Battery)
+                } else if let Some(d) = s.drives.iter().filter(|d| d.total>0).max_by_key(|d| u128::from(d.used()) * 10000 / u128::from(d.total)) {
+                    let used = d.used() as f32 / d.total as f32 * 100.;
+                    (d.name.clone(), Some(used), fmt::of_gb(d.used(),d.total), severity(crate::apps::metric(th,3), used,80.,90.),View::Drives)
+                } else {
+                    (t("Drives"), None, t(if s.drives_ready || self.monitor.is_none() { "Not reported" } else { "Reading…" }), th.dim, View::Drives)
+                };
+                ui.cv.text(&name, rect(x,y,56.,16.), &label);
+                ui.cv.text(&pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| DASH.into()),header,&num.color(ink));
+                meter(ui, th, id("hw.ov.capacity"), rect(x,y+29.,100.,6.),pct.map(|v| v/100.),ink,None);
+                ui.cv.text(&detail,footer,&label);
+                target
+            } else {
+                if let Some(z) = &s.thermal_zone {
+                    let ink = crate::apps::metric(th,3);
+                    ui.cv.text(&t("System"),rect(x,y,53.,16.),&label);
+                    ui.cv.text(&fmt::deg_unit(z.celsius,f),header,&num.color(severity(ink,z.celsius,80.,92.)));
+                    trace(ui,plot,&Trace { data:&self.hist.thermal, top:110.,color:ink,fill:true,limit:None,glide,
+                        window_ms:None,thresholds:Some((80.,92.)),dashed:false });
+                    ui.cv.text(&t("Thermal zone"),footer,&label);
+                    ui.tip(&resp, hit, &t("Thermal zone, not the CPU's own"));
+                } else {
+                    ui.cv.text(&t("Uptime"),header,&label);
+                    let duration = if s.uptime_s > 0 { fmt::duration(s.uptime_s) } else { DASH.into() };
+                    ui.cv.text(&duration,plot,&th.number(14.).middle().trim());
+                    ui.tip(&resp, hit, &t("Since Windows started"));
+                }
+                View::Cpu
+            };
+            if resp.clicked { go = Some(view); }
         }
         if let Some(v) = go {
             self.go(ui, v);
@@ -292,7 +303,7 @@ impl HardwarePage {
     }
 
     pub(crate) fn cpu(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
-        let (th, p, glide, f) = (cx.th, pal(cx.th), self.glide(ui), fahrenheit(cx));
+        let (th, p, glide, f) = (cx.th, component_palette(cx.th, 0), self.glide(ui), fahrenheit(cx));
         let s = &self.snap;
         let chip = &self.chip;
         let name = if chip.cpu_short.is_empty() { t("Processor") } else { chip.cpu_short.clone() };
@@ -304,9 +315,9 @@ impl HardwarePage {
             ui.cv.text(&tf("base {0} GHz", &[&fmt::ghz(chip.base_mhz as f32)]), rect(c.x, c.y + 85.0, 102.0, 13.0), &th.text_faint(10.0).tabular().trim());
         }
         let limit = line(cx, cx.settings.strain_cpu, cx.settings.strain_cpu_line);
-        chart(ui, th, hero_chart(c), &self.hist.cpu, 100.0, p.level_fill(s.cpu.map_or(Level::Calm, load_level)), limit, glide);
+        chart(ui, th, hero_chart(c), &self.hist.cpu, 100.0, crate::apps::metric(th, 0), limit, glide);
 
-        ui.cv.text(&t("Logical processors"), rect(c.x, c.y + 106.0, 150.0, 14.0), &th.text_dim(10.5).trim());
+        ui.cv.text(&t("Logical processors"), rect(c.x, c.y + 106.0, 126.0, 14.0), &th.text_dim(10.5).trim());
         let mut side = Vec::new();
         if let Some(z) = &s.thermal_zone {
             side.push(format!("{} {}", t("System"), fmt::deg_unit(z.celsius, f)));
@@ -319,7 +330,7 @@ impl HardwarePage {
         let area = rect(c.x, c.y + 126.0, c.w, 78.0);
         let n = s.cores.len();
         if n == 0 {
-            ui.cv.text(&t(if self.full() { "Reading…" } else { "Not reported" }), area, &th.text_faint(11.0).center().middle());
+            ui.cv.text(&t(if s.cpu.is_none() && self.monitor.is_some() { "Reading…" } else { "Not reported" }), area, &th.text_faint(11.0).center().middle());
             return;
         }
         let rows = if n > 32 { 2 } else { 1 };
@@ -347,9 +358,9 @@ impl HardwarePage {
 
     pub(crate) fn gpu(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
         let th = cx.th;
-        let gpus = self.snap.gpus.clone();
+        let gpus = &self.snap.gpus;
         if gpus.is_empty() {
-            let (title, why) = if self.snap.sensors_seq == 0 && self.monitor.is_some() { ("Reading…", "") } else { ("No graphics card found", "Windows lists no real graphics adapter on this PC.") };
+            let (title, why) = if self.snap.sensors_seq == 0 && self.monitor.is_some() { ("Reading…", "") } else { ("GPU", "Not reported") };
             ui.cv.text(&t(title), rect(c.x, c.y + 78.0, c.w, 20.0), &th.title(14.0).center());
             ui.cv.text(&t(why), rect(c.x + 30.0, c.y + 102.0, c.w - 60.0, 32.0), &th.text_dim(11.0).center().wrap());
             return;
@@ -384,8 +395,8 @@ impl HardwarePage {
     }
 
     /// The only card: the whole view.
-    fn gpu_alone(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect, g: &Gpu, tag: &str) {
-        let (th, p, glide, f) = (cx.th, pal(cx.th), self.glide(ui), fahrenheit(cx));
+    fn gpu_alone(&self, ui: &mut Ui, cx: &mut Cx, c: Rect, g: &Gpu, tag: &str) {
+        let (th, p, glide, f) = (cx.th, component_palette(cx.th, 1), self.glide(ui), fahrenheit(cx));
         let st = &*cx.settings;
         head(ui, th, c, if g.short_name.is_empty() { &g.name } else { &g.short_name }, tag);
         let lv = g.load.map_or(Level::Calm, load_level);
@@ -394,7 +405,7 @@ impl HardwarePage {
         hero(ui, th, c, g.load.map(|v| format!("{:.0}", self.hist.cards.get(&g.luid).map_or(v, |(series, _)| series.display(v, glide)))), "%", p.level(lv), &under, if g.load.is_none() { th.faint } else { temp_color });
         let empty = (Series::default(), Series::default());
         let (load, heat) = self.hist.cards.get(&g.luid).unwrap_or(&empty);
-        chart(ui, th, hero_chart(c), load, 100.0, p.level_fill(lv), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
+        chart(ui, th, hero_chart(c), load, 100.0, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
         let w = (c.w - 16.0) / 2.0;
         scale_row(ui, th, &p, mix(id("hw.gpu.ded"), g.luid), rect(c.x, c.y + 106.0, w, 26.0), &t("Dedicated memory"), g.dedicated_used, g.dedicated_total);
         scale_row(ui, th, &p, mix(id("hw.gpu.shr"), g.luid), rect(c.x + w + 16.0, c.y + 106.0, w, 26.0), &t("Shared memory"), g.shared_used, g.shared_total);
@@ -403,48 +414,46 @@ impl HardwarePage {
         if g.temp_c.is_some() {
             let r = rect(c.x, c.y + 166.0, c.w, 38.0);
             well(ui, th, r);
-            let color = match heat_level(g.temp_c.unwrap_or(0.0), 78.0, 88.0) {
-                Level::Calm => p.trace.mix(th.ink, 0.35),
-                l => p.level_fill(l),
-            };
-            trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: false, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide });
+            let color = p.trace.mix(th.ink, 0.35);
+            trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: false, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide, window_ms: None, thresholds: Some((78.,88.)), dashed: false });
         }
     }
 
     /// One card among several: a strip.
-    fn gpu_block(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, g: &Gpu, tag: &str) {
-        let (th, p, glide, f) = (cx.th, pal(cx.th), self.glide(ui), fahrenheit(cx));
+    fn gpu_block(&self, ui: &mut Ui, cx: &mut Cx, r: Rect, g: &Gpu, tag: &str) {
+        let (th, p, glide, f) = (cx.th, component_palette(cx.th, 1), self.glide(ui), fahrenheit(cx));
         let st = &*cx.settings;
         let name = if g.short_name.is_empty() { &g.name } else { &g.short_name };
-        let w = ui.cv.text(name, rect(r.x, r.y, 190.0, 16.0), &th.title(12.5).middle().trim()).w;
-        ui.cv.text(tag, rect(r.x + w + 8.0, r.y, 80.0, 16.0), &th.text_faint(10.5).middle().trim());
         let (temp, temp_color) = self.gpu_temp_text(th, &p, g, f);
-        ui.cv.text(&temp, rect(r.x + 150.0, r.y, r.w - 150.0, 16.0), &th.text(10.5).tabular().right().middle().color(temp_color));
+        let temp = if g.temp_c.is_some() { temp } else { DASH.into() };
+        ui.cv.text(name, rect(r.x, r.y, r.w-146., 16.), &th.title(12.5).middle().trim());
+        ui.cv.text(tag, rect(r.right()-140., r.y, 78., 16.), &th.text_faint(10.5).middle().trim());
+        ui.cv.text(&temp, rect(r.right()-60., r.y, 60., 16.), &th.text(10.5).tabular().right().middle().color(temp_color));
         let lv = g.load.map_or(Level::Calm, load_level);
         match g.load {
             Some(v) => _ = readout(ui, th, pt(r.x, r.y + 20.0), &format!("{:.0}", self.hist.cards.get(&g.luid).map_or(v, |(series, _)| series.display(v, glide))), "%", 28.0, p.level(lv)),
             None => {
                 ui.cv.text_at(DASH, pt(r.x, r.y + 20.0), &th.number(28.0).color(th.faint));
-                ui.cv.text(&t("Load not reported"), rect(r.x, r.y + 60.0, 110.0, 13.0), &th.text_faint(10.0).trim());
+                ui.cv.text(&t("Load not reported"), rect(r.x, r.y + 69.0, 110.0, 13.0), &th.text_faint(10.0).trim());
             }
         }
         let empty = (Series::default(), Series::default());
         let (load, _) = self.hist.cards.get(&g.luid).unwrap_or(&empty);
-        chart(ui, th, rect(r.x + 84.0, r.y + 24.0, 112.0, 44.0), load, 100.0, p.level_fill(lv), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
+        chart(ui, th, rect(r.x + 84.0, r.y + 24.0, 112.0, 44.0), load, 100.0, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
         let m = rect(r.x + 212.0, r.y + 22.0, r.w - 212.0, 24.0);
         scale_row(ui, th, &p, mix(id("hw.gpu.ded"), g.luid), m, &t("Dedicated"), g.dedicated_used, g.dedicated_total);
         scale_row(ui, th, &p, mix(id("hw.gpu.shr"), g.luid), m.offset(0.0, 30.0), &t("Shared"), g.shared_used, g.shared_total);
     }
 
     pub(crate) fn memory(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
-        let (th, p, glide) = (cx.th, pal(cx.th), self.glide(ui));
+        let (th, p, glide) = (cx.th, component_palette(cx.th, 2), self.glide(ui));
         let m = &self.snap.memory;
         let known = m.total > 0;
         head(ui, th, c, &t("Memory"), &if known { tf("{0} GB installed", &[&fmt::gb(m.total)]) } else { String::new() });
         let lv = if known { load_level(m.percent()) } else { Level::Calm };
         let under = if known { fmt::of_gb(m.used, m.total) } else { t("Reading…") };
         hero(ui, th, c, known.then(|| format!("{:.0}", self.hist.mem.display(m.percent(), glide))), "%", p.level(lv), &under, th.dim);
-        chart(ui, th, hero_chart(c), &self.hist.mem, 100.0, p.level_fill(lv), line(cx, cx.settings.strain_ram, cx.settings.strain_ram_line), glide);
+        chart(ui, th, hero_chart(c), &self.hist.mem, 100.0, crate::apps::metric(th, 2), line(cx, cx.settings.strain_ram, cx.settings.strain_ram_line), glide);
 
         // what the memory holds: in use, kept as cache (given back the moment an app asks), free
         let bar = rect(c.x, c.y + 108.0, c.w, 8.0);
@@ -505,14 +514,14 @@ impl HardwarePage {
                 DriveKind::RamDisk => "RAM disk",
             };
             let label = [d.label.as_str(), &t(kind)].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(" · ");
-            ui.cv.text(&label, rect(r.x + w + 8.0, r.y, 150.0, 16.0), &th.text_dim(11.0).middle().trim());
+            ui.cv.text(&label, rect(r.x + w + 8.0, r.y, 138.0 - w, 16.0), &th.text_dim(11.0).middle().trim());
             let share = fmt::percent(d.used(), d.total);
             let text = if d.total > 0 { tf("{0} free", &[&fmt::bytes_text(d.free as f64)]) } else { t("Size not read") };
             ui.cv.text(&text, rect(r.x + 150.0, r.y, r.w - 150.0, 16.0), &th.text(10.5).tabular().right().middle().color(if d.total > 0 { th.ink } else { th.faint }));
             let lv = share.map_or(Level::Calm, |s| heat_level(s, 80.0, 90.0));
             meter(ui, th, mix(id("hw.drive"), i as u64), rect(r.x, r.y + 22.0, r.w - 86.0, 4.0), share.map(|s| s / 100.0), p.level_fill(lv), None);
             if d.total > 0 {
-                ui.cv.text(&fmt::of_gb(d.used(), d.total), rect(r.right() - 82.0, r.y + 17.0, 82.0, 14.0), &th.text_faint(10.0).tabular().right().middle());
+                ui.cv.text(&fmt::of_gb(d.used(), d.total), rect(r.right() - 82.0, r.y + 17.0, 82.0, 14.0), &th.text_faint(10.0).tabular().right().middle().trim());
             }
         }
         ui.scroll_end(sid, view, drives.len() as f32 * PITCH - 6.0, &th.ink.a(0.3).into());
@@ -526,79 +535,120 @@ impl HardwarePage {
         let title = net.adapter.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| t("Network"));
         let facts = if reading { t("Reading…") } else if !net.online { t("Offline") } else { net.adapter.as_ref().map(|a| a.description.clone()).unwrap_or_default() };
         head(ui, th, c, &title, &facts);
-        ui.cv.text(&t("Download"), rect(c.x, c.y + 22.0, 100.0, 13.0), &th.text_dim(10.0));
-        if live {
-            let (v, u) = fmt::speed(self.hist.down.display(net.down_bps as f32, glide) as f64);
-            readout(ui, th, pt(c.x, c.y + 33.0), &v, &u, 26.0, p.readout);
-            ui.cv.text(&format!("↑ {}", fmt::speed_text(self.hist.up.display(net.up_bps as f32, glide) as f64)), rect(c.x, c.y + 71.0, 104.0, 15.0), &th.text_dim(11.0).tabular().trim());
-        } else {
-            ui.cv.text_at(DASH, pt(c.x, c.y + 33.0), &th.number(26.0).color(th.faint));
+        let range = rect(c.right()-148., c.y+21., 148., 24.);
+        if let Some(next) = pixo_kit::tab_segment(ui, th, id("hw.net.range"), range,
+            &["30 s", "1 min", "5 min"], self.network_range) {
+            self.network_range = next;
         }
-        let r = hero_chart(c);
-        well(ui, th, r);
-        let top = self.hist.down.top(0.0).max(self.hist.up.top(0.0)).max(256.0 * 1024.0);
-        trace(ui, r, &Trace { data: &self.hist.down, top, color: p.trace, fill: true, limit: None, glide });
-        trace(ui, r, &Trace { data: &self.hist.up, top, color: th.ink.a(0.55), fill: false, limit: None, glide });
-        caption(ui, th, r, &fmt::speed_text(top as f64));
+        let window = [30_000, 60_000, 300_000][self.network_range];
+        let down = pixo_ui::rgb(0x46E5C2);
+        let up = pixo_ui::rgb(0xB7A2FF);
+        let series = [(&self.hist.down, net.down_bps, down, "↓"), (&self.hist.up, net.up_bps, up, "↑")];
+        let peaks = series.map(|(data, _, _, _)| data.peak_in(window));
+        let top = (peaks[0].max(peaks[1]) * 1.12).max(1024.);
+        for (i, (data, value, color, arrow)) in series.into_iter().enumerate() {
+            let slot = rect(c.x + i as f32 * 91., c.y+21., 90., 24.);
+            let rate = if live { fmt::speed_text(data.display(value as f32, glide) as f64) } else { DASH.into() };
+            ui.cv.text(&format!("{arrow} {rate}"), slot, &th.number(11.5).color(color).middle().trim());
 
-        let cell = |i: usize| rect(c.x + i as f32 * 116.0, c.y + 104.0, 100.0, 56.0);
+        }
+        let r = rect(c.x, c.y+50., c.w, 78.);
+        well(ui, th, r);
+        for i in 1..6 {
+            let x = r.x + r.w * i as f32 / 6.;
+            ui.cv.fill_rect(rect(x, r.y+2., 1., r.h-4.), th.ink.a(0.075));
+        }
+        for i in 1..4 {
+            ui.cv.fill_rect(rect(r.x+2., r.y + r.h * i as f32 / 4., r.w-4., 1.), th.ink.a(0.095));
+        }
+        if live {
+            for (i, (data, _, color, _)) in series.into_iter().enumerate() {
+                trace(ui, r, &Trace { data, top, color, fill: i == 0, limit: None, glide,
+                    window_ms: Some(window), thresholds: None, dashed: i == 1 });
+            }
+        } else {
+            ui.cv.text(&facts, r, &th.text_dim(12.).middle().center().trim());
+        }
+        let cell = |i: usize| rect(c.x + i as f32 * 113., c.y + 133., 106., 38.);
         let ping_color = match ping.ms {
             Some(ms) if ms > 150 => p.hot,
             Some(ms) if ms > 80 => p.warm,
             _ => th.ink,
         };
-        let typical = ping.typical_ms.map(|v| tf("typically {0} ms", &[&v])).unwrap_or_else(|| if live { t("No answer") } else { String::new() });
-        fact(ui, th, cell(0), "Ping", &ping.ms.filter(|_| live).map(|v| v.to_string()).unwrap_or_default(), "ms", &typical, ping_color);
+        fact(ui, th, cell(0), "Ping", &ping.ms.filter(|_| live).map(|v| v.to_string()).unwrap_or_default(), "ms", "", ping_color);
+        let stats = ui.interact(id("hw.net.ping.tip"), cell(0));
+        if stats.hovered {
+            let hint = ping.typical_ms.filter(|_| live).map(|v| tf("typically {0} ms", &[&v])).unwrap_or_else(|| t("No answer"));
+            ui.tip(&stats, cell(0), &hint);
+        }
         let jitter = ping.jitter_ms.filter(|_| live);
-        fact(ui, th, cell(1), &t("Jitter"), &jitter.map(|v| format!("±{v}")).unwrap_or_default(), "ms", &t("How much the ping wobbles"), th.ink);
+        fact(ui, th, cell(1), &t("Jitter"), &jitter.map(|v| v.to_string()).unwrap_or_default(), "ms", "", th.ink);
         let link = net.adapter.as_ref().filter(|_| live);
-        let (lv, lu) = match link.and_then(|a| a.link_mbps) {
-            Some(m) if m >= 1000 => (format!("{:.1}", m as f32 / 1000.0).trim_end_matches(".0").to_string(), "Gbps"),
-            Some(m) => (m.to_string(), "Mbps"),
-            None => (String::new(), ""),
+        let link_box = cell(2);
+        let split = link.is_some_and(|a| a.rx_mbps != a.tx_mbps);
+        let label = rect(link_box.x, link_box.y, link_box.w - if split { 31. } else { 0. }, 14.);
+        ui.cv.text(&t("Link speed"), label, &th.text_dim(10.5).trim());
+        let link_value = match link.map(|a| (a.rx_mbps,a.tx_mbps)) {
+            Some((Some(rx), Some(tx))) if rx != tx => format!("↓{rx} ↑{tx}"),
+            Some((Some(rx), Some(_))) => format!("{rx} Mbps"),
+            Some((Some(rx), None)) => format!("↓{rx}"),
+            Some((None, Some(tx))) => format!("↑{tx}"),
+            _ => DASH.into(),
         };
-        fact(ui, th, cell(2), &t("Link speed"), &lv, lu, &link.map(|a| t(if a.wifi { "Wi-Fi" } else { "Wired" })).unwrap_or_default(), th.ink);
+        if split {
+            ui.cv.text("Mbps", link_box, &th.text_dim(10.).right());
+        }
+        ui.cv.text(&link_value, rect(link_box.x, link_box.y+14., link_box.w, 22.),
+            &th.number(if split { 12. } else { 15. }).middle().trim());
 
         // this PC's address is copied, never shown: it would end up in a stream or a screenshot
-        if let Some(ip) = net.local_ip.clone() {
+        if let Some(ip) = net.local_ip.as_ref().filter(|_| live) {
             let label = t("Copy this PC's address");
-            let b = rect(c.x, c.y + 174.0, capsule_width(ui, th, &label), 26.0);
+            let b = rect(c.x, c.y + 174.0, capsule_width(ui, th, &label).min(150.), 26.0);
             let resp = capsule(ui, th, id("hw.net.copy"), b, &label, Tone::Plain);
-            ui.cv.text(&t("Never shown on screen"), rect(b.right() + 10.0, b.y, c.right() - b.right() - 10.0, 26.0), &th.text_faint(10.0).middle().trim());
-            if resp.clicked && pixo_ui::win::set_clipboard_text(&ip) {
+            ui.tip(&resp, b, &t("Never shown on screen"));
+            if resp.clicked && pixo_ui::win::set_clipboard_text(ip) {
                 pixo_sound::play("Copy");
                 cx.cmds.push(Cmd::Notice { glyph: "\u{E8C8}".into(), title: t("Copied"), sub: t("This PC's address") });
             }
+        }
+        if live {
+            let summary = format!("↓ {}   ↑ {}", fmt::speed_text(peaks[0] as f64), fmt::speed_text(peaks[1] as f64));
+            let peaks = rect(c.right()-174., c.y+173., 174., 29.);
+            ui.cv.text(&t("Peak"), rect(peaks.x, peaks.y, peaks.w, 12.), &th.text_dim(10.).right());
+            ui.cv.text(&summary, rect(peaks.x, peaks.y+12., peaks.w, 17.), &th.number(10.5).right().trim());
         }
     }
 
     pub(crate) fn battery(&mut self, ui: &mut Ui, cx: &mut Cx, c: Rect) {
         let (th, p, glide) = (cx.th, pal(cx.th), self.glide(ui));
-        let Some(b) = self.snap.battery.clone() else {
+        let Some(b) = self.snap.battery.as_ref() else {
             head(ui, th, c, &t("Battery"), "");
-            ui.cv.text(&t("Reading…"), rect(c.x, c.y + 24.0, c.w, c.h - 24.0), &th.text_faint(11.0).center().middle());
+            ui.cv.text(&t(if self.snap.battery_ready { "Not reported" } else { "Reading…" }), rect(c.x, c.y + 24.0, c.w, c.h - 24.0), &th.text_faint(11.0).center().middle());
             return;
         };
-        head(ui, th, c, &t("Battery"), &battery_state(&b));
+        head(ui, th, c, &t("Battery"), &battery_state(b));
         let color = if b.percent.is_some_and(|v| v <= 20) && !b.on_ac { p.hot } else if b.charging { p.good } else { p.readout };
-        let line = battery_line(&b);
-        hero(ui, th, c, b.percent.map(|v| v.to_string()), "%", color, if line == battery_state(&b) { "" } else { &line }, th.dim);
+        let line = battery_line(b);
+        hero(ui, th, c, b.percent.map(|v| v.to_string()), "%", color, if line == battery_state(b) { "" } else { &line }, th.dim);
         let r = hero_chart(c);
         well(ui, th, r);
         if !self.hist.watts.is_empty() {
             let top = self.hist.watts.top(10.0);
-            trace(ui, r, &Trace { data: &self.hist.watts, top, color: if b.charging { p.good } else { p.trace }, fill: true, limit: None, glide });
+            let plot = rect(r.x, r.y + 16., r.w, r.h - 16.);
+            trace(ui, plot, &Trace { data: &self.hist.watts, top, color: if b.charging { p.good } else { p.trace }, fill: true, limit: None, glide, window_ms: None, thresholds: None, dashed: false });
             caption(ui, th, r, &format!("{top:.0} W"));
         } else {
             ui.cv.text(&t("Power not reported"), r, &th.text_faint(10.5).center().middle());
         }
         let cell = |i: usize| rect(c.x + i as f32 * 116.0, c.y + 104.0, 100.0, 56.0);
         let flow = match b.rate_w {
-            Some(w) if w >= 0.5 => t("Going into the battery"),
-            Some(w) if w <= -0.5 => t("Drawn from the battery"),
-            _ => t("Nothing flows"),
+            Some(w) if w >= 0.5 => t("Charging"),
+            Some(w) if w <= -0.5 => t("On battery"),
+            Some(_) => t("Idle"),
+            None => t("Not reported"),
         };
-        fact(ui, th, cell(0), &t("Power"), &battery_watts(&b).unwrap_or_default(), "W", &flow, th.ink);
+        fact(ui, th, cell(0), &t("Power"), &battery_watts(b).unwrap_or_default(), "W", &flow, th.ink);
         let health_color = if b.health_pct.is_some_and(|h| h < 70.0) { p.warm } else { th.ink };
         let wear = match (b.full_wh, b.design_wh) {
             (Some(full), Some(design)) => tf("{0:0.0} of {1:0.0} Wh", &[&full, &design]),

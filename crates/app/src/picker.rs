@@ -1,6 +1,13 @@
 use std::path::PathBuf;
 
 pub(crate) fn choose(folder: bool, multiple: bool) -> windows::core::Result<Vec<PathBuf>> {
+    choose_named(folder, multiple, "Attach a file to your next message")
+}
+pub(crate) fn choose_named(
+    folder: bool,
+    multiple: bool,
+    title: &str,
+) -> windows::core::Result<Vec<PathBuf>> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -19,7 +26,7 @@ pub(crate) fn choose(folder: bool, multiple: bool) -> windows::core::Result<Vec<
                     },
             )?;
             if !folder && !multiple {
-                dlg.SetTitle(windows::core::w!("Attach a file to your next message"))?;
+                dlg.SetTitle(&windows::core::HSTRING::from(title))?;
             }
             if let Err(e) = dlg.Show(None) {
                 if e.code() == windows::core::HRESULT::from_win32(1223) {

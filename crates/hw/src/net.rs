@@ -20,6 +20,8 @@ pub struct Adapter {
     pub wifi: bool,
     /// The link's speed as Windows reports it (megabits per second).
     pub link_mbps: Option<u32>,
+    pub rx_mbps: Option<u32>,
+    pub tx_mbps: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -138,6 +140,7 @@ fn local_ip() -> Option<String> {
 
 pub(crate) struct NetReader {
     index: Option<u32>,
+    luid: Option<u64>,
     index_at: Option<Instant>,
     adapter: Option<Adapter>,
     traffic: Traffic,
@@ -148,12 +151,19 @@ pub(crate) struct NetReader {
 
 impl NetReader {
     pub fn new() -> Self {
-        NetReader { index: None, index_at: None, adapter: None, traffic: Traffic::default(), ip: None, ip_at: None, started: Instant::now() }
+        NetReader { index: None, luid: None, index_at: None, adapter: None, traffic: Traffic::default(), ip: None, ip_at: None, started: Instant::now() }
     }
 
-    pub fn read(&mut self) -> Net {
+    /// Passive reads need only Windows interface counters. Resolve the copyable
+    /// address on demand, and check the route immediately when the page returns.
+    pub fn read(&mut self, details: bool) -> Net {
+        if !details {
+            self.ip = None;
+            self.ip_at = None;
+        }
         // which adapter carries the default route: looked up again every 5 s (Wi-Fi to cable, a VPN on)
-        if self.index_at.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+        let refresh = (details && self.ip_at.is_none()) || self.index_at.is_none_or(|t| t.elapsed().as_secs() >= 5);
+        if refresh {
             let index = default_interface();
             if index != self.index {
                 (self.index, self.adapter, self.ip_at) = (index, None, None);
@@ -163,22 +173,41 @@ impl NetReader {
         }
         let now_ms = self.started.elapsed().as_millis() as u64;
         let mut row = MIB_IF_ROW2 { InterfaceIndex: self.index.unwrap_or(0), ..Default::default() };
-        let live = self.index.is_some() && unsafe { GetIfEntry2(&mut row) }.is_ok() && row.Type != IF_TYPE_SOFTWARE_LOOPBACK;
+        let live = self.index.is_some() && unsafe { GetIfEntry2(&mut row) }.is_ok() && row.Type != IF_TYPE_SOFTWARE_LOOPBACK
+            && row.OperStatus == windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
         if !live {
             self.traffic.step(0, 0, now_ms, false);
-            (self.adapter, self.ip, self.index_at) = (None, None, None); // (look for a route again at the next reading)
+            (self.adapter, self.ip, self.index_at, self.ip_at) = (None, None, None, None); // (look for a route again at the next reading)
             return Net { ready: true, ..Net::default() };
         }
-        if self.adapter.is_none() {
-            let mbps = row.TransmitLinkSpeed.min(row.ReceiveLinkSpeed) / 1_000_000;
+        // Windows can reuse an interface index after an adapter reconnects.
+        let luid = unsafe { row.InterfaceLuid.Value };
+        if self.luid.replace(luid) != Some(luid) {
+            self.traffic = Traffic::default();
+            (self.adapter, self.ip, self.ip_at) = (None, None, None);
+        }
+        // A Wi-Fi link renegotiates without changing its interface index.
+        let mbps = |bps: u64| {
+            let speed = bps / 1_000_000;
+            (1..1_000_000).contains(&speed).then_some(speed as u32)
+        };
+        let rx = mbps(row.ReceiveLinkSpeed);
+        let tx = mbps(row.TransmitLinkSpeed);
+        let link = rx.zip(tx).map(|(r,t)| r.min(t)).or(rx).or(tx);
+        if refresh { self.adapter = None; }
+        if let Some(adapter) = &mut self.adapter {
+            adapter.link_mbps = link;
+            adapter.rx_mbps = rx;
+            adapter.tx_mbps = tx;
+        } else {
             self.adapter = Some(Adapter {
                 name: from_wide(&row.Alias),
                 description: from_wide(&row.Description),
                 wifi: row.Type == IF_TYPE_IEEE80211,
-                link_mbps: (mbps > 0 && mbps < 1_000_000).then_some(mbps as u32), // (unknown reads as all ones)
+                link_mbps: link, rx_mbps: rx, tx_mbps: tx,
             });
         }
-        if self.ip_at.is_none_or(|t| t.elapsed().as_secs() >= 20) {
+        if details && self.ip_at.is_none_or(|t| t.elapsed().as_secs() >= 20) {
             self.ip = local_ip();
             self.ip_at = Some(Instant::now());
         }
@@ -239,6 +268,12 @@ impl Pinger {
     /// history).
     pub fn step(&mut self, online: bool, network: &str) -> Ping {
         let now_ms = self.started.elapsed().as_millis() as u64;
+        // Finish the old probe with its own handles and reply buffer. Its result
+        // and TCP fallback policy belong only to the previous route.
+        if self.track.network != network {
+            if self.round_at.is_some() { *self = Self::new(); }
+            self.track.network = network.to_owned();
+        }
         if !online || self.icmp.is_invalid() || self.event.is_invalid() {
             self.shown = self.track.note(network, None, now_ms);
             return self.shown;
@@ -289,7 +324,7 @@ impl Drop for Pinger {
 /// A single background reading for smart alerts when the Hardware page is closed.
 /// No sampler is kept active. A blocked probe is unknown, not evidence of poor Wi-Fi.
 pub fn connection_sample() -> Option<(String, u32)> {
-    let net = NetReader::new().read();
+    let net = NetReader::new().read(false);
     if !net.online { return None; }
     Some((net.adapter?.name, tcp_round_trip()?))
 }

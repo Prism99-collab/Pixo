@@ -347,6 +347,8 @@ struct P {
     id: u32,
     app_id: String,
     session: Option<Session>,
+    inactive: bool,
+    image_only: bool,
     tokens: [Option<i64>; 3],
     web: Option<WebTab>,
     title: String,
@@ -396,6 +398,8 @@ impl P {
             id,
             app_id,
             session: None,
+            inactive: false,
+            image_only: false,
             tokens: [None; 3],
             web: None,
             title: String::new(),
@@ -491,6 +495,11 @@ impl P {
         }
     }
 
+    fn available(&self) -> bool {
+        !self.inactive && !self.image_only && (!self.title.trim().is_empty() || self.web.is_some()
+            || self.timeline && !self.duration.is_zero() && (self.can_seek || self.can_pause || self.can_play))
+    }
+
     fn public(&self) -> Player {
         Player {
             id: self.id,
@@ -518,6 +527,24 @@ struct Candidate {
     playing: bool,
     seq: u64,
     web: bool,
+}
+
+// Reject only explicit game / overlay executable identities. A song title, a
+// browser domain or a game's soundtrack in a real media app is never a veto.
+fn non_player(app: &str) -> bool {
+    app.eq_ignore_ascii_case("Minecraft.Windows.exe") || matches!(tidy::app_exe(app).as_str(), "gamebar" | "gamebarftserver" | "gamebarpresencewriter"
+        | "gameoverlayui" | "nvidia share" | "riotclientux" | "valorant-win64-shipping"
+        | "valorant" | "cs2" | "fortniteclient-win64-shipping" | "robloxplayerbeta" | "league of legends"
+        | "overwatch" | "gta5" | "cyberpunk2077" | "r5apex" | "dota2")
+}
+
+// Claim a Windows session only once, even when two tabs play the same title.
+// An extended title ("Home" vs "Home Alone") is a separate video.
+fn same_recording(p: &P, title: &str, artist: &str, duration: f64, playing: bool) -> bool {
+    p.available() && !title.is_empty() && p.title.trim().to_lowercase() == title
+        && (artist.is_empty() || p.artist.is_empty() || p.artist.trim().to_lowercase() == artist)
+        && (duration == 0. || p.duration.is_zero() || (p.duration.as_secs_f64() - duration).abs() < 2.)
+        && p.playing == playing
 }
 
 /// The player to put in front (the rules at the top of this file). `hold`: the one in front was just paused.
@@ -768,6 +795,7 @@ impl Worker {
             }
             self.next_id += 1;
             let mut p = P::new(self.next_id, s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default());
+            if non_player(&p.app_id) { continue; }
             p.tokens = subscribe(&s, p.id, &self.tx);
             p.session = Some(s);
             read_playback(&mut p, true, now);
@@ -811,6 +839,7 @@ impl Worker {
         self.seq += 1;
         if let Some(i) = self.index(id) {
             self.players[i].seq = self.seq;
+            if !self.players[i].available() { return; }
         }
         if self.front == Some(id) {
             self.hold_until = None;
@@ -830,7 +859,7 @@ impl Worker {
     }
 
     fn pick(&mut self, prefer: Option<u32>) {
-        let all: Vec<Candidate> = self.players.iter().map(|p| Candidate { id: p.id, playing: p.playing, seq: p.seq, web: p.web.is_some() }).collect();
+        let all: Vec<Candidate> = self.players.iter().filter(|p| p.available()).map(|p| Candidate { id: p.id, playing: p.playing, seq: p.seq, web: p.web.is_some() }).collect();
         let to = choose(&all, self.chosen, self.front, self.hold_until.is_some(), prefer, self.system_current());
         if to == self.front {
             return;
@@ -844,8 +873,13 @@ impl Worker {
     fn playback_changed(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         let now = Instant::now();
+        let available = self.players[i].available();
         let change = read_playback(&mut self.players[i], false, now);
         read_timeline(&mut self.players[i], now);
+        if available != self.players[i].available() {
+            self.dirty = true;
+            self.pick(None);
+        }
         if change.is_some() || self.front == Some(id) {
             self.dirty = true;
         }
@@ -854,14 +888,23 @@ impl Worker {
             Some(false) => self.paused(id),
             None => {}
         }
+        if change.is_some() && self.link.is_some() && tidy::is_browser(&self.players[i].app_id) {
+            self.sync_web();
+        }
     }
 
     fn timeline_changed(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         let now = Instant::now();
         let p = &mut self.players[i];
+        let available = p.available();
         let before = (p.pos_now(now), p.duration, p.timeline);
         read_timeline(p, now);
+        if available != p.available() {
+            self.dirty = true;
+            self.pick(None);
+            return;
+        }
         if self.front == Some(id) {
             // a jump (a seek in the app, a new song) is worth a frame; the count set right by a hair isn't
             let jumped = before.0.abs_diff(p.pos_now(now)) > Duration::from_millis(900) || before.1 != p.duration || before.2 != p.timeline;
@@ -883,10 +926,13 @@ impl Worker {
         if by.is_empty() {
             by = text(props.AlbumArtist());
         }
-        let thumb = thumbnail(&props);
+        let image_only = props.PlaybackType().and_then(|v| v.Value()).ok() == Some(windows::Media::MediaPlaybackType::Image);
+        let thumb = if image_only { None } else { thumbnail(&props) };
         let p = &mut self.players[i];
         let (title, artist) = tidy::tidy(&text(props.Title()), &by, tidy::is_browser(&p.app_id));
         let album = text(props.AlbumTitle());
+        let available = p.available();
+        p.image_only = image_only;
         let mut changed = title != p.title || artist != p.artist || album != p.album;
         (p.title, p.artist, p.album) = (title, artist, album);
         match thumb {
@@ -909,6 +955,14 @@ impl Worker {
                 (p.own_art, changed) = (false, true);
             }
             None => {}
+        }
+        if available != p.available() {
+            let newly_playing = p.available() && p.playing;
+            self.dirty = true;
+            if newly_playing && !self.front_playing() {
+                self.started(id);
+            }
+            self.pick(None);
         }
         if changed {
             self.dirty = true;
@@ -951,23 +1005,19 @@ impl Worker {
     // ── browser tabs (the optional extension) ──
 
     /// The tab Windows already shows (its browser's own session) stays Windows': that one has all the buttons.
-    fn shown_by_windows(&self, t: &WebTab) -> bool {
-        let norm = |s: &str| s.trim().to_lowercase();
-        let title = norm(&tidy::tidy(&t.title, &t.artist, true).0);
-        if title.chars().count() < 3 {
-            return false;
-        }
-        self.players.iter().any(|p| {
-            // (only that same browser's session: a song in Spotify with the same name is another player)
-            let same_browser = p.session.is_some() && tidy::is_browser(&p.app_id) && WebLink::link_name_of(&p.app_id).unwrap_or("Chrome") == t.browser;
-            let pt = norm(&p.title);
-            same_browser && pt.chars().count() >= 3 && (pt == title || title.contains(&pt) || pt.contains(&title))
-        })
-    }
-
     fn sync_web(&mut self) {
         let Some(link) = &self.link else { return };
-        let want: Vec<WebTab> = link.tabs().into_iter().filter(|t| !self.shown_by_windows(t)).collect();
+        let mut claimed = HashSet::new();
+        let want: Vec<WebTab> = link.tabs().into_iter().filter(|t| {
+            if t.title.trim().is_empty() && !t.playing && t.dur == 0. { return false; }
+            let (title, artist) = tidy::tidy(&t.title, &t.artist, true);
+            let (title, artist) = (title.trim().to_lowercase(), artist.trim().to_lowercase());
+            !self.players.iter().any(|p| {
+                p.session.is_some() && !claimed.contains(&p.id)
+                    && WebLink::link_name_of(&p.app_id) == Some(t.browser.as_str())
+                    && same_recording(p, &title, &artist, t.dur, t.playing) && claimed.insert(p.id)
+            })
+        }).collect();
         let gone: Vec<u32> = self.players.iter().filter(|p| p.web.as_ref().is_some_and(|w| !want.iter().any(|t| t.key == w.key))).map(|p| p.id).collect();
         let mut changed = !gone.is_empty();
         for id in gone {
@@ -1176,7 +1226,7 @@ impl Worker {
     }
 
     fn select(&mut self, id: u32) {
-        if self.index(id).is_none() {
+        if !self.players.iter().any(|p| p.id == id && p.available()) {
             return;
         }
         self.chosen = Some(id);
@@ -1275,7 +1325,7 @@ impl Worker {
         let wake = std::mem::take(&mut self.dirty);
         self.soft = false;
         let front = self.front.and_then(|id| self.players.iter().find(|p| p.id == id));
-        let mut snap = Snapshot { ready: true, players: self.players.iter().map(P::public).collect(), rate: 1.0, ..Default::default() };
+        let mut snap = Snapshot { ready: true, players: self.players.iter().filter(|p| p.available()).map(P::public).collect(), rate: 1.0, ..Default::default() };
         if let Some(p) = front {
             snap.current = Some(p.id);
             snap.source_app = p.app_id.clone();
@@ -1351,6 +1401,9 @@ fn unsubscribe(p: &P) {
 fn read_playback(p: &mut P, first: bool, now: Instant) -> Option<bool> {
     let info = p.session.as_ref()?.GetPlaybackInfo().ok();
     let status = info.as_ref().and_then(|i| i.PlaybackStatus().ok());
+    if let Some(status) = status {
+        p.inactive = matches!(status, Status::Closed | Status::Stopped);
+    }
     // "changing" is the gap between two songs: still playing, not a pause (no flicker of the pill or bars)
     let playing = status == Some(Status::Playing) || (status == Some(Status::Changing) && p.playing);
     if let Some(i) = &info {
@@ -1494,6 +1547,29 @@ mod tests {
     }
     fn tab(id: u32, playing: bool, seq: u64) -> Candidate {
         Candidate { id, playing, seq, web: true }
+    }
+
+    #[test]
+    fn session_evidence_ignores_game_overlays_and_respects_real_tabs() {
+        assert!(non_player("GameBar.exe"));
+        assert!(non_player("VALORANT-Win64-Shipping.exe"));
+        assert!(!non_player("Brave.exe"));
+        let mut p = P::new(42, "Chrome".into());
+        assert!(!p.available());
+        p.title = "Home".into();
+        p.artist = "Example".into();
+        p.duration = Duration::from_secs(180);
+        assert!(!same_recording(&p, "home", "", 180., true));
+        p.playing = true;
+        assert!(same_recording(&p, "home", "example", 180., true));
+        assert!(!same_recording(&p, "home alone", "", 180., true));
+        assert!(!same_recording(&p, "home", "someone else", 180., true));
+        assert!(!same_recording(&p, "home", "", 220., true));
+        p.image_only = true;
+        assert!(!p.available());
+        p.image_only = false;
+        p.inactive = true;
+        assert!(!p.available());
     }
 
     #[test]

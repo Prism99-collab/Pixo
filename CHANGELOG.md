@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.6.3] — 2026-12-26
+
+### What’s using your PC?
+
+Open **Hardware → Network** to see the last five minutes of traffic, even after you close the notch. Switch between 30 seconds, one minute and five minutes to spot a sudden spike.
+
+- **Hardware** gives graphs more room and uses color to flag spikes and high temperatures. The app list and alert reports are easier to scan.
+- **Cleanup** lets you review minimized apps and disk caches before you free up memory or remove files. Check the Drives tab for space on each drive.
+- **Music** has a single visualizer and better handling of multiple media sessions.
+
+#### Want to try Audio?
+
+Turn it on in **Preferences → Pages → Audio**. It’s hidden by default. Use the mixer for Windows app volumes or open a local file to try the equalizer, pitch and presets.
+
+Live effects are optional and start off. They need two playback devices and manual routing in Windows Volume Mixer. All audio sent to the spare output goes through Pixo. When you finish, set the app’s output back to Default.
+
 ## [3.6.2] — 2026-12-26
 
 ### Give your notch a little motion

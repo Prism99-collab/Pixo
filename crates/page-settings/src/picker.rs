@@ -305,7 +305,8 @@ mod tests {
         assert!(!move_page(&mut s, pages::MUSIC, pages::FLOW));
         assert!(!move_page(&mut s, pages::MUSIC, pages::MUSIC));
         assert!(move_page(&mut s, pages::SEARCH, pages::MUSIC));
-        assert_eq!(s.page_order[2], pages::FLOW as i32);
+        let slot = pages::DEFAULT_ORDER.iter().position(|&p| p == pages::FLOW).unwrap();
+        assert_eq!(s.page_order[slot], pages::FLOW as i32);
         assert_eq!(bar_pages(&s, false), [pages::HOME, pages::SEARCH, pages::MUSIC]);
         assert_eq!(s.pinned_pages, pins);
         assert!(move_page(&mut s, pages::SEARCH, pages::SETTINGS));
@@ -348,7 +349,7 @@ mod tests {
             surface.end(&gfx, ui.end()).unwrap();
             input.end_frame();
         };
-        // Open Reorder. Tap Music, then Flow. Try to drop Flow onto Home.
+        // Open Reorder. Tap Music, then Audio. Try to drop Audio onto Home.
         for (x, y) in [(345., 22.), (220., 56.), (350., 56.)] {
             for down in [false, true, false] { frame(x, y, down); }
         }
@@ -367,7 +368,7 @@ mod tests {
         assert!(!sheet.is_open());
         assert_eq!(commands, [Cmd::SettingsChanged]);
         assert_eq!(&bar_pages(&settings, true)[..4],
-            &[pages::HOME, pages::FLOW, pages::DESKS, pages::MUSIC]);
+            &[pages::HOME, pages::AUDIO, pages::FLOW, pages::MUSIC]);
     }
 
     #[test]

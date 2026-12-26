@@ -1,7 +1,7 @@
 //! The live numbers, published by one background thread and only while someone looks.
 //!
 //! - `Level::Off`: no new requests, workers exit after any outstanding OS call.
-//! - `Level::Light`: what the closed notch and the strain watch need. CPU and memory every 2.5 s; the graphics
+//! - `Level::Light`: CPU, memory and passive adapter counters every 2.5 s; the graphics
 //!   cards (load, memory, temperature) and the thermal zone every 5 s (`sensors_seq` ticks then).
 //! - `Level::Full`: CPU and network every 400 ms, sensors every 1.2 s, battery every 3 s,
 //!   processes every 2 s when needed, drives every 15 s.
@@ -57,9 +57,9 @@ pub struct Snapshot {
     pub watched_gpu: Option<f32>,
     /// The hottest ACPI thermal zone, when it reads like a thermometer. Not "the CPU temperature": see `ThermalZone`.
     pub thermal_zone: Option<ThermalZone>,
-    /// Hardware page or opt-in game latency.
+    /// Passive interface counters at Light and Full. Only Full reads the local IP.
     pub net: Net,
-    /// Full only.
+    /// Hardware page or opt-in game latency.
     pub ping: Ping,
     /// Full only. `None`: no battery (or not read).
     pub battery: Option<Battery>,
@@ -67,6 +67,8 @@ pub struct Snapshot {
     pub apps: Vec<App>,
     /// +1 each time `apps` was read.
     pub apps_seq: u64,
+    pub apps_ready: bool,
+    pub battery_ready: bool,
     /// Full only.
     pub drives: Vec<Drive>,
     /// Distinguish an outstanding request from an empty drive list.
@@ -136,6 +138,7 @@ pub struct Trend {
     pub cards: Vec<(u64, Option<f32>, Option<f32>)>,
     pub network: Option<(f32, f32)>,
     pub watts: Option<f32>,
+    pub thermal: Option<f32>,
 }
 
 impl Trend {
@@ -144,8 +147,9 @@ impl Trend {
             ms, seq: s.seq, cpu: s.cpu,
             ram: (s.memory.total > 0).then(|| s.memory.percent()),
             cards: s.gpus.iter().map(|g| (g.luid, g.load, g.temp_c)).collect(),
-            network: (s.level == Level::Full && s.net.ready && s.net.adapter.is_some())
+            network: (s.level != Level::Off && s.net.ready && s.net.online && s.net.adapter.is_some())
                 .then_some((s.net.down_bps as f32, s.net.up_bps as f32)),
+            thermal: s.thermal_zone.as_ref().map(|z| z.celsius),
             watts: s.battery.as_ref().and_then(|b| b.rate_w).map(f32::abs),
         }
     }
@@ -431,11 +435,34 @@ impl<I: Send + 'static, O: Send + 'static> Probe<I, O> {
 
 type Graphics = (Vec<Gpu>, crate::gpu::ProcessEngines, bool);
 
+#[derive(Clone, Copy)]
+struct NetworkRequest {
+    details: bool,
+    ping: bool,
+}
+
+fn network_reader() -> impl FnMut(NetworkRequest) -> (Net, Ping) {
+    let mut net = NetReader::new();
+    let mut pinger = None;
+    move |request| {
+        let net = net.read(request.details);
+        let ping = if request.ping && net.online && net.ready {
+            let name = net.adapter.as_ref().map_or("", |a| a.name.as_str());
+            pinger.get_or_insert_with(Pinger::new).step(true, name)
+        } else {
+            // A pending reply must not reappear after a disconnect or idle.
+            pinger = None;
+            Ping::default()
+        };
+        (net, ping)
+    }
+}
+
 #[derive(Default)]
 struct Readers {
     cpu: Option<Probe<(bool, bool, f64), (crate::cpu::CpuReading, bool)>>,
     gpu: Option<Probe<(), Graphics>>,
-    net: Option<Probe<(), (Net, Ping)>>,
+    net: Option<Probe<NetworkRequest, (Net, Ping)>>,
     battery: Option<Probe<(), Option<Battery>>>,
     drives: Option<Probe<(), Vec<Drive>>>,
     apps: Option<Probe<Arc<crate::gpu::ProcessEngines>, Vec<App>>>,
@@ -585,21 +612,19 @@ impl Sampler {
             self.sensors_at = None;
         }
 
-        if full || ctl.game_ping {
-            if let Some(pair) = Probe::warm_poll(&mut readers.net, quick, workers, "network", Some(()), 3000, || {
-                let mut net = NetReader::new();
-                let mut pinger = Pinger::new();
-                move |()| {
-                    let net = net.read();
-                    let network = net.adapter.as_ref().map(|a| a.name.as_str()).unwrap_or("");
-                    let ping = pinger.step(net.online, network);
-                    (net, ping)
-                }
-            }) {
-                (s.net, s.ping) = pair;
-            }
-        } else {
-            readers.net = None;
+        // Preserve the byte-counter baseline when the notch collapses. Use
+        // the existing sampler cadence, with no idle ping or address lookup.
+        let network = NetworkRequest { details: full, ping: full || ctl.game_ping };
+        let deadline = quick.or_else(|| (!fast).then(|| Instant::now() + Duration::from_millis(3)));
+        if let Some(pair) = Probe::warm_poll(&mut readers.net, deadline, workers, "network",
+            Some(network), if fast { 3000 } else { 6000 }, network_reader) {
+            (s.net, s.ping) = pair;
+        }
+        if !full {
+            s.net.local_ip = None;
+        }
+        if !network.ping {
+            s.ping = Ping::default();
         }
         if Probe::stale(&readers.net) {
             (s.net, s.ping) = Default::default();
@@ -627,7 +652,8 @@ impl Sampler {
             (self.battery_at, self.drives_at) = (None, None);
             (readers.battery, readers.drives) = (None, None);
         }
-        if Probe::stale(&readers.battery) {
+        s.battery_ready = !Probe::stale(&readers.battery);
+        if !s.battery_ready {
             s.battery = None;
         }
         s.drives_ready = !Probe::stale(&readers.drives);
@@ -646,6 +672,7 @@ impl Sampler {
                 // First enumeration establishes process times. Publish the next
                 // one with real CPU deltas and the latest available GPU engines.
                 if !priming {
+                    s.apps_ready = true;
                     s.apps = apps;
                     s.apps_seq += 1;
                 } else if readers.apps.as_ref().is_some_and(|p| p.pending.is_none()) {
@@ -658,7 +685,8 @@ impl Sampler {
         } else {
             (readers.apps, self.apps_at) = (None, None);
         }
-        if Probe::stale(&readers.apps) && !s.apps.is_empty() {
+        if Probe::stale(&readers.apps) && s.apps_ready {
+            s.apps_ready = false;
             s.apps.clear();
             s.apps_seq += 1;
         }
@@ -675,6 +703,24 @@ impl Sampler {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn passive_network_reader_does_not_open_ping_or_publish_an_address() {
+        let mut read = network_reader();
+        let passive = NetworkRequest { details: false, ping: false };
+        let (start, _) = read(passive);
+        std::thread::sleep(Duration::from_millis(250));
+        let (idle, ping) = read(passive);
+        assert!(idle.local_ip.is_none());
+        assert_eq!(ping, Ping::default());
+        // Offline machines have no traffic to record. Connected machines
+        // must reach a valid baseline even without a visible Hardware page.
+        if start.online && idle.online && start.adapter == idle.adapter {
+            assert!(idle.ready);
+            let snap = Snapshot { level: Level::Light, net: idle, ..Default::default() };
+            assert!(Trend::from_snapshot(&snap, 250).network.is_some());
+        }
+    }
 
     #[test]
     fn five_minutes_of_real_history_at_full_speed_and_idle() {
@@ -804,7 +850,8 @@ mod tests {
         m.set_level(Level::Light);
         std::thread::sleep(Duration::from_millis(700));
         let s = m.snapshot();
-        assert!(s.level == Level::Light && s.cores.is_empty() && s.net == Net::default(), "{s:?}");
+        assert!(s.level == Level::Light && s.cores.is_empty());
+        assert!(s.net.local_ip.is_none() && s.ping == Ping::default());
 
         m.set_level(Level::Off);
         std::thread::sleep(Duration::from_millis(400));

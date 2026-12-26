@@ -183,7 +183,7 @@ impl Target_Impl {
             let target = self.destination.load(Ordering::Relaxed);
             let accepted = crate::notch::accepts_point(point.x, point.y) && self.supported.get()
                 && target != usize::MAX
-                && (target != pixo_kit::pages::FLOW || self.files.get())
+                && (!matches!(target,pixo_kit::pages::FLOW | pixo_kit::pages::AUDIO) || self.files.get())
                 && (*out).0 & DROPEFFECT_COPY.0 != 0;
             self.hover(accepted);
             *out = if accepted {
@@ -235,7 +235,7 @@ impl IDropTarget_Impl for Target_Impl {
                 .filter(|_| self.supported.get())
             {
                 let page = self.destination.load(Ordering::Relaxed);
-                if (page != pixo_kit::pages::FLOW || matches!(payload, Payload::Files(_)))
+                if (!matches!(page,pixo_kit::pages::FLOW | pixo_kit::pages::AUDIO) || matches!(payload, Payload::Files(_)))
                     && self.tx.send((page, payload)).is_ok()
                 {
                     (self.wake)();

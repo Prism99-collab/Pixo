@@ -23,9 +23,9 @@ use pixo_ui::{id, mix, rect, rgb, EditStyle, Paint, Rect, TextStyle, Ui};
 const MUSIC_PAGE: usize = 17;
 const FPS_PAGE: usize = 18;
 const CLOCKS_PAGE: usize = 19;
-const SIDEBAR: [usize; 16] = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+const SIDEBAR: [usize; 17] = [0, 1, 2, 4, 21, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const LOOK_PAGES: [usize; 6] = [2, IDLE_PAGE, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
-const SECTIONS: [(&str, &str, &str); 21] = [
+const SECTIONS: [(&str, &str, &str); 22] = [
     ("General", "\u{E713}", "Language, startup and power"),
     (
         "Updates",
@@ -59,6 +59,7 @@ const SECTIONS: [(&str, &str, &str); 21] = [
     ("Game overlay", "", "FPS"),
     ("Salat clock", "", "Clocks"),
     ("Idle", "", "Collapsed display"),
+    ("Audio", "\u{E9E9}", "Equalizer, pitch and speaker routing"),
 ];
 
 #[derive(Default)]

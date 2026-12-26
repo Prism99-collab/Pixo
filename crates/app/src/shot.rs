@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -71,6 +71,10 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         settings.theme = t.clone();
     }
     settings.hidden_pages.clear();
+    if let Some(mode @ ("music-disc" | "music-cover")) = args.get(3).map(String::as_str) {
+        settings.music_view = mode.trim_start_matches("music-").into();
+        if let Some(style) = args.get(7) { settings.music_wave = style.clone(); }
+    }
     if args.get(3).is_some_and(|s| s == "clock") {
         if let Some(clock) = args.get(7) { settings.salat_clock.clone_from(clock); }
     }
@@ -93,11 +97,18 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     let mut hardware = pixo_page_hardware::HardwarePage::sample(pixo_page_hardware::Sample::Busy);
     use pixo_page_hardware::View as HardwareView;
     hardware.set_view(match args.get(3).map(String::as_str) {
-        Some("apps") => HardwareView::Apps,
+        Some("apps" | "io") => HardwareView::Apps,
+        Some("network") => HardwareView::Network,
+        Some("gpu") => HardwareView::Gpu,
         Some("alerts") => HardwareView::Alerts,
         Some("overlay") => HardwareView::Overlay,
         _ => HardwareView::Overview,
     });
+    match args.get(3).map(String::as_str) {
+        Some("io") => hardware.sort_apps(3),
+        Some("report") => hardware.preview_report(),
+        _ => {}
+    }
     view.set_page(pages::HOME, Box::new(pixo_page_home::HomePage::sample(pixo_page_home::Sample::Playing)));
     view.set_page(pages::HARDWARE, Box::new(hardware));
     use pixo_page_desks::DesksPage;
@@ -106,7 +117,13 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         Some("desk-empty") => DesksPage::sample_empty(),
         _ => DesksPage::sample(),
     }));
-    view.set_page(pages::CLEANUP, Box::new(crate::cleanup::CleanupPage::sample()));
+    let studio = crate::studio::Studio::sample(args.get(3).map(String::as_str), &mut view.settings);
+    view.set_page(pages::AUDIO, Box::new(studio));
+    view.set_page(pages::CLEANUP, Box::new(match args.get(3).map(String::as_str) {
+        Some("clean-disk") => crate::cleanup::CleanupPage::sample_tab(1),
+        Some("clean-drives") => crate::cleanup::CleanupPage::sample_tab(2),
+        _ => crate::cleanup::CleanupPage::sample(),
+    }));
     let mode = args.get(3).map(String::as_str).unwrap_or_default();
     view.set_page(pages::FLOW, Box::new(pixo_page_flow::FlowPage::sample_mode(mode)));
     let usage = match args.get(3).map(String::as_str) {
@@ -276,7 +293,9 @@ fn page_layouts_and_subviews() {
         }
     }
     for (page, modes) in [
-        (pages::HARDWARE, &["apps", "alerts", "overlay"][..]),
+        (pages::AUDIO, &["live-audio", "studio", "tone", "mix", "effects"][..]),
+        (pages::CLEANUP, &["clean-ram", "clean-disk", "clean-drives"][..]),
+        (pages::HARDWARE, &["hardware", "network", "apps", "io", "gpu", "report", "alerts", "overlay"][..]),
         (pages::DESKS, &["desk-edit", "desk-empty"]),
         (pages::TOOLBOX, &["pictures", "video", "empty", "options"]),
         (pages::SETTINGS, &["behaviour", "smart"]),

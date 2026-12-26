@@ -30,6 +30,14 @@ impl Default for State {
     }
 }
 impl HardwarePage {
+    pub fn preview_report(&mut self) {
+        if self.monitor.is_some() { return; }
+        self.open_log(None);
+        if let LogSource::Sample(events) = &self.log {
+            self.alerts.report = Some(report::Report::new(events, &self.snap));
+        }
+    }
+
     pub(super) fn mark_seen(&mut self) {
         match &mut self.log {
             LogSource::Real(log) => lock(log).mark_seen(),

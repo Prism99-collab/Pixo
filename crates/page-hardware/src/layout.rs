@@ -234,7 +234,7 @@ fn gear_and_apps_sort_are_clickable_without_touching_processes() {
         let mut state = pixo_ui::UiState::default();
         let mut cmds = vec![];
         let mut menu = Default::default();
-        for (n, (x, y)) in [(38., 198.), (250., 17.), (38., 198.), (250., 27.)]
+        for (n, (x, y)) in [(38., 198.), (250., 17.), (38., 198.), (250., 27.), (381., 20.), (381., 40.), (298., 40.)]
             .into_iter()
             .enumerate()
         {
@@ -267,7 +267,13 @@ fn gear_and_apps_sort_are_clickable_without_touching_processes() {
                     assert!(!p.editing);
                     p.set_view(View::Apps);
                 }
-                _ => assert_eq!(p.apps.sort, 1),
+                3 => assert_eq!(p.apps.sort, 1),
+                4 => {
+                    assert_eq!(p.apps.sort, 3);
+                    p.set_view(View::Network);
+                }
+                5 => assert_eq!(p.network_range, 2),
+                _ => assert_eq!(p.network_range, 0),
             }
         }
     }
@@ -277,13 +283,67 @@ fn gear_and_apps_sort_are_clickable_without_touching_processes() {
 fn idle_charts_do_not_request_frames_for_other_metrics() {
     let p = HardwarePage::sample(Sample::Busy);
     assert!(p.hist.moving(View::Cpu));
+    assert!(p.hist.moving(View::Network));
+    let mut quiet = HardwarePage::sample(Sample::Idle);
+    quiet.hist.cpu.push_at(60_400, 55.);
+    assert!(!quiet.hist.moving(View::Network));
     for view in [
-        View::Network,
         View::Memory,
         View::Battery,
         View::Apps,
         View::Alerts,
     ] {
         assert!(!p.hist.moving(view));
+    }
+}
+
+#[test]
+fn instrument_views_render_without_actions() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let off = gfx.offscreen(880, 432, 2.).unwrap();
+    for (key, sample) in [("abyss", Sample::Busy), ("mono", Sample::Unavailable)] {
+        let mut page = HardwarePage::sample(sample);
+        let th = Theme::for_key(key, 12);
+        let mut settings = Settings::default();
+        let mut input = pixo_ui::Input::default();
+        let mut cmds = vec![];
+        let mut menu = Default::default();
+        for (label, view) in [("overview",View::Overview), ("network",View::Network),
+            ("apps",View::Apps), ("io",View::Apps), ("gpu", View::Gpu), ("cpu", View::Cpu),
+            ("memory", View::Memory), ("drives", View::Drives), ("battery", View::Battery),
+            ("dual", View::Gpu), ("overlay", View::Overlay), ("report", View::Alerts)] {
+            if label == "battery" {
+                page.had_battery = true;
+                page.snap.battery_ready = true;
+            }
+            if label == "dual" && !page.snap.gpus.is_empty() {
+                page.snap.gpus[0].discrete = true;
+                page.snap.gpus.push(pixo_hw::Gpu {
+                    luid: 1, name: "Integrated graphics with a long adapter name".into(),
+                    shared_used: 2 << 30, shared_total: 16 << 30,
+                    ..Default::default()
+                });
+            }
+            page.set_view(view);
+            if label == "io" { page.sort_apps(3); }
+            if label == "report" { page.preview_report(); }
+            let mut state = pixo_ui::UiState::default();
+            for i in 0..5 {
+                let mut cv = off.begin(&gfx);
+                let r = rect(0.,0.,440.,216.);
+                cv.fill_rect(r, &th.body);
+                let mut ui = Ui::begin(cv, &mut input, &mut state, i as f64 * 0.2);
+                page.draw(&mut ui, &mut Cx { th:&th, settings:&mut settings,
+                    cmds:&mut cmds, menu:&mut menu, current:true }, r);
+                off.end(&gfx, ui.end()).unwrap();
+                input.end_frame();
+            }
+            assert_eq!(page.view(), view, "{label}");
+            assert!(cmds.is_empty());
+            if let Some(dir) = std::env::var_os("PIXO_HW_RENDER") {
+                off.save_png(&gfx, &std::path::PathBuf::from(dir).join(format!("{key}-{label}.png"))).unwrap();
+            }
+        }
     }
 }
