@@ -201,6 +201,12 @@ enum Action {
     Remove,
 }
 impl Action {
+    // A job can finish between pointer down and up. Bind presses to the
+    // action itself so the new occupant of the same slot cannot fire.
+    fn control_id(self, row: pixo_ui::Id) -> pixo_ui::Id {
+        mix(row, 10 + self as u64)
+    }
+
     fn info(self) -> (&'static str, &'static str) {
         match self {
             Action::Stop => ("\u{E71A}", "Stop"),
@@ -455,7 +461,10 @@ impl DownloadsPage {
         let end = r.right() - buttons.len() as f32 * 27. - 7.;
         let pic = rect(r.x + 7., r.cy() - 19., 40., 38.);
         let tile = ui.interact(mix(key, 91), rect(r.x, r.y, 51., r.h));
-        let hit = ui.interact(key, rect(r.x + 51., r.y, end - r.x - 51., r.h));
+        // The title changes from Details to Open or Versions, too.
+        let finished = j.status == Status::Done && !gone && !j.file.is_empty();
+        let target = if finished { 81 } else if choose_version { 82 } else { 83 };
+        let hit = ui.interact(mix(key, target), rect(r.x + 51., r.y, end - r.x - 51., r.h));
         if hit.hovered || tile.hovered {
             ui.cursor(pixo_ui::Cursor::Hand);
         }
@@ -486,7 +495,6 @@ impl DownloadsPage {
             ui.cv
                 .text("\u{E71E}", pic, &TextStyle::icon(14., Color::WHITE.a(zoom)));
         }
-        let finished = j.status == Status::Done && !gone && !j.file.is_empty();
         if !active && zoom < 0.99 {
             let (mark, ink) = match j.status {
                 Status::Done if !gone => ("\u{E73E}", th.c(rgb(0x58DFC1))),
@@ -537,19 +545,24 @@ impl DownloadsPage {
         } else {
             String::new()
         };
+        let note_style = th.text(if pct.is_some() { 12. } else { 10.5 })
+            .semibold().right().middle().trim().color(tint);
+        // Keep moving percentages anchored, but give translated action
+        // labels only the space they need. Leave a gap before the buttons.
+        let text_end = end - 3.;
         let label_w = if note.is_empty() {
             0.
         } else if pct.is_some() {
-            47.
+            45.
         } else {
-            68.
+            ui.cv.measure(&note, &note_style, f32::INFINITY).w.ceil().min(95.) + 2.
         };
         ui.cv.text(
             title,
             rect(
                 x,
                 r.y + if active { 3. } else { 6. },
-                end - x - label_w,
+                text_end - x - label_w - if label_w > 0. { 7. } else { 0. },
                 18.,
             ),
             &th.text(12.)
@@ -562,17 +575,12 @@ impl DownloadsPage {
             ui.cv.text(
                 &note,
                 rect(
-                    end - label_w,
+                    text_end - label_w,
                     r.y + if active { 3. } else { 6. },
                     label_w,
                     18.,
                 ),
-                &th.text(if pct.is_some() { 12. } else { 10.5 })
-                    .semibold()
-                    .right()
-                    .middle()
-                    .trim()
-                    .color(tint),
+                &note_style,
             );
         }
         let spark = active
@@ -660,8 +668,8 @@ impl DownloadsPage {
                 Action::Retry | Action::Open | Action::Versions => color,
                 _ => th.dim,
             };
-            let button = circle_button_in(ui, th, mix(key, 10 + i as u64), b, icon, 11., tint);
-            ui.tip(&button, b, &t(hint));
+            let button = circle_button_in(ui, th, action.control_id(key), b, icon, 11., tint);
+            ui.tip(&button, b, pixo_core::loc::tr(hint));
             if button.clicked {
                 let Some(g) = &self.grab else { return };
                 pixo_sound::play("Tap");
@@ -711,6 +719,17 @@ impl DownloadsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_stop_during_a_click_cannot_trigger_a_new_action() {
+        let row = id("test.download");
+        let stop = Action::Stop.control_id(row);
+        for status in [Status::Done, Status::Failed, Status::Stopped] {
+            for action in actions(status) {
+                assert_ne!(action.control_id(row), stop);
+            }
+        }
+    }
+
     #[test]
     fn setup_reports_the_tool_and_its_actual_progress() {
         use pixo_tools::heavy::{Step, Tool};

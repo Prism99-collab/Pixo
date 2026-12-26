@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.6.2] — 2026-12-26
+
+### Give your notch a little motion
+
+Open **Preferences → Appearance → Themes** and scroll to **Background effects**. Try **Tide** with the particles switched off for a slow wash of light, or use **Orbit** with a few gently spinning stars.
+
+- **Particles** lets you change the shape, color, speed and density. Switch them off without losing your choices.
+- **Motion** controls left and right, up and down, depth and rotation. Click a slider and use the arrow keys for small adjustments.
+- **Lighting** adds Aurora, Tide and Orbit with separate speed and brightness controls. Choose Still or Off for a quieter background.
+
+Mono starts black and Neon keeps its digital rain. Each has separate controls. The other seven themes share your effects settings.
+
+### Also fixed
+
+- Downloads keeps both files when two downloads finish with the same name. Clicking Stop just as a download finishes no longer triggers a different action.
+- Clearing notification history keeps messages that arrive while the change is being saved.
+- Desks makes better use of the screens still connected when you unplug a monitor.
+- Phone previews refresh when you edit or remove the original file.
+
 ## [3.6.1] — 2026-12-25
 
 If your Dynamic Island turned into a thin line after you resized it, this update fixes that. Pixo now keeps your custom size when you hide the face or turn off idle information, even over a maximized window.

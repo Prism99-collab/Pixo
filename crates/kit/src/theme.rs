@@ -297,6 +297,16 @@ fn flat(c: Color) -> Paint {
     Paint::Solid(c)
 }
 
+// Compare black and white text against the actual sRGB fill in linear light.
+// Their contrast ratios cross when (luminance + 0.05)^2 = 0.0525.
+fn accent_ink(fill: Color) -> Color {
+    let linear = |v: f32| {
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let y = 0.2126 * linear(fill.r) + 0.7152 * linear(fill.g) + 0.0722 * linear(fill.b);
+    if (y + 0.05).powi(2) > 0.0525 { Color::BLACK } else { Color::WHITE }
+}
+
 impl Theme {
     /// The theme for a key as it comes, before the user's own colours.
     pub fn for_key(key: &str, hour: u32) -> Theme {
@@ -340,21 +350,29 @@ impl Theme {
             brew: None,
         };
         match key {
-            "original" => Theme { family: Family::Plain, signature: sys::INDIGO, ..base },
+            "original" => Theme {
+                family: Family::Plain,
+                signature: sys::INDIGO,
+                body: v(&[stop(0., Color::BLACK), stop(0.62, rgb(0x080910)), stop(1., rgb(0x111221))]),
+                accent: rgb(0xA8ADFF),
+                on_accent: rgb(0x11132C),
+                knob_on: rgb(0x062A16),
+                ..base
+            },
             "mono" => {
                 let (ink, soft, line, step) = (Color::WHITE, argb(0xC4FFFFFF), argb(0x1CFFFFFF), argb(0x10FFFFFF));
                 Theme {
                     quiet: true,
                     body: flat(Color::BLACK),
                     rim_idle: 0.17,
-                    accent: rgb(0xE0E4E9),
+                    accent: rgb(0xF0F0F0),
                     on_accent: Color::BLACK,
                     clock: ink,
                     fps: ink,
                     dim: soft,
                     label: soft,
                     tile_flat: step,
-                    tile: v(&[stop(0.0, rgb(0x242426)), stop(1.0, rgb(0x121213))]),
+                    tile: v(&[stop(0.0, rgb(0x212121)), stop(1.0, rgb(0x131313))]),
                     edge: flat(argb(0x30FFFFFF)),
                     sheen: flat(Color::TRANSPARENT),
                     switch_off: flat(argb(0x2CFFFFFF)),
@@ -372,13 +390,13 @@ impl Theme {
                 let (ink, soft, line, step) = (rgb(0xECEBE8), argb(0xCBECEBE8), argb(0x17ECEBE8), argb(0x0FECEBE8));
                 Theme {
                     quiet: true,
-                    body: v(&[stop(0.0, rgb(0x0C100F)), stop(0.25, rgb(0x151A18)), stop(1.0, rgb(0x191F1D))]),
+                    body: v(&[stop(0.0, rgb(0x0C100F)), stop(0.25, rgb(0x101C19)), stop(1.0, rgb(0x162721))]),
                     top: rgb(0x0C100F),
                     rim: rgb(0xBED5BA),
                     rim_idle: 0.13,
-                    accent: rgb(0xAFCFAE),
+                    accent: rgb(0xB2E2BE),
                     on_accent: rgb(0x0E0E0F),
-                    signature: rgb(0xAFCFAE),
+                    signature: rgb(0xB2E2BE),
                     ink,
                     clock: ink,
                     fps: ink,
@@ -393,7 +411,7 @@ impl Theme {
                     switch_on: flat(ink),
                     knob_on: rgb(0x0E0E0F),
                     line,
-                    sheet: argb(0xFC0F0F10),
+                    sheet: argb(0xFC101C18),
                     sheet_edge: line,
                     button_radius: 5.0,
                     map: map_minimal,
@@ -401,9 +419,9 @@ impl Theme {
                 }
             }
             "liquid" => {
-                let (iris, ice, rose) = (rgb(0x9B7BFF), rgb(0xBFE6FF), rgb(0xFF9BD2));
+                let (iris, ice, rose) = (rgb(0x9B7BFF), rgb(0xADEAFF), rgb(0xFF9BD2));
                 Theme {
-                    body: v(&[stop(0.0, rgb(0x090913)), stop(0.54, rgb(0x0D0C1B)), stop(1.0, rgb(0x100F26))]),
+                    body: v(&[stop(0.0, rgb(0x090913)), stop(0.54, rgb(0x191333)), stop(1.0, rgb(0x101633))]),
                     top: rgb(0x090913),
                     rim: iris,
                     rim_idle: 0.23,
@@ -430,11 +448,11 @@ impl Theme {
                 }
             }
             "crystal" => Theme {
-                body: v(&[stop(0.0, argb(0xFC0A0612)), stop(0.54, argb(0xF8160C27)), stop(1.0, argb(0xF4261342))]),
+                body: v(&[stop(0.0, argb(0xFC0A0612)), stop(0.54, argb(0xF81E1133)), stop(1.0, argb(0xF418102E))]),
                 top: argb(0xFC0A0612),
                 rim: rgb(0xD9C4FF),
                 rim_idle: 0.28,
-                accent: rgb(0xB98CFF),
+                accent: rgb(0xD2B1FF),
                 on_accent: rgb(0x0B0614),
                 tint: Some(rgb(0x7A48D8)),
                 tint_always: true,
@@ -448,7 +466,8 @@ impl Theme {
                 edge: v(&[stop(0.0, argb(0x9CF1EAFF)), stop(0.55, argb(0x18B98CFF)), stop(1.0, argb(0x60B98CFF))]),
                 sheen: v(&[stop(0.0, argb(0x2CF1EAFF)), stop(1.0, argb(0x00F1EAFF))]),
                 switch_off: flat(argb(0x30E4D6FF)),
-                switch_on: flat(rgb(0x8A5CF0)),
+                switch_on: flat(rgb(0xB98CFF)),
+                knob_on: rgb(0x190F30),
                 sheet: argb(0xF4160D26),
                 sheet_edge: argb(0x50B98CFF),
                 button_radius: 7.0,
@@ -456,7 +475,7 @@ impl Theme {
                 ..base
             },
             "abyss" => Theme {
-                body: v(&[stop(0.0, rgb(0x010710)), stop(0.32, rgb(0x031D2B)), stop(1.0, rgb(0x010C1A))]),
+                body: v(&[stop(0.0, rgb(0x010710)), stop(0.32, rgb(0x042534)), stop(1.0, rgb(0x020D22))]),
                 top: rgb(0x010710),
                 rim: rgb(0x2EE6D6),
                 rim_idle: 0.26,
@@ -475,6 +494,7 @@ impl Theme {
                 sheen: v(&[stop(0.0, argb(0x1C7CF5FF)), stop(1.0, argb(0x007CF5FF))]),
                 switch_off: flat(rgb(0x0C2640)),
                 switch_on: flat(rgb(0x1FC8BA)),
+                knob_on: rgb(0x03222C),
                 sheet: argb(0xF6041826),
                 sheet_edge: argb(0x402EE6D6),
                 button_radius: 14.0,
@@ -482,11 +502,12 @@ impl Theme {
                 ..base
             },
             "g6" => Theme {
-                body: v(&[stop(0.0, argb(0xFC0B0516)), stop(0.54, argb(0xFA1E082A)), stop(1.0, argb(0xF83C0C34))]),
+                body: v(&[stop(0.0, argb(0xFC0B0516)), stop(0.54, argb(0xFA25102D)), stop(1.0, argb(0xF8361429))]),
                 top: argb(0xFC0B0516),
                 rim: rgb(0xFF6B7A),
                 rim_idle: 0.3,
                 accent: rgb(0xFF4F9A),
+                on_accent: rgb(0x180817),
                 tint: Some(rgb(0xB82E6A)),
                 clock: rgb(0xFFE3CF),
                 fps: rgb(0x22E1D1),
@@ -499,6 +520,7 @@ impl Theme {
                 sheen: v(&[stop(0.0, argb(0x12FFD9C0)), stop(1.0, argb(0x00FFD9C0))]),
                 switch_off: flat(rgb(0x3A1F48)),
                 switch_on: flat(rgb(0xFF4F9A)),
+                knob_on: rgb(0x220D20),
                 sheet: argb(0xF61A0B22),
                 sheet_edge: argb(0x50FF4F9A),
                 button_radius: 13.0,
@@ -529,7 +551,7 @@ impl Theme {
                     sheen: v(&[stop(0.0, b.foam.a(0x14 as f32 / 255.0)), stop(1.0, b.foam.a(0.0))]),
                     switch_off: flat(rgb(0x3E2A1D)),
                     switch_on: flat(b.accent),
-                    knob_on: rgb(0xFFF8EE),
+                    knob_on: rgb(0x29170C),
                     sheet: argb(0xF620140D),
                     sheet_edge: b.crema.a(0.3),
                     button_radius: 11.0,
@@ -581,9 +603,10 @@ impl Theme {
         t.pills = pick(&s.color_pills);
         if let Some(c) = pick(&s.color_accent) {
             t.accent = c;
-            t.on_accent = if c.luma() > 0.6 { Color::BLACK } else { Color::WHITE };
+            t.on_accent = accent_ink(c);
             if t.family != Family::Cut && !t.quiet {
                 t.switch_on = flat(c);
+                t.knob_on = t.on_accent;
             }
         }
         if let Some(c) = pick(&s.color_glow).filter(|_| t.key != "mono") {
@@ -680,6 +703,33 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_button_text_uses_the_higher_contrast_color() {
+        let mut settings = Settings::default();
+        for (hex, ink) in [
+            ("#FF0055", Color::BLACK), ("#777777", Color::BLACK),
+            ("#757575", Color::WHITE), ("#3322EE", Color::WHITE),
+        ] {
+            settings.color_accent = Some(hex.into());
+            let th = Theme::from_settings(&settings, 12);
+            assert_eq!(th.accent, Color::parse(hex).unwrap());
+            assert_eq!(th.on_accent, ink, "{hex}");
+        }
+    }
+
+    #[test]
+    fn custom_switches_keep_a_visible_thumb() {
+        let mut settings = Settings::default();
+        settings.neon = false;
+        for key in ["original", "liquid", "crystal", "abyss", "g6", "coffee"] {
+            settings.theme = key.into();
+            for (hex, ink) in [("#FFFFFF", Color::BLACK), ("#181828", Color::WHITE)] {
+                settings.color_accent = Some(hex.into());
+                assert_eq!(Theme::from_settings(&settings, 12).knob_on, ink, "{key}");
+            }
+        }
+    }
 
     #[test]
     fn mono_remains_black_with_saved_panel_and_glow() {

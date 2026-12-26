@@ -387,10 +387,12 @@ fn switch_cell(ui: &mut Ui, cx: &mut Cx, cell: Rect, i: usize, size: f32) {
         ui.cv.text(&label, text, &st);
     } else {
         let hint = t(e.hint);
-        let resp = &label_hit;
-        ui.tip(resp, text, &hint);
+        // Leave the destination suffix in the tooltip. It truncated the
+        // actual list of readings in the two-column Smart tab.
+        let summary = hint.split_once(" · ").map_or(hint.as_str(), |(main, _)| main);
+        ui.tip(&label_hit, text, &format!("{label}\n{hint}"));
         ui.cv.text(&label, rect(text.x, cell.cy() - 15.5, text.w, 16.0), &th.text(12.0).semibold().trim());
-        ui.cv.text(&hint, rect(text.x, cell.cy() + 1.5, text.w, 14.0), &th.text_dim(10.0).trim());
+        ui.cv.text(summary, rect(text.x, cell.cy() + 1.5, text.w, 14.0), &th.text_dim(10.0).trim());
     }
     if small_switch(ui, th, mix(id("settings.switch"), i as u64), cell.right(), cell.cy(), on) || label_hit.clicked {
         flip(cx, i);
@@ -414,9 +416,15 @@ fn found_row(ui: &mut Ui, cx: &mut Cx, row: Rect, i: usize) {
     let tab_st = th.text_dim(11.0).middle().right();
     let tw = ui.cv.measure(&tab, &tab_st, f32::INFINITY).w.ceil();
     let names = rect(cell.x, cell.y, cell.w - 44.0, cell.h);
+    let label = ui.interact(mix(id("settings.found.name"), i as u64), row.with_w(row.w - 38.));
+    if label.hovered { ui.cursor(Cursor::Hand); }
+    let hover = ui.fade(mix(id("settings.found.hover"), i as u64), label.hovered, 0.12);
+    if hover > 0.001 {
+        fill_shape(ui, th, row.inset_xy(0., 1.), 6., th.accent.a(0.11 * hover));
+    }
     ui.cv.text(&tab, names, &tab_st);
     ui.cv.text(&t(e.label), names.with_w(names.w - tw - 8.0), &th.text(12.0).medium().middle().trim());
-    if small_switch(ui, th, mix(id("settings.found"), i as u64), cell.right(), cell.cy(), on) {
+    if small_switch(ui, th, mix(id("settings.found"), i as u64), cell.right(), cell.cy(), on) || label.clicked {
         flip(cx, i);
     }
 }
@@ -670,9 +678,18 @@ impl SettingsPage {
                     found_row(ui, cx, rect(o.x, y, area.w, 29.0), *i);
                     y += 29.0;
                 }
-                let foot = format!("{}↵  {}", if found.is_empty() { format!("{}  ·  ", t("No setting by that name")) } else { String::new() }, t("Ask Pixo"));
-                ui.cv.text(&foot, rect(o.x + 4.0, y + 6.0, area.w - 8.0, 16.0), &th.text_dim(11.0).trim());
-                y += 24.0;
+                if found.is_empty() {
+                    let center = area.cy();
+                    ui.cv.text(&t("No setting by that name"), rect(o.x, center - 22., area.w, 22.), &th.text(13.).semibold().center().middle().trim());
+                    y = center;
+                }
+                if self.ask.trim().chars().count() > 1 {
+                    let foot = format!("↵  {}", t("Ask Pixo"));
+                    let st = th.text_dim(11.).middle().trim();
+                    let st = if found.is_empty() { st.center() } else { st };
+                    ui.cv.text(&foot, rect(o.x + 8., y + 4., area.w - 16., 18.), &st);
+                    y += 24.;
+                }
             }
             answer => {
                 let (text, tags, fade): (String, &[usize], f32) = match answer {

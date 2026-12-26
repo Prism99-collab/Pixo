@@ -8,18 +8,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E790}",
-        "Resize the closed notch",
-        "Drag the edges in Appearance → Idle to resize it live.",
+        "Make the background yours",
+        "Open Appearance → Themes to preview new effects.",
     ),
     (
         "\u{E9D9}",
-        "Fit selected readings",
-        "Choose Adjust to fit your readings in one or two rows.",
+        "Choose how particles move",
+        "Set direction, depth and spin, or switch them off.",
     ),
     (
         "\u{E9D2}",
-        "Line has its own size",
-        "Change Line without resizing your Dynamic Island.",
+        "Try softer lighting",
+        "Pick Aurora, Tide or Orbit. Keep it still if you prefer.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.6.1",
+        VERSION, "3.6.2",
         "Refresh the three welcome highlights before shipping"
     );
 }

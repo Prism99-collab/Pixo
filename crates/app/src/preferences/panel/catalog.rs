@@ -273,9 +273,7 @@ impl Form<'_, '_, '_> {
                 s.neon = s.theme == "neon";
             }
         }
-        if !s.neon && !matches!(s.theme.as_str(), "mono" | "neon") {
-            self.particles(s);
-        }
+        self.particles(s);
         self.theme_colors(s);
         self.group(MUSIC_PAGE, "Music");
         if self.visible(MUSIC_PAGE, "Animated visualizer") {

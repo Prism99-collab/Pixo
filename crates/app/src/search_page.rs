@@ -26,6 +26,18 @@ struct Index {
     starters: Vec<Entry>,
 }
 impl Index {
+    fn record_open(&self, settings: &pixo_core::settings::Settings, query: &str, e: &Entry) {
+        if track_usage(settings, e.kind) {
+            self.apps.used(e);
+        }
+        if settings.search_learn {
+            self.apps.picked(query, e);
+        }
+        if settings.search_recent {
+            self.apps.searched(query);
+        }
+    }
+
     fn request(&mut self, text: &str, shortcut: bool, scope: launcher::Scope) {
         self.gen = if shortcut {
             self.engine.query_kind(text, scope.kind())
@@ -34,6 +46,12 @@ impl Index {
         };
     }
 }
+
+fn track_usage(settings: &pixo_core::settings::Settings, kind: pixo_search::launcher::Kind) -> bool {
+    // Frequent apps needs app counts only. Never log documents for that tile list.
+    settings.search_learn || settings.search_frequent && kind == pixo_search::launcher::Kind::App
+}
+
 #[derive(Clone)]
 enum Action {
     Command(Cmd),
@@ -465,22 +483,10 @@ impl SearchPage {
                     rows.push((f.title.clone(), t("Copy"), Action::Copy(f.copy.clone())));
                 }
             }
-            let mut leading = 0;
-            if self.launcher {
-                leading = launcher::matches(&plan, self.scope, &mut rows);
-                if plan.pending_files {
-                    return rows;
-                }
-            } else {
-                for e in plan
-                    .entries
-                    .iter()
-                    .map(|x| &x.0)
-                    .chain(plan.files.iter().map(|x| &x.0))
-                    .take(30)
-                {
-                    rows.push((e.name.clone(), t(e.kind.name()), Action::Open(e.clone())));
-                }
+            // Both views must merge by score and deduplicate before the row cap.
+            let leading = launcher::matches(&plan, launcher::Scope::All, &mut rows);
+            if plan.pending_files {
+                return rows;
             }
             self.sources.append(&mut rows, &plan, cx.settings, idx.files.ready(), leading);
             let position = rows.len().min(3.max(leading));
@@ -1142,13 +1148,7 @@ impl Page for SearchPage {
                     let opened = launch(&e.target);
                     if opened {
                         if let Some(idx) = &self.index {
-                            idx.apps.used(&e);
-                            if cx.settings.search_learn {
-                                idx.apps.picked(&self.query, &e);
-                            }
-                            if cx.settings.search_recent {
-                                idx.apps.searched(&self.query);
-                            }
+                            idx.record_open(cx.settings, &self.query, &e);
                         }
                     }
                     opened
@@ -1181,6 +1181,21 @@ impl Page for SearchPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disabled_learning_only_counts_apps_for_frequent_tiles() {
+        use pixo_search::launcher::Kind;
+        let mut s = pixo_core::settings::Settings::default();
+        s.search_learn = false;
+        s.search_frequent = true;
+        assert!(track_usage(&s, Kind::App));
+        for kind in [Kind::File, Kind::Folder, Kind::Setting] {
+            assert!(!track_usage(&s, kind));
+        }
+        s.search_frequent = false;
+        assert!(!track_usage(&s, Kind::App));
+        s.search_learn = true;
+        assert!(track_usage(&s, Kind::File));
+    }
     #[test]
     fn browser_assistant_is_optional_and_encodes_the_query() {
         use pixo_search::intent::browser_assistant;

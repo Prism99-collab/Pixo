@@ -482,7 +482,9 @@ impl<'a, 'g> Ui<'a, 'g> {
             st.hover_id = hovered;
             st.hover_since = st.time;
         }
-        st.tip = None;
+        // Hints are read while drawing, before this resolution step. One
+        // follow-up frame makes a delayed hint appear even on an idle window.
+        let previous_tip = st.tip.take().map(|t| t.id);
         if let Some(t) = st.tip_next.take() {
             let wait = 0.55 - (st.time - st.hover_since);
             if wait <= 0.0 {
@@ -492,6 +494,7 @@ impl<'a, 'g> Ui<'a, 'g> {
                 st.wake_at = Some(st.wake_at.map_or(at, |w| w.min(at)));
             }
         }
+        st.animating |= previous_tip != st.tip.as_ref().map(|t| t.id);
         st.last_mouse = self.input.mouse;
         self.cv
     }
@@ -1001,6 +1004,26 @@ mod tests {
             if frame == 0 || frame == 19 { assert!(ui.st.springs.is_empty()); }
             if frame == 19 { assert!(!ui.st.animating); }
             surface.end(&gfx, ui.end()).unwrap();
+        }
+    }
+
+    #[test]
+    fn settled_hint_requests_one_frame_on_show_and_hide() {
+        crate::win::init_com();
+        let gfx = crate::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(24, 24, 1.).unwrap();
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        for (time, hovered, visible, repaint) in [
+            (0., true, false, false), (0.6, true, true, true),
+            (0.7, true, true, false), (0.8, false, false, true),
+            (0.9, false, false, false),
+        ] {
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, time);
+            let r = Response { id: 1, hovered, ..Default::default() };
+            ui.tip(&r, rect(0., 0., 16., 16.), "Settings");
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!((state.tip.is_some(), state.animating), (visible, repaint));
         }
     }
 

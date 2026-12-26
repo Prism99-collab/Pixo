@@ -114,7 +114,8 @@ impl Form<'_, '_, '_> {
             &mut s.fps_ram_color, &mut s.fps_ping_color,
         ].into_iter().enumerate() {
             if colors[i] {
-                self.overlay_color(i, labels[i], value);
+                let fallback = if i == 0 { self.th.fps } else { self.th.ink };
+                self.overlay_color(i, labels[i], value, fallback);
             }
         }
 
@@ -143,6 +144,7 @@ impl Form<'_, '_, '_> {
     pub(super) fn theme_colors(&mut self, s: &mut Settings) {
         self.group(3, "Colors");
         let mono = self.th.key == "mono";
+        let mut defaults = None;
         for (i, (label, value)) in [
             ("Accent", &mut s.color_accent), ("Glow", &mut s.color_glow),
             ("Edge", &mut s.color_edge), ("Clock", &mut s.color_clock),
@@ -150,41 +152,36 @@ impl Form<'_, '_, '_> {
         ].into_iter().enumerate() {
             if mono && matches!(i, 1 | 4) { continue; }
             if self.visible(3, label) || self.visible(3, "Colors") {
-                self.overlay_color(i + 7, label, value);
+                // All six reset previews share one unmodified palette.
+                let base = defaults.get_or_insert_with(|| {
+                    Theme::for_key(self.th.key, pixo_core::time::local_now().hour)
+                });
+                let fallback = match i {
+                    0 => base.accent,
+                    1 => base.tint.unwrap_or(base.top),
+                    2 => base.rim,
+                    3 => base.clock,
+                    4 => base.top,
+                    _ => self.th.accent.mix(self.th.ink, 0.28),
+                };
+                self.overlay_color(i + 7, label, value, fallback);
             }
         }
     }
 
-    fn overlay_color(&mut self, slot: usize, label: &str, value: &mut Option<String>) {
+    fn overlay_color(&mut self, slot: usize, label: &str, value: &mut Option<String>, fallback: Color) {
         let key = mix(id("prefs.fps.color"), slot as u64);
-        let b = self.next();
-        let compact = b.w < 528.;
-        let colors_y = if compact {
-            self.y += 32.;
-            b.bottom() + 11.
-        } else {
-            b.cy()
-        };
-        let colors_x = if compact { b.x + 25. } else { b.right() - 390. };
+        // Reserve space for the longest temperature labels. Keep the swatches
+        // inside the row hover and place its separator below both lines.
+        let compact = self.area.w - 10. < 596.;
+        let row = self.row(if compact { 82. } else { 50. });
+        let b = rect(row.x, row.y, row.w, 50.);
+        let colors_y = if compact { row.bottom() - 19. } else { b.cy() };
+        let colors_x = if compact { b.x + 22. } else { b.right() - 390. };
         let mut draft = self.overlay_colors[slot]
             .take()
             .unwrap_or_else(|| value.clone().unwrap_or_default());
         let mut pick = None;
-        let fallback = match slot {
-            0 => self.th.fps,
-            7..=12 => {
-                let base = Theme::for_key(self.th.key, pixo_core::time::local_now().hour);
-                match slot {
-                    7 => base.accent,
-                    8 => base.tint.unwrap_or(base.top),
-                    9 => base.rim,
-                    10 => base.clock,
-                    11 => base.top,
-                    _ => self.th.accent.mix(self.th.ink, 0.28),
-                }
-            }
-            _ => self.th.ink,
-        };
         let mut active = value
             .as_deref()
             .and_then(Color::parse)
@@ -248,9 +245,10 @@ impl Form<'_, '_, '_> {
         if self.ui.has_focus(key) || invalid {
             self.overlay_colors[slot] = Some(draft);
         }
-        self.ui
-            .cv
-            .fill_ellipse(pt(b.x + 22., b.cy()), 8., 8., active);
+        // Keep black and near-black selections visible against dark panels.
+        let sample = pt(b.x + 22., b.cy());
+        self.ui.cv.fill_circle(sample, 9., self.th.ink.a(0.30));
+        self.ui.cv.fill_circle(sample, 8., active);
         let w = if compact { b.w - 202. } else { b.w - 446. };
         self.ui.cv.text(
             &t(label),

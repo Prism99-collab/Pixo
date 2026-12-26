@@ -316,7 +316,7 @@ impl DownloadsPage {
             self.keyboard(ui, cx, false);
             self.prefs = true;
         }
-        let names = ["Auto", "Video", "Audio", "Images", "Page", "File"].map(t);
+        let names = ["Auto", "Video", "Audio", "Images", "Page", "File"].map(pixo_core::loc::tr);
         let selected = Mode::ALL
             .iter()
             .position(|m| m.key() == cx.settings.dl_kind)
@@ -327,7 +327,7 @@ impl DownloadsPage {
             th,
             id("dl.kind"),
             rect(r.x, r.y + 39., w, 27.),
-            &names.each_ref().map(String::as_str),
+            &names,
             selected,
         ) {
             cx.settings.dl_kind = Mode::ALL[i].key().into();
@@ -360,12 +360,14 @@ impl DownloadsPage {
             folder.margin(23., 0., 4., 0.),
             &th.text_dim(10.5).middle().trim(),
         );
-        ui.tip(
-            &hit,
-            folder,
-            &t("Saves to {0} · click for another folder, right-click to open it")
-                .replace("{0}", &path.to_string_lossy()),
-        );
+        if hit.hovered {
+            ui.tip(
+                &hit,
+                folder,
+                &pixo_core::loc::tr("Saves to {0} · click for another folder, right-click to open it")
+                    .replace("{0}", &path.to_string_lossy()),
+            );
+        }
         if self.grab.is_some() && hit.right_clicked {
             grab::open_result(&path, false);
         }

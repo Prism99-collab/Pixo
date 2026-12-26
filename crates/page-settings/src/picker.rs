@@ -1,7 +1,7 @@
 //! The page bar's "All pages" sheet: every page as a tile (click one to go there), and the same sheet for
 //! choosing which icons the bar shows. The shell draws it over the open panel while it is open.
 
-use pixo_core::loc::{t, t_key};
+use pixo_core::loc::{tr, tr_key};
 use pixo_core::settings::Settings;
 use pixo_kit::{pages, Cmd, Cx};
 use pixo_ui::{id, mix, rect, white, Color, Cursor, Ease, Rect, TextStyle, Ui};
@@ -42,8 +42,8 @@ pub fn change_pin(s: &mut Settings, page: usize) {
     s.show_all_page_icons = false;
 }
 
-fn label(page: usize) -> String {
-    t(if page == pages::HOME { "Home" } else { pages::NAMES[page] })
+fn label(page: usize) -> &'static str {
+    tr(if page == pages::HOME { "Home" } else { pages::NAMES[page] })
 }
 
 // Reorder only visible slots. Hidden pages keep their positions, and pins
@@ -142,14 +142,14 @@ impl PagePicker {
         let mut next: Option<Option<Sheet>> = None;
         let mut x = head.right();
         let command = |ui: &mut Ui, x: &mut f32, name: &str, text: &str| -> bool {
-            let text = t(text);
+            let text = tr(text);
             let st = th.text(11.0).center().middle();
-            let w = (ui.cv.measure(&text, &st, f32::INFINITY).w + 12.0).ceil();
+            let w = (ui.cv.measure(text, &st, f32::INFINITY).w + 12.0).ceil();
             *x -= w + 2.0;
             let r = rect(*x, head.cy() - 12.5, w, 25.0);
             *x -= 2.0;
             let resp = tile(ui, id(name), r, false);
-            ui.cv.text(&text, r, &st);
+            ui.cv.text(text, r, &st);
             resp.clicked
         };
         if command(ui, &mut x, "picker.done", if edit || reorder { "Done" } else { "Close" }) {
@@ -170,12 +170,12 @@ impl PagePicker {
         let title = if reorder {
             if self.selected.is_some() { "Tap a new position" } else { "Drag a page or tap two tiles" }
         } else if edit { "Page bar" } else { "All pages" };
-        ui.cv.text(&t(title), rect(head.x, head.y, x - head.x - 6., head.h), &th.title(if reorder { 12. } else { 14. }).middle().trim());
+        ui.cv.text(tr(title), rect(head.x, head.y, x - head.x - 6., head.h), &th.title(if reorder { 12. } else { 14. }).middle().trim());
 
         // ── the pages
         let grid = rect(body.x, head.bottom(), body.w, body.h - 36.0);
-        let pinned = pins(cx.settings);
-        let shown: Vec<usize> = order.iter().copied().filter(|p| !page_hidden(cx.settings, *p)).collect();
+        let mut shown = order;
+        shown.retain(|p| !page_hidden(cx.settings, *p));
         let rows = shown.len().div_ceil(3).max(6);
         let cell = |n: usize| grid.col(n % 3, 3, 0.).row(n / 3, rows, 0.).inset(2.);
         let target = if reorder && ui.input.mouse_in {
@@ -190,7 +190,8 @@ impl PagePicker {
                 r.x = ui.tween(mix(id("picker.x"), p as u64), r.x - grid.x, 0.14, Ease::OutCubic) + grid.x;
                 r.y = ui.tween(mix(id("picker.y"), p as u64), r.y - grid.y, 0.14, Ease::OutCubic) + grid.y;
             }
-            let is_pinned = p == pages::HOME || pinned.contains(&p);
+            let is_pinned = p == pages::HOME || cx.settings.show_all_page_icons
+                || cx.settings.pinned_pages.as_ref().is_none_or(|ids| ids.contains(&(p as i32)));
             let active = match sheet {
                 Sheet::Pages => p == current,
                 Sheet::Pins => is_pinned,
@@ -230,7 +231,7 @@ impl PagePicker {
                 }
             }
             let name = label(p);
-            if !reorder { ui.tip(&resp, r, &name); }
+            if !reorder { ui.tip(&resp, r, name); }
             ui.cv.text(pages::GLYPHS[p], rect(r.x + 7.0, r.y, 15.0, r.h), &TextStyle::icon(12.0, if active { tint } else { th.ink }));
             let mut text = rect(r.x + 27.0, r.y, r.w - 35.0, r.h);
             if reorder && !fixed {
@@ -242,11 +243,16 @@ impl PagePicker {
                 ui.cv.text(glyph, rect(r.right() - 20.0, r.y, 14.0, r.h), &TextStyle::icon(10.0, if is_pinned { tint } else { th.dim }));
                 text.w -= 16.0;
             }
-            let short = t_key(&format!("Picker.{}", pages::NAMES[p]), &name);
+            // Only these two pages have dedicated short translations.
+            let short = match p {
+                pages::CLIPBOARD => tr_key("Picker.Clipboard & Files", pages::NAMES[p]),
+                pages::AI_USAGE => tr_key("Picker.AI usage", pages::NAMES[p]),
+                _ => name,
+            };
             let st = th.text(11.5).middle();
-            let w = ui.cv.measure(&short, &st, f32::INFINITY).w;
+            let w = ui.cv.measure(short, &st, f32::INFINITY).w;
             // a long name shrinks a little to its tile rather than being cut
-            ui.cv.text(&short, text, &if w > text.w { st.size((11.5 * text.w / w).max(8.0)).trim() } else { st });
+            ui.cv.text(short, text, &if w > text.w { st.size((11.5 * text.w / w).max(8.0)).trim() } else { st });
             ui.pop();
             ui.pop();
             if resp.clicked && !reorder {

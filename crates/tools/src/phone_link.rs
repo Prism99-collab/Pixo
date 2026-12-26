@@ -152,6 +152,13 @@ struct Run {
     token: String,
 }
 
+#[derive(PartialEq, Eq)]
+struct MediaStamp {
+    date: (i32, u32, u32),
+    modified: std::time::SystemTime,
+    size: u64,
+}
+
 struct State {
     run: Option<Arc<Run>>,
     accept: Option<std::thread::JoinHandle<()>>,
@@ -168,7 +175,7 @@ struct State {
     epoch: u64,
     skipped: usize,
     /// The dated-now copies of shared photos and videos: id → (file, the day it was made for).
-    fresh: HashMap<String, (PathBuf, (i32, u32, u32))>,
+    fresh: HashMap<String, (PathBuf, MediaStamp)>,
     events: Vec<PhoneEvent>,
     last_activity: Instant,
     strikes: HashMap<IpAddr, Strikes>,
@@ -513,13 +520,13 @@ impl Inner {
     // old session must never close a new one or interrupt a fresh transfer.
     fn stop(&self, mut st: std::sync::MutexGuard<'_, State>, idle: bool) {
         let Some(run) = st.run.take() else { return };
+        run.stop.store(true, Ordering::SeqCst);
         (st.ip, st.address, st.qr, st.phone) = (None, None, None, None);
         st.forget_all();
         st.cancel_queue();
         st.event(PhoneEvent::Stopped { idle });
         let (accept, conns) = (st.accept.take(), std::mem::take(&mut st.conns));
         drop(st);
-        run.stop.store(true, Ordering::SeqCst);
         self.idle.notify_all();
         for (_, (_, stream)) in conns {
             let _ = stream.shutdown(Shutdown::Both);
@@ -547,25 +554,30 @@ impl Inner {
         }
         let _one_at_a_time = lock(&self.fresh_gate);
         let now = pixo_core::time::local_now();
-        let today = (now.year, now.month, now.day);
-        if let Some((made, day)) = lock(&self.state).fresh.get(id) {
-            if *day == today && made.is_file() {
-                return Some(made.clone());
-            }
-        }
+        if stop.load(Ordering::Relaxed) { return None; }
+        // A phone may request the same row after the user edits or replaces
+        // the original. A matching calendar date alone cannot validate a copy.
+        let meta = fs::metadata(&src).ok()?;
+        let stamp = MediaStamp {
+            date: (now.year, now.month, now.day),
+            modified: meta.modified().ok()?,
+            size: meta.len(),
+        };
+        let cached = lock(&self.state).fresh.get(id)
+            .filter(|(_, prior)| prior == &stamp).map(|(path, _)| path.clone());
+        if let Some(made) = cached.filter(|p| p.is_file()) { return Some(made); }
         let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let dst = fresh_dir().join(format!("{id}.{ext}"));
         let made = fs::create_dir_all(fresh_dir()).is_ok() && if is_video(&src) { fresh_video(&src, &dst, stop) } else { fresh_photo(&src, &dst, &exif_stamp(&now)) };
-        if !made {
-            let _ = fs::remove_file(&dst);
-            return Some(src);
-        }
         let mut st = lock(&self.state);
-        if st.item(id).is_none() {
-            let _ = fs::remove_file(&dst); // (taken off the list meanwhile)
-            return None;
+        if stop.load(Ordering::Relaxed) || st.item(id).is_none() || !made {
+            let fallback = !made && !stop.load(Ordering::Relaxed) && st.item(id).is_some();
+            st.fresh.remove(id);
+            drop(st);
+            let _ = fs::remove_file(&dst);
+            return fallback.then_some(src);
         }
-        st.fresh.insert(id.to_string(), (dst.clone(), today));
+        st.fresh.insert(id.to_string(), (dst.clone(), stamp));
         Some(dst)
     }
 }
@@ -1343,6 +1355,7 @@ fn receive_file(inner: &Arc<Inner>, stream: &mut TcpStream, already: &[u8], name
         drop(file);
         loop {
             let target = free_path(&dir, name);
+            if run.stop.load(Ordering::Relaxed) { return Err(400); }
             // (a move that never replaces a file that's there)
             match unsafe { MoveFileW(&HSTRING::from(part.as_path()), &HSTRING::from(target.as_path())) } {
                 Ok(()) => break Ok(target),
@@ -1351,14 +1364,18 @@ fn receive_file(inner: &Arc<Inner>, stream: &mut TcpStream, already: &[u8], name
             }
         }
     })();
+    // Slow storage should never hold up the UI's snapshot lock.
+    if let Ok(path) = &result {
+        let mut mark = path.as_os_str().to_os_string();
+        mark.push(":Zone.Identifier");
+        let _ = fs::write(mark, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    } else if let Some(part) = owned {
+        let _ = fs::remove_file(part);
+    }
     let mut st = lock(&inner.state);
     st.last_activity = Instant::now();
     let outcome = match result {
         Ok(path) => {
-            // marked as come from outside, as a browser marks a download: Windows then checks a program before running it
-            let mut mark = path.as_os_str().to_os_string();
-            mark.push(":Zone.Identifier");
-            let _ = fs::write(mark, b"[ZoneTransfer]\r\nZoneId=3\r\n");
             if let Some(item) = st.item(&id) {
                 item.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 (item.path, item.done, item.bytes) = (Some(path.clone()), true, length);
@@ -1367,9 +1384,6 @@ fn receive_file(inner: &Arc<Inner>, stream: &mut TcpStream, already: &[u8], name
             Ok(())
         }
         Err(code) => {
-            if let Some(part) = owned {
-                let _ = fs::remove_file(part);
-            }
             if let Some(item) = st.item(&id) {
                 item.failed = true;
             }
@@ -1379,6 +1393,8 @@ fn receive_file(inner: &Arc<Inner>, stream: &mut TcpStream, already: &[u8], name
         }
     };
     drop(st);
+    // An incoming row that just finished (or failed) is now recyclable.
+    inner.pump();
     (inner.wake)();
     outcome
 }
@@ -1766,6 +1782,24 @@ mod tests {
         link.stop();
         assert_eq!(link.snapshot().queued, 0);
         assert!(file.exists());
+    }
+
+    #[test]
+    fn phone_preview_tracks_edits_and_removal_of_the_original() {
+        let dir = crate::test_dir("phone-cache");
+        let link = PhoneLink::new(pixo_core::no_wake(), None);
+        let path = dir.join("photo.jpg");
+        fs::write(&path, b"first").unwrap();
+        let id = link.share_file(&path).unwrap().id;
+        let stop = AtomicBool::new(false);
+        let first = link.inner.fresh(&id, &stop).unwrap();
+        assert_ne!(first, path);
+        fs::write(&path, b"edited").unwrap();
+        assert_eq!(fs::read(link.inner.fresh(&id, &stop).unwrap()).unwrap(), b"edited");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(link.inner.fresh(&id, &stop), None);
+        link.remove_item(&id);
+        assert!(!first.exists());
     }
 
     #[test]

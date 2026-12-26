@@ -341,6 +341,9 @@ impl Inner {
         let (terms, filter) = if understood || matches!(kind, Some(Kind::App | Kind::Setting | Kind::Folder)) { (find.to_string(), None) } else { search_filter::parse(find, &now) };
         let quick = launcher && filter.is_none() && !terms.trim().is_empty();
         let folded = crate::fold::fold(terms.trim());
+        // "Photos" and "Documents" double as file filters. In All, keep the
+        // exact launch target alongside the filtered files, even for "open …".
+        let exact_target = (filter.is_some() && !literal).then(|| crate::fold::fold(find.trim()));
         let bonus = |e: &Entry| Self::desktop_lift(e, opts.desktop_hidden) + if opts.learn { self.index.habit(e) + self.index.pick_boost(q, e) } else { 0.0 };
 
         let rank = |e: &Entry, score: f64| {
@@ -353,11 +356,17 @@ impl Inner {
 
         // apps, settings, places and the files the notch knows by heart
         let known = self.index.entries();
-        let links = (quick && matches!(kind, None | Some(Kind::App)) && !folded.ends_with(".lnk"))
+        let links = (launcher && matches!(kind, None | Some(Kind::App)) && !folded.ends_with(".lnk"))
             .then(|| self.index.desktop_apps());
         let mut entries: Vec<(&Entry, f64)> = Vec::new();
         for e in known.iter().chain(links.iter().flat_map(|list| list.iter())) {
             if kind.is_some_and(|k| k != e.kind) {
+                continue;
+            }
+            if exact_target.as_deref() == Some(e.key.as_str())
+                && (e.kind == Kind::App || e.kind == Kind::Folder && e.detail.as_deref() == Some("Place"))
+            {
+                entries.push((e, launcher::ranked(e, find, launcher::score(find, e), bonus(e))));
                 continue;
             }
             let s = match &filter {
@@ -387,6 +396,9 @@ impl Inner {
         // original .lnk remains searchable with an explicit extension or Files.
         let duplicate_link = |e: &Entry| {
             let Some(links) = &links else { return false };
+            if !quick && e.kind != Kind::App {
+                return false; // explicit file filters such as .lnk keep the file
+            }
             if !e.key.ends_with(".lnk") && !(e.kind == Kind::App && e.detail.as_deref() == Some("Desktop")) {
                 return false;
             }
@@ -540,6 +552,26 @@ mod tests {
         assert!(facts.modified > 1_600_000_000 && facts.size > 1000 && e.file_facts(&exe, true).modified == facts.modified); // (kept: the second ask is not a second look)
         e.end_session();
         assert_eq!(e.file_facts(&exe, true), FileFacts { modified: 0, size: -1 }); // a file is not a folder
+    }
+
+    #[test]
+    fn filter_words_keep_exact_launch_targets_in_all_results() {
+        let index = LauncherIndex::for_test(vec![
+            Entry::new("Photos", "shell:AppsFolder\\Photos", Kind::App, None),
+            Entry::new("Photos Editor", "shell:AppsFolder\\Editor", Kind::App, None),
+            Entry::new("Documents", r"Z:\Documents", Kind::Folder, Some("Place")),
+        ]);
+        let engine = SearchEngine::new(index, FileIndex::new(), pixo_core::no_wake());
+        engine.set_options(EngineOptions { commands: true, ..Default::default() });
+        for (q, expected) in [(" PHOTOS ", "Photos"), ("documents", "Documents")] {
+            let all = engine.inner.compute(q, 1, SearchMode::Launcher(None));
+            assert_eq!(names(&all), [expected]);
+            assert!(all.filter.is_some());
+            let files = engine.inner.compute(q, 1, SearchMode::Launcher(Some(Kind::File)));
+            assert!(files.filter.is_some() && files.entries.is_empty());
+        }
+        assert_eq!(names(&engine.compute("open photos", 1, false)), ["Photos"]);
+        assert!(engine.compute("photos yesterday", 1, false).entries.is_empty());
     }
 
     #[test]

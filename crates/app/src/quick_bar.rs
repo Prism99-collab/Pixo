@@ -1,5 +1,5 @@
 //! Quick actions in the open notch. Only query Explorer on entry and after a toggle.
-use pixo_core::{loc::t, settings::Settings};
+use pixo_core::{loc::tr, settings::Settings};
 use pixo_kit::{circle_button, fill_shape, theme, Cmd, Theme};
 use pixo_notify::shell;
 use pixo_ui::{id, rect, Rect, Ui};
@@ -34,44 +34,19 @@ impl QuickBar {
             self.desktop = shell::desktop_icons_shown();
             self.checked = Some(now);
         }
-        let mut buttons = Vec::with_capacity(5);
-        let next = theme::next_key(if s.neon { "neon" } else { &s.theme });
-        if expanded {
-            if let Some(shown) = self.desktop {
-                buttons.push((
-                    "desktop",
-                    if shown { "\u{E890}" } else { "\u{ED1A}" },
-                    t(if shown {
-                        "Hide desktop icons"
-                    } else {
-                        "Show desktop icons"
-                    }),
-                ));
-            }
-            buttons.push((
-                "theme",
-                "\u{E790}",
-                format!("{} · {}", t("Next theme"), theme::name_of(next)),
-            ));
-            buttons.push((
-                "lock",
-                "\u{E72E}",
-                t("Lock the notch · unlock from the tray icon"),
-            ));
-        }
-        // Keep these buttons anchored as the extra actions unfold to their left.
-        buttons.push(("header.preferences", "\u{E713}", t("Settings…")));
-        if s.search_button {
-            buttons.push((
-                "search",
-                "\u{E721}",
-                t(if taken {
-                    "Shortcut in use · Open search"
-                } else {
-                    "Open search"
-                }),
-            ));
-        }
+        // Keep the trailing actions anchored. No button list or translated
+        // hint strings need to be allocated on each frame of a page slide.
+        let shown = self.desktop.unwrap_or(false);
+        let buttons = [
+            ("desktop", if shown { "\u{E890}" } else { "\u{ED1A}" },
+                if shown { "Hide desktop icons" } else { "Show desktop icons" }),
+            ("theme", "\u{E790}", "Next theme"),
+            ("lock", "\u{E72E}", "Lock the notch · unlock from the tray icon"),
+            ("header.preferences", "\u{E713}", "Settings…"),
+            ("search", "\u{E721}", if taken { "Shortcut in use · Open search" } else { "Open search" }),
+        ];
+        let first = if expanded { usize::from(self.desktop.is_none()) } else { 3 };
+        let buttons = &buttons[first..4 + usize::from(s.search_button)];
         let width = buttons.len() as f32 * 23. + 4.;
         let plate = rect(right - width, status.cy() - 12., width, 24.);
         if !home && expanded {
@@ -81,10 +56,17 @@ impl QuickBar {
             ui.wake_in((self.unfold_until - now).max(0.01));
         }
         fill_shape(ui, th, plate, 12., th.ink.a(0.065));
-        for (i, (key, glyph, hint)) in buttons.into_iter().enumerate() {
+        for (i, (key, glyph, hint)) in buttons.iter().copied().enumerate() {
             let b = rect(plate.x + 2. + 23. * i as f32, plate.y + 1., 22., 22.);
             let res = circle_button(ui, th, id(key), b, glyph, 11.5);
-            ui.tip(&res, b, &hint);
+            if res.hovered && !res.held {
+                if key == "theme" {
+                    let next = theme::next_key(if s.neon { "neon" } else { &s.theme });
+                    ui.tip(&res, b, &format!("{} · {}", tr(hint), theme::name_of(next)));
+                } else {
+                    ui.tip(&res, b, tr(hint));
+                }
+            }
             if res.clicked {
                 match key {
                     "desktop" => {
@@ -95,8 +77,8 @@ impl QuickBar {
                         }
                     }
                     "theme" => {
-                        s.theme = next.into();
-                        s.neon = next == "neon";
+                        s.theme = theme::next_key(if s.neon { "neon" } else { &s.theme }).into();
+                        s.neon = s.theme == "neon";
                         cmds.push(Cmd::SettingsChanged);
                     }
                     "lock" => cmds.push(Cmd::LockNotch),

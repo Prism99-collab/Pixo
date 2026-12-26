@@ -273,6 +273,7 @@ impl FlowPage {
             {
                 self.project = None;
                 self.offset = 0;
+                release_editor(ui, cx);
                 return;
             }
             let p = &mut self.log.projects[index];
@@ -292,6 +293,7 @@ impl FlowPage {
             ui.tip(&hit, more, &t("Hide, clear or delete project"));
             if hit.clicked && !self.log.readonly {
                 self.manage = Some(Manage::Project);
+                release_editor(ui, cx);
                 return;
             }
             if let Some(n) = segment(
@@ -373,7 +375,7 @@ impl FlowPage {
                 if circle_button(
                     ui,
                     th,
-                    id(&format!("flow.remove{j}")),
+                    pixo_ui::mix(id("flow.remove"), id(&item.key)),
                     at(296., y + 7., 25., 25.),
                     "\u{e711}",
                     11.,
@@ -598,17 +600,13 @@ impl Page for FlowPage {
                 self.switch(0)
             } else if self.detail.is_some() {
                 self.leave_detail();
-                ui.set_focus(0);
-                cx.cmds.push(Cmd::WantKeyboard(false));
-                cx.cmds.push(Cmd::HoldOpen(false));
             } else if self.tab == 0 {
                 self.dashboard.reset();
-                ui.set_focus(0);
-                cx.cmds.push(Cmd::HoldOpen(false));
-                cx.cmds.push(Cmd::WantKeyboard(false));
-            } else {
-                self.project = None
+            } else if self.project.take().is_none() && !self.query.is_empty() {
+                self.query.clear();
+                self.results_dirty = true;
             }
+            release_editor(ui, cx);
             self.offset = 0
         }
         let x = r.x + 13.;
@@ -711,21 +709,16 @@ fn work_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item) -> pixo_ui::Response {
 }
 fn recent_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item, seconds:u32) -> pixo_ui::Response {
     let resp = ui.interact(id(&format!("flow.item{}", i.key)), r);
-    ui.tip(
-        &resp,
-        r,
-        &format!(
-            "{} · {} · {}",
-            i.name, i.app,
-            t(if i.path.is_some() || i.url.is_some() {
-                "Open"
-            } else if i.window.is_some() {
-                "Switch to window"
-            } else {
-                "Copy name"
-            })
-        ),
-    );
+    if resp.hovered {
+        let action = pixo_core::loc::tr(if i.path.is_some() || i.url.is_some() {
+            "Open"
+        } else if i.window.is_some() {
+            "Switch to window"
+        } else {
+            "Copy name"
+        });
+        ui.tip(&resp, r, &format!("{} · {} · {action}", i.name, i.app));
+    }
     tile(ui, th, r, resp.hovered);
     if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
     let glyph = match i.kind.as_str() {
@@ -809,6 +802,12 @@ fn button(ui: &mut Ui, th: &Theme, r: Rect, s: &str, tone: Tone) -> bool {
     ui.pop();
     resp.clicked
 }
+fn release_editor(ui: &mut Ui, cx: &mut Cx) {
+    ui.set_focus(0);
+    cx.cmds.push(Cmd::WantKeyboard(false));
+    cx.cmds.push(Cmd::HoldOpen(false));
+}
+
 fn edit(ui: &mut Ui, cx: &mut Cx, r: Rect, hint: &str, value: &mut String) -> bool {
     let response = field(
         ui,

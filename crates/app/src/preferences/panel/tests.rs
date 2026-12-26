@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn compact_dimension_control_supports_drag_and_pixel_adjustment() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(660, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    panel.filter = "custom notch width".into();
+    let mut s = Settings { closed_style: "capsule".into(), ..Default::default() };
+    let mut state = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    for (i, expected) in [0., 268., 512., 512., 511.].into_iter().enumerate() {
+        input.mouse = pixo_ui::pt(if i < 2 { 427. } else { 610. }, 167.);
+        input.down[0] = i == 1 || i == 2;
+        input.pressed[0] = i == 1;
+        input.released[0] = i == 3;
+        if i == 4 {
+            input.keys.push(pixo_ui::KeyPress {
+                vk: 37, ctrl: false, shift: false, alt: false, repeat: false,
+            });
+        }
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64 * 0.06);
+        panel.draw(&mut ui, &mut s, 660., 360., false);
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+        assert_eq!(s.notch_width, expected, "frame {i}");
+    }
+}
+
+#[test]
 fn notification_sliders_accept_endpoints_and_enable_shared_timing() {
     pixo_ui::win::init_com();
     let g = pixo_ui::Gfx::new(true).unwrap();
@@ -439,6 +469,103 @@ fn idle_preview_sizes_render_without_mutating_geometry() {
         assert_eq!(before, crate::shape::Sizes::from(&s));
         if let Some(dir) = std::env::var_os("PIXO_IDLE_PREVIEW_DIR") {
             off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("{style}-{width}-{n}.png"))).unwrap();
+        }
+    }
+}
+
+
+#[test]
+fn escape_from_filtered_results_resets_the_section_scroll() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(560, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut s = Settings::default();
+    let mut input = pixo_ui::Input::default();
+    let mut state = pixo_ui::UiState::default();
+    panel.filter = "appearance".into();
+    let body = id("prefs.body");
+    input.focused = true;
+    for frame in 0..2 {
+        if frame == 1 {
+            state.scroll(body).jump(120.);
+            input.keys.push(pixo_ui::KeyPress {
+                vk: 27, ctrl: false, shift: false, alt: false, repeat: false,
+            });
+        }
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, frame as f64);
+        panel.draw(&mut ui, &mut s, 560., 360., false);
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+    }
+    assert!(panel.filter.is_empty());
+    assert_eq!(state.scroll(body).y, 0.);
+    assert_eq!(state.scroll(body).target, 0.);
+}
+
+#[test]
+fn background_motion_edits_the_active_theme_with_one_degree_steps() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let surface = g.offscreen(906, 710, 1.).unwrap();
+    for key in ["mono", "neon", "abyss"] {
+        let mut s = Settings { theme: key.into(), neon: key == "neon", ..Default::default() };
+        let mut panel = Panel::default();
+        panel.select("Themes");
+        panel.filter = "rotation (°/s)".into();
+        let mut input = pixo_ui::Input::default();
+        let mut state = pixo_ui::UiState::default();
+        input.mouse_in = true;
+        input.focused = true;
+        for frame in 0..4 {
+            input.mouse = pixo_ui::pt(795., 262.);
+            input.down[0] = frame == 1;
+            input.pressed[0] = frame == 1;
+            input.released[0] = frame == 2;
+            if frame == 3 {
+                input.keys.push(pixo_ui::KeyPress {
+                    vk: 37, ctrl: false, alt: false, shift: false, repeat: false,
+                });
+            }
+            let mut ui = Ui::begin(surface.begin(&g), &mut input, &mut state, frame as f64 * 0.05);
+            panel.draw(&mut ui, &mut s, 906., 710., false);
+            surface.end(&g, ui.end()).unwrap();
+            input.end_frame();
+        }
+        assert_eq!(s.mono_particles.spin, if key == "mono" {179} else {0});
+        assert_eq!(s.neon_particles.spin, if key == "neon" {179} else {0});
+        assert_eq!(s.particles.spin, if key == "abyss" {179} else {0});
+    }
+}
+
+#[test]
+fn background_tabs_preview_without_mutating_choices() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let surface = g.offscreen(906, 710, 1.).unwrap();
+    let mut s = Settings { theme: "abyss".into(), neon: false, ..Default::default() };
+    s.particles.horizontal = 32;
+    s.particles.vertical = 70;
+    s.particles.depth = -24;
+    s.particles.spin = 45;
+    s.particles.lighting = "Aurora".into();
+    let original = s.clone();
+    let mut panel = Panel::default();
+    panel.select("Themes");
+    let mut input = pixo_ui::Input::default();
+    let mut state = pixo_ui::UiState::default();
+    for tab in 0..3 {
+        panel.effects_tab = tab;
+        for frame in 0..8 {
+            if frame > 0 { state.scroll(id("prefs.body")).jump(290.); }
+            let mut ui = Ui::begin(surface.begin(&g), &mut input, &mut state, (8 * tab + frame) as f64 * 0.1);
+            panel.draw(&mut ui, &mut s, 906., 710., false);
+            surface.end(&g, ui.end()).unwrap();
+            input.end_frame();
+        }
+        assert_eq!(original, s);
+        if let Some(dir) = std::env::var_os("PIXO_EFFECTS_RENDER") {
+            surface.save_png(&g, &std::path::PathBuf::from(dir).join(format!("effects-{tab}.png"))).unwrap();
         }
     }
 }

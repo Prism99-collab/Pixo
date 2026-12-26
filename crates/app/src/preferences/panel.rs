@@ -74,6 +74,8 @@ pub(super) struct Panel {
     providers: [providers::KeyField; 3],
     edits: edits::History,
     order_open: bool,
+    effects_tab: usize,
+    motion: crate::ambient::Motion,
     resize: style::Resize,
     reorder: reorder::Preview,
     reset: bool,
@@ -140,9 +142,10 @@ impl Panel {
             let (name, icon, _) = SECTIONS[i];
             let b = rect(nav.x, nav_y, nav.w - 4., 33.);
             nav_y += 36.;
-            let on = self.filter.is_empty() && (self.page == i || i == 2 && LOOK_PAGES.contains(&self.page));
+            let on = self.filter.trim().is_empty() && (self.page == i || i == 2 && LOOK_PAGES.contains(&self.page));
             if on {
-                pixo_kit::faded_surface(ui, b, th.pills.unwrap_or(th.accent), 0.16, true);
+                let tint = th.pills.unwrap_or(th.accent).mix(th.ink, 0.18);
+                fill_shape(ui, th, b, 7., tint.a(0.14));
                 ui.cv
                     .fill_rrect(rect(b.x + 1., b.y + 7., 3., 19.), 1.5, th.accent);
             }
@@ -156,16 +159,14 @@ impl Panel {
             ui.cv.text(
                 icon,
                 rect(b.x + 5., b.y, 32., b.h),
-                &TextStyle::icon(14., if on { th.accent } else { th.dim }),
+                &TextStyle::icon(14., if on { th.accent.mix(th.ink, 0.25) } else { th.dim }),
             );
             if !compact {
+                let label = if on { th.text(13.).semibold() } else { th.text(13.) };
                 ui.cv.text(
                     &t(name),
                     rect(b.x + 40., b.y, b.w - 44., b.h),
-                    &th.text(13.)
-                        .color(if on { th.ink.mix(th.accent, 0.35) } else { th.ink })
-                        .middle()
-                        .trim(),
+                    &label.middle().trim(),
                 );
             }
         }
@@ -190,6 +191,10 @@ impl Panel {
             ui.set_focus(search);
         }
         if !self.menu.is_open() && ui.take_key(27, false, false) {
+            if !self.filter.is_empty() {
+                self.volume_tracks.clear();
+                ui.st.scroll(id("prefs.body")).jump(0.);
+            }
             self.filter.clear();
             ui.set_focus(0);
         }
@@ -280,6 +285,8 @@ impl Panel {
             volume_tracks: &mut self.volume_tracks,
             overlay_colors: &mut self.overlay_colors,
             order_open: &mut self.order_open,
+            effects_tab: &mut self.effects_tab,
+            motion: &mut self.motion,
             resize: &mut self.resize,
             reorder: &mut self.reorder,
             query: &query,
@@ -358,6 +365,9 @@ impl Panel {
             );
         }
         ui.scroll_end(body, viewport, height, &Paint::from(th.dim));
+        if s.hover_hints && !self.menu.is_open() {
+            style::hint(ui, th, r, rail);
+        }
         self.menu.draw(ui, th, r);
         self.edits.end(ui,s,changed);
         if changed || undone {ui.animate();}
@@ -376,6 +386,8 @@ struct Form<'a, 'b, 'g> {
     menu: &'a mut Menu,
     volume_tracks: &'a mut Vec<Rect>,
     order_open: &'a mut bool,
+    effects_tab: &'a mut usize,
+    motion: &'a mut crate::ambient::Motion,
     resize: &'a mut style::Resize,
     reorder: &'a mut reorder::Preview,
     overlay_colors: &'a mut [Option<String>; 13],
@@ -395,8 +407,11 @@ impl Form<'_, '_, '_> {
         self.query.split_whitespace().all(|q| all.contains(q))
     }
     fn next(&mut self) -> Rect {
-        let b = rect(self.area.x, self.y, self.area.w - 10., 50.);
-        self.y += 52.;
+        self.row(50.)
+    }
+    fn row(&mut self, height: f32) -> Rect {
+        let b = rect(self.area.x, self.y, self.area.w - 10., height);
+        self.y += height + 2.;
         if self.ui.contains_mouse(b) {
             pixo_kit::faded_surface(self.ui, b, self.th.ink, 0.055, false);
         }
@@ -408,18 +423,24 @@ impl Form<'_, '_, '_> {
     }
     fn label(&mut self, b: Rect, name: &str, sub: &str, space: f32) {
         let w = b.w - 32. - space;
-        let top = if sub.is_empty() { b.y + 14. } else { b.y + 5. };
-        self.ui.cv.text(
-            &t(name),
-            rect(b.x + 16., top, w, 22.),
-            &self.th.text(13.).middle().trim(),
-        );
-        if !sub.is_empty() {
-            self.ui.cv.text(
-                &t(sub),
-                rect(b.x + 16., b.y + 26., w, 18.),
-                &self.th.text_dim(11.).middle().trim(),
-            );
+        let top = if sub.is_empty() { b.cy() - 11. } else { b.y + 5. };
+        let title = t(name);
+        let detail = t(sub);
+        let title_st = self.th.text(13.).middle().trim();
+        let detail_st = self.th.text_dim(11.).middle().trim();
+        let label = rect(b.x + 16., b.y, w, b.h);
+        self.ui.cv.text(&title, rect(label.x, top, w, 22.), &title_st);
+        if !detail.is_empty() {
+            self.ui.cv.text(&detail, rect(label.x, b.y + 26., w, 18.), &detail_st);
+        }
+        // Do not register another button over a clickable row.
+        if self.ui.contains_mouse(label)
+            && (self.ui.cv.measure(&title, &title_st, f32::INFINITY).w > w
+                || self.ui.cv.measure(&detail, &detail_st, f32::INFINITY).w > w)
+        {
+            let hover = pixo_ui::Response { id: mix(id("prefs.label"), id(name)), hovered: true, ..Default::default() };
+            let full = if detail.is_empty() { title } else { format!("{title}\n{detail}") };
+            self.ui.tip(&hover, label, &full);
         }
     }
     fn info(&mut self, name: &str, sub: &str) {

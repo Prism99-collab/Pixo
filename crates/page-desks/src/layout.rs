@@ -231,30 +231,35 @@ impl Bounds {
     }
 }
 
-/// If a monitor disappears, tile the saved displays into one work area instead
-/// of dropping multiple full-screen windows on top of one another.
+/// Keep connected screens in place. Fill unused monitors before sharing any
+/// work area. All slots on a saved screen use the same tile.
 pub fn destination(s: &Slot, used: &[usize], count: usize) -> (usize, Bounds, bool) {
-    if used.iter().all(|&i| i < count) {
-        return (s.screen, s.bounds.fitted(), s.maximized);
-    }
+    // Layout::screens is sorted, so missing screens follow connected ones.
+    let count = count.max(1);
     let i = used.iter().position(|&j| j == s.screen).unwrap_or(0);
-    if used.len() <= count {
-        return (i, s.bounds.fitted(), s.maximized);
-    }
-    let cols = (used.len() as f32).sqrt().ceil() as usize;
-    let rows = used.len().div_ceil(cols);
-    let area = Bounds {
-        x: (i % cols) as f32 / cols as f32,
-        y: (i / cols) as f32 / rows as f32,
-        w: 1. / cols as f32,
-        h: 1. / rows as f32,
+    let display = if s.screen < count {
+        s.screen
+    } else if i < count {
+        let connected = used.partition_point(|&j| j < count);
+        (0..count)
+            .filter(|j| !used.contains(j))
+            .nth(i - connected)
+            .unwrap_or(0)
+    } else {
+        // Every monitor already has a screen. Spread overflow evenly.
+        i % count
     };
+    let shared = used.len() / count + usize::from(display < used.len() % count);
+    if shared <= 1 {
+        return (display, s.bounds.fitted(), s.maximized);
+    }
+    let area = Arrangement::Grid.placement(i / count, shared);
     let b = if s.maximized {
         Bounds::FULL
     } else {
         s.bounds.fitted()
     };
-    (0, b.in_area(area), false)
+    (display, b.in_area(area), false)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -343,6 +348,32 @@ mod tests {
         );
         assert_eq!(destination(&dummy(3), &[3], 1), (0, Bounds::FULL, true));
         assert_eq!(destination(&dummy(1), &[0, 1], 2), (1, Bounds::FULL, true));
+    }
+    #[test]
+    fn disconnected_display_takes_free_monitor_without_moving_existing_desk() {
+        let used = [1, 3];
+        assert_eq!(destination(&dummy(1), &used, 2), (1, Bounds::FULL, true));
+        assert_eq!(destination(&dummy(3), &used, 2), (0, Bounds::FULL, true));
+    }
+    #[test]
+    fn overflow_tiles_only_displays_that_share_a_monitor() {
+        let used = [0, 1, 2];
+        let (display, left, max) = destination(&dummy(0), &used, 2);
+        let (other, right, _) = destination(&dummy(2), &used, 2);
+        assert_eq!(
+            (display, other, left.w, right.x, max),
+            (0, 0, 0.5, 0.5, false)
+        );
+        assert_eq!(destination(&dummy(1), &used, 2), (1, Bounds::FULL, true));
+
+        // Two windows from the third desk keep their proportions within its tile.
+        let mut split = dummy(2);
+        split.maximized = false;
+        split.bounds.w = 0.5;
+        let (_, a, _) = destination(&split, &used, 2);
+        split.bounds.x = 0.5;
+        let (_, b, _) = destination(&split, &used, 2);
+        assert_eq!((a.x, a.w, b.x, b.w), (0.5, 0.25, 0.75, 0.25));
     }
     #[test]
     fn disk_layout_never_recovers_a_live_launch_identity() {

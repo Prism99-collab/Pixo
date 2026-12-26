@@ -1,5 +1,4 @@
-//! Ambient motion behind the open page only. Derive positions from time so
-//! animation never queues work or catches up with skipped frames.
+//! The panel and settings preview each keep one small clock for all particles.
 use pixo_core::settings::Particles;
 use pixo_kit::{pages, Theme};
 use pixo_ui::{id, pt, rect, rgb, stop, Color, Ease, Paint, Rect, Stroke, TextStyle, Ui};
@@ -63,35 +62,89 @@ fn flight(i: usize, lap: usize) -> usize {
     i.wrapping_mul(73).wrapping_add(lap.wrapping_mul(31)) ^ (i * i + 97)
 }
 
+fn choose_motif(mode: &str, seed: usize, u: f32) -> &str {
+    if mode != "Shuffle" {
+        return mode;
+    }
+    // Choose once per flight. Keep random lettering away from labels.
+    match SHAPES[1 + seed % (SHAPES.len() - 1)] {
+        "Chinese" | "Cyrillic" if (0.05..=0.95).contains(&u) => "Default",
+        shape => shape,
+    }
+}
+
+#[test]
+fn shuffle_reserves_letters_for_the_margins() {
+    for seed in 0..SHAPES.len() {
+        assert!(!matches!(choose_motif("Shuffle", seed, 0.5), "Chinese" | "Cyrillic"));
+    }
+    for shape in ["Chinese", "Cyrillic"] {
+        assert_eq!(choose_motif(shape, 1, 0.5), shape);
+        assert!((0..SHAPES.len()).any(|seed| choose_motif("Shuffle", seed, 0.02) == shape));
+    }
+}
+
+pub const LIGHTING: &[&str] = &["Off", "Still", "Aurora", "Tide", "Orbit"];
+
+// Integrate velocities, not positions. Changing a slider after hours of uptime
+// must not teleport the particles. No per-particle state or catch-up frames.
+#[derive(Default)]
+pub struct Motion {
+    last: Option<f64>,
+    x: f64,
+    y: f64,
+    z: f64,
+    angle: f64,
+    light: f64,
+    rain: f64,
+}
+
+impl Motion {
+    fn advance(&mut self, now: f64, p: &Particles, drift: f64, moving: bool) {
+        let dt = (now - self.last.replace(now).unwrap_or(now)).clamp(0., 0.1);
+        if !moving { return; }
+        let seconds = dt * f64::from(p.speed.min(200)) / 100.;
+        let step = seconds * drift / 100.;
+        self.x += step * f64::from(p.horizontal.clamp(-100, 100));
+        self.y += step * f64::from(p.vertical.clamp(-100, 100));
+        self.z += step * f64::from(p.depth.clamp(-100, 100));
+        self.angle = (self.angle + dt * f64::from(p.spin.clamp(-180, 180))).rem_euclid(360.);
+        self.light += dt * f64::from(p.tempo.min(200)) * 0.0025;
+        self.rain += seconds;
+    }
+}
+
 pub fn draw(
     ui: &mut Ui,
     th: &Theme,
     options: &Particles,
+    motion: &mut Motion,
     r: Rect,
     replay: bool,
     page: usize,
     running: bool,
 ) {
-    let Some((a, b, count)) = palette(th) else {
-        return;
-    };
     let neon = th.is_neon();
-    let speed = if neon {
-        1.
-    } else {
-        options.speed.min(200) as f64 / 100.
+    let (a, b, base_count) = palette(th).unwrap_or((th.accent, th.ink, 20));
+    let count = if options.enabled {
+        (base_count * options.density.min(150) as usize + 50) / 100
+    } else { 0 };
+    let light = options.lighting.as_str();
+    let lit = light != "Off" && options.brightness > 0;
+    let animate_light = lit && options.tempo > 0 && matches!(light, "Aurora" | "Tide" | "Orbit");
+    let rain_on = neon && options.rain && count > 0;
+    let travel = options.horizontal != 0 || options.vertical != 0 || options.depth != 0;
+    let animate_dust = count > 0 && (options.spin != 0 || options.speed > 0 && (travel || rain_on));
+    let moving = running && !ui.st.reduce_motion && (animate_light || animate_dust);
+    let drift = match th.key {
+        "minimal" | "coffee" => 0.62,
+        "liquid" | "abyss" => 0.82,
+        _ => 1.,
     };
-    let count = if neon {
-        count
-    } else {
-        (count * options.density.min(150) as usize + 50) / 100
-    };
-    let moving = running && !ui.st.reduce_motion && speed > 0. && count > 0;
-    let t = if ui.st.reduce_motion {
-        0.
-    } else {
-        ui.st.time * speed
-    };
+    motion.advance(ui.st.time, options, drift, moving);
+    if !lit && count == 0 { return; }
+    let still = Motion::default();
+    let motion = if ui.st.reduce_motion { &still } else { &*motion };
     if moving {
         // The OS timer coalesces with normal redraws. Don't spin the display
         // loop at the monitor refresh rate just for background details.
@@ -105,56 +158,65 @@ pub fn draw(
     } else {
         1.
     };
-    let strength = match th.key {
-        "original" | "minimal" => 0.055,
-        "liquid" | "g6" => 0.19,
-        "neon" => 0.155,
-        _ => 0.14,
+    // Keep movement behind timestamps and progress bars quiet without
+    // changing the theme gradient or restarting particles between pages.
+    let density = if matches!(page, pages::FLOW | pages::DOWNLOADS) { 0.38 } else { 1. };
+    let amount = amount * if moving {
+        ui.tween(id("panel.ambient.contrast"), density, 0.16, Ease::OutCubic)
+    } else { density };
+    // Two lights per panel. Place the bright parts away from the reading area.
+    // Each light is (centre x, centre y, horizontal radius, vertical radius, opacity).
+    let mut lights = match th.key {
+        "original" => [(0.5, 1.12, 0.76, 0.61, 0.13), (0.95, 0., 0.42, 0.4, 0.045)],
+        "minimal" => [(0., 0.82, 0.54, 0.9, 0.065), (1., 0.06, 0.48, 0.61, 0.038)],
+        "liquid" => [(0.03, 0.95, 0.64, 0.84, 0.22), (0.97, 0.15, 0.54, 0.68, 0.2)],
+        "crystal" => [(0.16, 0., 0.53, 0.45, 0.17), (0.96, 1., 0.46, 0.64, 0.14)],
+        "abyss" => [(0.28, -0.09, 0.83, 0.63, 0.18), (1., 0.92, 0.44, 0.78, 0.15)],
+        "g6" => [(0.03, 0.92, 0.67, 0.66, 0.21), (0.91, 1.1, 0.72, 0.66, 0.26)],
+        "coffee" => [(0.94, 0.96, 0.7, 0.73, 0.15), (0., 0.12, 0.46, 0.55, 0.09)],
+        _ => [(0.08, 1., 0.54, 0.77, 0.155), (1., 0.5, 0.44, 0.48, 0.155)],
     };
-    ui.cv.fill_ellipse(
-        pt(r.x + r.w * 0.08, r.bottom()),
-        r.w * 0.54,
-        r.h * 0.77,
-        haze(a, strength),
-    );
-    ui.cv.fill_ellipse(
-        pt(r.right(), r.y + r.h * 0.5),
-        r.w * 0.44,
-        r.h * 0.48,
-        haze(b, strength),
-    );
-    if th.is_neon() {
-        rain(ui, r, t, a, b, amount);
+    if lit {
+        if matches!(light, "Aurora" | "Tide" | "Orbit") {
+            let (sin, cos) = (motion.light as f32).sin_cos();
+            lights = match light {
+                "Aurora" => [(0.22 + 0.2*sin, 0., 0.52, 0.88, 0.19), (0.78 + 0.19*cos, 1., 0.58, 0.91, 0.18)],
+                "Tide" => [(0.5, 1. + 0.11*sin, 1.1, 0.54, 0.21), (0.5 + 0.42*cos, 0.95, 0.53, 0.31, 0.15)],
+                _ => [(0.5 + 0.5*cos, 0.5 + 0.5*sin, 0.5, 0.66, 0.17), (0.5 - 0.5*cos, 0.5 - 0.5*sin, 0.5, 0.66, 0.16)],
+            };
+        }
+        let gain = f32::from(options.brightness.min(150)) / 100.;
+        for ((x, y, rx, ry, opacity), color) in lights.into_iter().zip([a, b]) {
+            ui.cv.fill_ellipse(
+                pt(r.x + r.w * x, r.y + r.h * y),
+                r.w * rx,
+                r.h * ry,
+                haze(color, opacity * gain),
+            );
+        }
     }
-    let (a, b) = if neon {
-        (a, b)
-    } else {
-        tint_pair(&options.colors, a, b)
-    };
-    let mode = if neon {
-        "Default"
-    } else {
-        options.shape.as_str()
-    };
+    let (a, b) = tint_pair(&options.colors, a, b);
+    if rain_on {
+        rain(ui, r, motion.rain, a, b, amount * (count as f32 / 16.).min(1.));
+    }
+    let mode = options.shape.as_str();
     for i in 0..count {
         let seed = (i * 37 + 4) % 101;
         let u = seed as f32 / 101.;
-        let edge = !(0.14..=0.86).contains(&u);
         let depth = ((i + i / 3) % 3) as f32;
-        let phase = cycle(t, i, 0.045 + 0.019 * depth as f64);
+        let rate = 0.045 + 0.019 * depth as f64;
+        let vertical = motion.y * rate + (i * 71 + i * i * 3 + 13) as f64 / 103.;
+        let phase = vertical.rem_euclid(1.) as f32;
         let wave = (phase * std::f32::consts::TAU + i as f32).sin();
-        let x = r.x + u * r.w + wave * (3. + 3. * depth);
+        let lane = (u as f64 + motion.x * rate * 0.62).rem_euclid(1.) as f32;
+        let edge = !(0.14..=0.86).contains(&lane);
+        let x = r.x + lane * r.w + wave * (3. + 3. * depth);
         let y = r.bottom() + 10. - phase * (r.h + 20.);
         let p = pt(x, y);
-        let lap =
-            (t * (0.045 + 0.019 * depth as f64) + (i * 71 + i * i * 3 + 13) as f64 / 103.) as usize;
+        let lap = vertical.floor() as i64 as usize;
         let seed = flight(i, lap);
-        let motif = if mode == "Shuffle" {
-            SHAPES[1 + seed % (SHAPES.len() - 1)]
-        } else {
-            mode
-        };
-        let tint = if !neon && options.colors == "Rainbow" {
+        let motif = choose_motif(mode, seed, u);
+        let tint = if options.colors == "Rainbow" {
             rgb([
                 0xff8b9a, 0xffbe7d, 0xffe898, 0x68f1bf, 0x70ddff, 0xb29aff, 0xff94fb,
             ][seed % 7])
@@ -163,9 +225,27 @@ pub fn draw(
         } else {
             b
         };
-        let alpha = amount * (if edge { 0.77 } else if neon { 0.24 } else { 0.40 })
-            * (0.78 + 0.22 * wave);
-        let size = 0.85 + depth * 0.31;
+        let visibility = if neon {
+            if edge { 0.77 } else { 0.24 }
+        } else {
+            // Fade continuously through the header and dock, even at high density.
+            let border = (1. - 2. * lane).abs().powi(4);
+            let fade = ((y - r.y).min(r.bottom() - y) / 40.).clamp(0., 1.);
+            (0.16 + 0.57 * border) * fade
+        };
+        // Project each flight from the centre. Fade at both ends of the
+        // depth interval so even a reversed flight wraps out of sight.
+        let (zoom, fade) = if options.depth != 0 && !ui.st.reduce_motion {
+            let z = (motion.z * rate + i as f64 * 0.618).rem_euclid(1.) as f32;
+            (0.64 + 0.8 * z, (z.min(1. - z) * 7.).min(1.))
+        } else { (1., 1.) };
+        let side = if options.horizontal != 0 {
+            (lane.min(1. - lane) * 25.).min(1.)
+        } else { 1. };
+        let alpha = amount * visibility * (0.78 + 0.22 * wave) * fade * side;
+        let size = (0.85 + depth * 0.31) * if neon { 1. } else { 0.82 };
+        if zoom != 1. { ui.cv.push_scale(zoom, zoom, pt(r.cx(), r.cy())); }
+        if motion.angle != 0. { ui.cv.push_rotate(motion.angle as f32, p); }
         match motif {
             "Stars" => ui.cv.fill_path(
                 "M4,0 L5,3 L8,4 L5,5 L4,8 L3,5 L0,4 L3,3 Z",
@@ -296,6 +376,8 @@ pub fn draw(
                 _ => ui.cv.fill_circle(p, size, tint.a(alpha)),
             },
         }
+        if motion.angle != 0. { ui.cv.pop(); }
+        if zoom != 1. { ui.cv.pop(); }
     }
 }
 
@@ -409,7 +491,9 @@ fn redraw_only_while_motion_is_visible_and_enabled() {
     let surface = gfx.offscreen(440, 268, 1.).unwrap();
     for key in pixo_kit::theme::ORDER {
         let theme = Theme::for_key(key, 12);
-        for (running, reduced) in [(true, false), (true, true), (false, false)] {
+        for (running, reduced, disabled) in [
+            (true, false, false), (true, true, false), (false, false, false), (true, false, true),
+        ] {
             let mut st = UiState::default();
             st.reduce_motion = reduced;
             let mut input = Input::default();
@@ -417,7 +501,10 @@ fn redraw_only_while_motion_is_visible_and_enabled() {
             draw(
                 &mut ui,
                 &theme,
-                &Particles::default(),
+                &if disabled {
+                    Particles { enabled: false, ..Default::default() }
+                } else if key == "mono" { Particles::mono() } else { Particles::default() },
+                &mut Motion::default(),
                 rect(0., 0., 440., 268.),
                 false,
                 pages::HOME,
@@ -426,9 +513,23 @@ fn redraw_only_while_motion_is_visible_and_enabled() {
             surface.end(&gfx, ui.end()).unwrap();
             assert_eq!(
                 st.wake_at.is_some(),
-                running && !reduced && key != "mono",
+                running && !reduced && !disabled && key != "mono",
                 "{key}"
             );
         }
     }
+}
+
+#[test]
+fn motion_changes_direction_without_jumping_or_replaying_idle_time() {
+    let mut m = Motion::default();
+    let mut p = Particles { horizontal: 50, vertical: -100, depth: 30, spin: -90, ..Default::default() };
+    m.advance(5400., &p, 1., true);
+    m.advance(5400.1, &p, 1., true);
+    assert!(m.x > 0. && m.y < 0. && m.z > 0. && (m.angle - 351.).abs() < 0.01);
+    p.horizontal = -50;
+    p.spin = 90;
+    m.advance(9400., &p, 1., false);
+    m.advance(12000., &p, 1., true);
+    assert!(m.x.abs() < 0.001 && m.angle.abs() < 0.001);
 }

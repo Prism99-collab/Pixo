@@ -293,13 +293,7 @@ impl SearchPage {
         if ok {
             if matches!(op, Op::Open | Op::Switch | Op::Admin) {
                 if let Some(idx) = &self.index {
-                    idx.apps.used(&a.entry);
-                    if cx.settings.search_learn {
-                        idx.apps.picked(&self.query, &a.entry);
-                    }
-                    if cx.settings.search_recent {
-                        idx.apps.searched(&self.query);
-                    }
+                    idx.record_open(cx.settings, &self.query, &a.entry);
                 }
             }
             self.actions = None;

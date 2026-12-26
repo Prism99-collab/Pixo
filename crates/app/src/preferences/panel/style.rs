@@ -21,7 +21,7 @@ pub(super) fn background(ui: &mut Ui, th: &Theme, r: Rect, rail: f32) {
     ui.cv
         .fill_rect(rect(rail - 1., 0., 1., r.h), th.ink.a(0.07));
     crate::ambient::neon_header(ui, th, rect(0., 0., rail, 60.), 1.);
-    let mark = rect(18., 17., 31., 31.);
+    let mark = rect(if rail < 100. { 14. } else { 18. }, 17., 31., 31.);
     fill_shape(ui, th, mark, 9., th.accent);
     for dx in [-4., 4.] {
         ui.cv.fill_rrect(
@@ -39,6 +39,32 @@ pub(super) fn background(ui: &mut Ui, th: &Theme, r: Rect, rail: f32) {
         ui.cv
             .text(env!("CARGO_PKG_VERSION"), rect(122., 11., rail-134., 40.), &th.text_dim(11.).middle().trim());
     }
+}
+
+// The preferences window has its own surface. The notch tooltip pass
+// cannot paint the hints registered by controls in this window.
+pub(super) fn hint(ui: &mut Ui, th: &Theme, window: Rect, rail: f32) {
+    let Some(tip) = ui.st.tip.as_ref() else { return };
+    let anchor = tip.anchor;
+    if !ui.contains_mouse(anchor) || ui.input.down[0] || ui.input.touch {
+        return;
+    }
+    let st = th.text(12.).line_height(17.).wrap();
+    let size = ui.cv.measure(&tip.text, &st, (window.w - 40.).min(300.));
+    let w = size.w.ceil() + 21.;
+    let h = size.h.ceil() + 13.;
+    let (x, y) = if anchor.right() <= rail {
+        (rail + 4., anchor.cy() - h / 2.)
+    } else {
+        let above = anchor.y - h - 6.;
+        (anchor.cx() - w / 2., if above >= 8. { above } else { anchor.bottom() + 6. })
+    };
+    let r = rect(x.round().clamp(8., (window.w - w - 8.).max(8.)),
+                 y.round().clamp(8., (window.h - h - 8.).max(8.)), w, h);
+    let radius = if th.is_neon() { 0. } else { th.radius(7.) };
+    ui.cv.fill_rrect(r, radius, th.sheet);
+    ui.cv.stroke_rrect(r, radius, th.sheet_edge, 1.);
+    ui.cv.text(&tip.text, r.inset_xy(10., 6.), &st);
 }
 
 #[derive(Default)]
@@ -162,32 +188,81 @@ impl Form<'_, '_, '_> {
         }
     }
 
-    // Small previews use the real palette and show the controls at a glance.
     pub(super) fn particles(&mut self, s: &mut Settings) {
         use crate::ambient;
-        let names = ["Particle shape", "Particle colors", "Particle speed (%)", "Particle density (%)"];
-        let show = names.map(|name| self.visible(3, name) || self.visible(3, "Particles"));
-        if !show.contains(&true) { return; }
-        self.group(3, "Particles");
-        let sample = rect(self.area.x, self.y + 3., self.area.w - 10., 74.);
-        self.y += 84.;
-        let p = &mut s.particles;
+        use pixo_core::settings::Particles;
+        if self.query.is_empty() && self.page != 3 { return; }
+        let neon = s.neon || s.theme == "neon";
+        let mono = !neon && s.theme == "mono";
+        let names = [
+            "Particle shape", "Particle colors", "Particle speed (%)", "Particle density (%)",
+            "X · Left / right", "Y · Down / up", "Z · Away / closer", "Rotation (°/s)",
+            "Background light", "Light intensity (%)", "Light speed (%)", "Digital rain",
+        ];
+        let tabs = ["Particles", "Motion", "Lighting"];
+        let normal = self.query.is_empty();
+        let toggle_match = !normal && self.visible(3, "Show particles");
+        let mut show = [false; 12];
+        if !normal {
+            for (i, name) in names.iter().enumerate() {
+                show[i] = (i != 11 || neon) && (self.visible(3, name) || self.visible(3, tabs[i / 4]));
+            }
+            if !toggle_match && !show.contains(&true) { return; }
+        }
+        self.group(3, "Background effects");
+        let sample = rect(self.area.x, self.y + 3., self.area.w - 10., 94.);
+        self.y += 105.;
+        let theme = Theme::from_settings(s, pixo_core::time::local_now().hour);
+        let p = if neon { &mut s.neon_particles } else if mono { &mut s.mono_particles } else { &mut s.particles };
+        if normal {
+            let labels = tabs.map(t);
+            let bar = rect(sample.x, self.y, sample.w - 78., 29.);
+            if let Some(tab) = pixo_kit::tab_segment(self.ui, self.th, id("effects.mode"), bar,
+                &labels.each_ref().map(String::as_str), *self.effects_tab) {
+                *self.effects_tab = tab;
+            }
+            let reset = rect(bar.right() + 6., bar.y, 72., bar.h);
+            if capsule(self.ui, self.th, id("effects.reset"), reset, &t("Reset"), Tone::Plain).clicked {
+                *p = if neon { Particles::neon() } else if mono { Particles::mono() } else { Particles::default() };
+                self.changed = true;
+            }
+            self.y += 36.;
+            show[*self.effects_tab * 4..][..4].fill(true);
+        }
+        if show[0] || toggle_match || (normal && !p.enabled && *self.effects_tab == 1) {
+            self.toggle("Show particles", "", &mut p.enabled);
+        }
         if show[0] { self.choice(names[0], &mut p.shape, ambient::SHAPES); }
         if show[1] { self.choice(names[1], &mut p.colors, ambient::COLORS); }
         if show[2] {
-            if let Some(v) = self.number(names[2], p.speed as f64, 0., 200., 10.) {
-                p.speed = v as u16;
-            }
+            if let Some(v) = self.number(names[2], p.speed as f64, 0., 200., 1.) { p.speed = v as u16; }
         }
         if show[3] {
-            if let Some(v) = self.number(names[3], p.density as f64, 0., 150., 10.) {
-                p.density = v as u16;
+            if let Some(v) = self.number(names[3], p.density as f64, 0., 150., 1.) { p.density = v as u16; }
+        }
+        for (i, value) in [&mut p.horizontal, &mut p.vertical, &mut p.depth, &mut p.spin].into_iter().enumerate() {
+            let limit = if i == 3 { 180. } else { 100. };
+            if show[4 + i] {
+                if let Some(v) = self.number(names[4 + i], *value as f64, -limit, limit, 1.) {
+                    *value = v as i16;
+                }
             }
         }
+        if show[8] { self.choice(names[8], &mut p.lighting, ambient::LIGHTING); }
+        if show[9] {
+            if let Some(v) = self.number(names[9], p.brightness as f64, 0., 150., 1.) { p.brightness = v as u16; }
+        }
+        if show[10] {
+            if let Some(v) = self.number(names[10], p.tempo as f64, 0., 200., 1.) { p.tempo = v as u16; }
+        }
+        if neon && show[11] { self.toggle(names[11], "Japanese characters fall behind the particles", &mut p.rain); }
         if self.ui.visible(sample) {
             self.ui.push_clip_rrect(sample, 10.);
-            self.ui.cv.fill_rect(sample, &self.th.body);
-            ambient::draw(self.ui, self.th, p, sample, false, pixo_kit::pages::HOME, true);
+            self.ui.cv.fill_rect(sample, &theme.body);
+            ambient::draw(self.ui, &theme, p, self.motion, sample, false, pixo_kit::pages::HOME, true);
+            if p.enabled && p.density == 0 && *self.effects_tab != 2 {
+                self.ui.cv.text(&t("Raise particle density to see motion"), sample, &theme.text(12.).middle().center().trim());
+            }
             self.ui.pop();
         }
     }
@@ -303,13 +378,23 @@ impl Form<'_, '_, '_> {
         let b = self.next();
         let alert_duration = name == "Notification duration";
         let duration = matches!(name, "Opening duration" | "Closing duration");
-        if b.w < 440. && !duration && !alert_duration {
+        // A compact stepper works for short lists, but a 512 px width or a
+        // monthly budget should still be adjustable with one drag.
+        let narrow = b.w < 480.;
+        if b.w < 440. && !duration && !alert_duration && (max - min) / step <= 12. {
             return self.stepper(name, n, min, max, step, b);
         }
-        let dimension = matches!(name,"Idle icon size (px)"|"Idle text size (px)"|"Rotate every (seconds)"|"Custom notch width"|"Custom notch height"|"Island gap"|"Line length"|"Line thickness"|"Line gap");
-        let width = (b.w * 0.36).min(250.);
-        let track = rect(b.right() - width - 76., b.cy() - 12., width, 24.);
-        self.label(b, name, "", width + 78.);
+        let (track, readout) = if narrow {
+            let caption = rect(b.x, b.y, b.w, 24.);
+            self.label(caption, name, "", 68.);
+            (rect(b.x + 10., b.y + 23., b.w - 20., 24.), caption)
+        } else {
+            let width = (b.w * 0.36).min(250.);
+            self.label(b, name, "", width + 78.);
+            (rect(b.right() - width - 76., b.cy() - 12., width, 24.), b)
+        };
+        let width = track.w;
+        let y = track.cy();
         let k = id(name);
         let res = self.ui.drag_interact(k, track);
         if res.hovered || res.held {
@@ -321,30 +406,42 @@ impl Form<'_, '_, '_> {
             value = (min + ((max - min) * f as f64 / step).round() * step).clamp(min, max);
             value = (value * 100.).round() / 100.;
         }
-        if dimension {
-            if res.pressed {self.ui.set_focus(k);}
-            if self.ui.has_focus(k) && !self.menu.is_open() && !res.held {
-                for (vk,dir) in [(37,-1.),(39,1.)] {
-                    while self.ui.take_key(vk,false,false) { value=(value+step*dir).clamp(min,max); }
+        if res.pressed {
+            self.ui.set_focus(k);
+        } else if self.ui.has_focus(k) && self.ui.input.pressed[0] {
+            self.ui.set_focus(0);
+        }
+        let focused = self.ui.has_focus(k) && !self.menu.is_open() && self.ui.visible(track);
+        if focused && !res.held {
+            for (vk, dir) in [(37, -1.), (39, 1.)] {
+                while self.ui.take_key(vk, false, false) {
+                    value = (((value + step * dir) * 100.).round() / 100.).clamp(min, max);
                 }
             }
         }
         let f = ((value - min) / (max - min)).clamp(0., 1.) as f32;
         let x = track.x + 6. + (width - 12.) * f;
         self.ui.cv.fill_rrect(
-            rect(track.x + 6., b.cy() - 2., width - 12., 4.),
+            rect(track.x + 6., y - 2., width - 12., 4.),
             2.,
             self.th.ink.a(0.16),
         );
+        let origin = if min == -max {
+            self.ui.cv.fill_rect(rect(track.cx() - 0.5, y - 5., 1., 10.), self.th.ink.a(0.55));
+            track.cx()
+        } else { track.x + 6. };
         self.ui.cv.fill_rrect(
-            rect(track.x + 6., b.cy() - 2., (width - 12.) * f, 4.),
+            rect(origin.min(x), y - 2., (x - origin).abs(), 4.),
             2.,
             self.th.accent,
         );
         let hover = self.ui.feedback(mix(k, 111), &res, 0.78);
+        if focused {
+            self.ui.cv.fill_circle(pt(x, y), 10., self.th.accent.a(0.22));
+        }
         self.ui
             .cv
-            .fill_circle(pt(x, b.cy()), 6. + hover, self.th.accent);
+            .fill_circle(pt(x, y), 6. + hover, self.th.accent);
         self.ui.cv.text(
             &if alert_duration {
                 format!("{value:.1} s")
@@ -355,7 +452,7 @@ impl Form<'_, '_, '_> {
             } else {
                 ((value * 100.).round() / 100.).to_string()
             },
-            rect(b.right() - 68., b.y, 50., b.h),
+            rect(readout.right() - 68., readout.y, 52., readout.h),
             &self.th.number(13.).right().middle(),
         );
         if value != n || (alert_duration && res.pressed) {

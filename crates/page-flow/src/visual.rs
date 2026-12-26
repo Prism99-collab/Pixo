@@ -76,24 +76,30 @@ impl FlowPage {
             }
             let icon = rect(rr.x + 2., rr.y + 4., 24., 35.);
             let size = 14. + if ui.st.reduce_motion { 0. } else { 1.6 * hot };
-            mark(ui, icon, glyph, c, size);
             let unseen = self.unread_heads.len();
             let badge = i == 1 && unseen > 0;
-            let text = rect(rr.x + 26., rr.y, if badge { 36. } else { rr.w - 28. }, rr.h);
+            // Keep all labels on the same baseline and at full width when
+            // localized. The count occupies the icon slot when chats are unread.
+            let text = rect(rr.x + 27., rr.y, rr.w - 30., rr.h);
             let style = if on {
                 th.text(11.5).semibold()
             } else {
                 th.text(11.).color(th.dim.mix(th.ink, 0.22 + hot * 0.78))
             };
-            ui.cv.text(&t(name), text, &style.middle().trim());
+            let label = pixo_core::loc::tr(name);
+            ui.cv.text(label, text, &style.middle().trim());
             if badge {
                 let count = if unseen > 99 { "99+".to_owned() } else { unseen.to_string() };
-                let dot = rect(rr.right() - 23., rr.cy() - 8., 21., 16.);
+                let width = if unseen < 10 { 16. } else if unseen < 100 { 19. } else { 22. };
+                let dot = rect(icon.cx() - width * 0.5, rr.cy() - 8., width, 16.);
                 ui.cv.fill_rrect(dot, 7., th.accent);
                 ui.cv.text(&count, dot, &th.number(10.).center().middle().color(th.on_accent).trim());
-                ui.tip(&hit, rr, &format!("{} · {unseen} {}", t(name), t("unread in Flow")));
+                if hit.hovered {
+                    ui.tip(&hit, rr, &format!("{label} · {unseen} {}", t("unread in Flow")));
+                }
             } else {
-                ui.tip(&hit, rr, &t(name));
+                mark(ui, icon, glyph, c, size);
+                ui.tip(&hit, rr, label);
             }
         }
     }

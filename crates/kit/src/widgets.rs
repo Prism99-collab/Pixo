@@ -198,16 +198,19 @@ pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Re
     ui.push_zoom(k, r.center());
     match tone {
         Tone::Accent if !th.is_neon() => {
-            // Keep the primary label on its contrast-tested accent.
-            let face = th.accent.mix(th.on_accent, active * 0.08);
-            ui.cv.fill_rrect(r, control_radius(th, r), Paint::horizontal(&[
-                stop(0., face.a(0.48)), stop(0.2, face), stop(0.8, face), stop(1., face.a(0.48)),
-            ]));
+            // A long label needs the same contrast at both ends as in the middle.
+            let radius = control_radius(th, r);
+            ui.cv.fill_rrect(r, radius, th.accent.a(1.));
+            if active > 0.01 {
+                ui.cv.stroke_rrect(r.inset(0.5), radius, th.on_accent.a(0.32 * active), 1.);
+            }
         }
         Tone::Accent => faded_surface(ui, r, neon_tint(th), 0.34 + active * 0.09, true),
         Tone::Selected => faded_surface(ui, r, selected_tint(th), 0.29 + active * 0.07, true),
         Tone::Danger => faded_surface(ui, r, th.c(crate::theme::sys::RED), 0.10 + active * 0.12, false),
-        Tone::Plain => faded_surface(ui, r, secondary(th), 0.08 + active * 0.12, false),
+        Tone::Plain => {
+            ui.cv.fill_rrect(r, control_radius(th, r), secondary(th).a(0.085 + active * 0.1));
+        }
     }
     ui.pop();
     (resp, k)
@@ -333,11 +336,14 @@ impl TabStrip {
 fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32, neon: bool) {
     let hot = hover.clamp(0., 1.);
     let radius = (if neon { 3.5_f32 } else { 5. }).min(tile.h * 0.26);
-    let fill = 0.076 + hot * 0.09;
-    let line = 0.19 + hot * 0.18;
-    let edge = tint.mix(Color::WHITE, 0.32);
-    ui.cv.fill_rrect(tile, radius, tint.a(fill + (0.23 - fill) * level));
-    ui.cv.stroke_rrect(tile, radius, edge.a(line + (0.58 - line) * level), 1.);
+    // Reserve each tab's hue for interaction. Idle tabs share one neutral surface.
+    let color = Color::WHITE.mix(tint, level.max(hot));
+    let fill = 0.052 + hot * 0.07;
+    ui.cv.fill_rrect(tile, radius, color.a(fill + (0.21 - fill) * level));
+    let line = 0.16 * hot + 0.24 * level;
+    if line > 0.01 {
+        ui.cv.stroke_rrect(tile, radius, tint.mix(Color::WHITE, 0.32).a(line), 1.);
+    }
 }
 
 #[test]
@@ -380,7 +386,7 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
         strip.draw(ui, i, cell, tint, hover);
         let size = if w < 72.0 || r.h < 24.0 { 10.5 } else { 11.5 };
         let mut st = th.text(size).center().middle().trim();
-        st.color = if on { th.ink } else { th.ink.mix(tint, 0.18).fade(0.93 + hover * 0.07) };
+        st.color = if on { th.ink } else { th.ink.mix(tint, hover * 0.14).fade(0.82 + hover * 0.18) };
         if on {
             st = st.semibold();
         }

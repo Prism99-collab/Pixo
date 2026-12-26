@@ -151,8 +151,8 @@ type Job = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
-    /// Whole files waiting to be written (today's, the marks): the newest text wins, one write.
-    whole: HashMap<PathBuf, String>,
+    /// Coalesce snapshots only on the same side of a clear operation.
+    whole: HashMap<(PathBuf, u64), Job>,
     writing: bool,
 }
 
@@ -182,16 +182,16 @@ impl Writer {
         }
     }
 
-    /// A whole small file (JSON) to write: if one for the same path still waits, only its text changes.
-    fn later_whole(self: &Arc<Self>, path: PathBuf, text: String) {
-        if lock(&self.q).whole.insert(path.clone(), text).is_some() {
+    fn later_whole(self: &Arc<Self>, path: PathBuf, epoch: u64, job: Job) {
+        let key = (path, epoch);
+        if lock(&self.q).whole.insert(key.clone(), job).is_some() {
             return;
         }
         let w = self.clone();
         self.later(Box::new(move || {
-            let text = lock(&w.q).whole.remove(&path);
-            if let Some(text) = text {
-                store::write_text_path(&path, &text);
+            let job = lock(&w.q).whole.remove(&key);
+            if let Some(job) = job {
+                job();
             }
         }));
     }
@@ -224,6 +224,8 @@ impl Writer {
 #[derive(Default)]
 struct Inner {
     generation: u64,
+    clear_epoch: u64,
+    needs_separator: bool,
     all: Vec<Entry>,
     loaded: bool,
     done: HashSet<String>,
@@ -306,9 +308,10 @@ impl History {
                     pixo_core::log!("notification history: couldn't be opened (kept as it is)");
                 }
                 Some(text) => {
+                    g.needs_separator = !text.ends_with('\n');
                     let cut = now - g.keep_days * DAY_MS;
                     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-                    let (mut old, mut unreadable) = (0, 0);
+                    let (mut old, mut unreadable, mut cut_tail) = (0, 0, false);
                     for (i, l) in lines.iter().enumerate() {
                         let entry = serde_json::from_str::<Line>(l).ok().and_then(|l| {
                             let at_ms = parse_at(&l.at)?;
@@ -317,7 +320,9 @@ impl History {
                         });
                         match entry {
                             // (only the last line, cut short by a crash: dropped, nothing else lost)
-                            None => unreadable += usize::from(i + 1 < lines.len()),
+                            None if i + 1 == lines.len() && g.needs_separator
+                                && serde_json::from_str::<Line>(l).is_err_and(|err| err.is_eof()) => cut_tail = true,
+                            None => unreadable += 1,
                             Some(e) if e.at_ms < cut => old += 1,
                             Some(e) => g.all.push(e),
                         }
@@ -325,8 +330,8 @@ impl History {
                     g.all.sort_by_key(|e| e.at_ms); // (a late one was added after newer ones)
                     g.unreadable = unreadable > 0;
                     // older than two weeks: they go. A line that couldn't be read never leads to rewriting
-                    if old > 0 && g.can_rewrite() {
-                        self.write_later(&g);
+                    if (old > 0 || cut_tail) && g.can_rewrite() {
+                        self.write_later(&g, false);
                     }
                 }
             }
@@ -340,14 +345,17 @@ impl History {
         g
     }
 
-    /// The whole history written again (after removing some): the previous file is kept as a backup, the new one
-    /// replaces it in one step. A copy is taken now; it's written by the writer, in turn.
-    fn write_later(&self, g: &Inner) {
-        let text: String = g.all.iter().map(|e| line_of(e, true, usize::MAX) + "\n").collect();
+    /// Rewrite the snapshot atomically. Preserve a recovery copy for maintenance
+    /// but discard it when the user explicitly removed notifications.
+    fn write_later(&self, g: &Inner, forget: bool) {
+        let entries = g.all.clone();
         let path = self.file();
         self.writer.later(Box::new(move || {
+            let text: String = entries.iter().map(|e| line_of(e, true, usize::MAX) + "\n").collect();
             if !store::write_text_path(&path, &text) {
                 pixo_core::log!("notification history: couldn't be written");
+            } else if forget {
+                store::delete_backup(&path);
             }
         }));
     }
@@ -360,17 +368,32 @@ impl History {
         let mut done: Vec<String> = g.done.iter().cloned().collect();
         done.sort();
         let state = State { done, snoozed: g.snoozed.iter().map(|(id, until)| (id.clone(), format_at(*until))).collect(), muted: g.muted.clone(), imported: true };
-        if let Ok(text) = serde_json::to_string(&state) {
-            self.writer.later_whole(self.state_file(), text);
-        }
+        let path = self.state_file();
+        self.writer.later_whole(path.clone(), g.clear_epoch, Box::new(move || {
+            store::save_path(&path, &state);
+        }));
     }
 
     fn today_of(g: &Inner) -> Vec<Entry> {
         let mut midnight = time::local_now();
         (midnight.hour, midnight.minute, midnight.second) = (0, 0, 0);
         let from = time::unix_from_local(&midnight) * 1000;
-        let today: Vec<&Entry> = g.all.iter().filter(|e| e.at_ms >= from && !e.is_alert()).collect();
-        today[today.len().saturating_sub(200)..].iter().map(|e| (*e).clone()).collect()
+        let mut today: Vec<_> = g.all.iter().rev().take_while(|e| e.at_ms >= from)
+            .filter(|e| !e.is_alert()).take(200).cloned().collect();
+        today.reverse();
+        today
+    }
+
+    fn save_today(&self, g: &Inner) {
+        let path = self.today_file();
+        let today = Self::today_of(g);
+        self.writer.later_whole(path.clone(), g.clear_epoch, Box::new(move || {
+            let items: Vec<_> = today.iter().map(|e| line_of(e, false, 300)).collect();
+            // This is a derived cache. Never retain deleted conversations in a backup.
+            if store::write_bytes(&path, format!("[{}]", items.join(",")).as_bytes(), false) {
+                store::delete_backup(&path);
+            }
+        }));
     }
 
     /// Keeps a notification that happened at `at_ms` (Unix milliseconds). `false`: not kept (no words, its app is
@@ -417,7 +440,11 @@ impl History {
         if pos != g.all.len() { g.generation += 1; }
         g.all.insert(pos, e.clone());
         if !g.load_failed {
-            let (folder, path, line) = (self.folder.clone(), self.file(), line_of(&e, true, usize::MAX) + "\n");
+            let (folder, path, mut line) = (self.folder.clone(), self.file(), line_of(&e, true, usize::MAX) + "\n");
+            // Even a damaged file that we cannot rewrite must start a fresh record.
+            if std::mem::take(&mut g.needs_separator) {
+                line.insert(0, '\n');
+            }
             self.writer.later(Box::new(move || {
                 use std::io::Write;
                 let _ = std::fs::create_dir_all(&folder);
@@ -433,12 +460,11 @@ impl History {
             g.generation += 1;
             g.all.retain(|x| x.at_ms >= cut);
             if g.can_rewrite() {
-                self.write_later(&g);
+                self.write_later(&g, false);
             }
         }
         if !e.is_alert() {
-            let items: Vec<String> = Self::today_of(&g).iter().map(|e| line_of(e, false, 300)).collect();
-            self.writer.later_whole(self.today_file(), format!("[{}]", items.join(",")));
+            self.save_today(&g);
         }
         Some(e.id)
     }
@@ -534,10 +560,11 @@ impl History {
             return;
         }
         if g.can_rewrite() {
-            self.write_later(g);
+            self.write_later(g, true);
         } else {
             pixo_core::log!("notification history: not rewritten (a part of the file couldn't be read; it's kept as it is)");
         }
+        self.save_today(g);
     }
 
     /// Takes some notifications out of the history (one, a person's, a whole app's). Instant once read.
@@ -582,6 +609,11 @@ impl History {
         let mut g = self.all();
         g.generation += 1;
         g.all.clear();
+        g.clear_epoch += 1;
+        g.needs_separator = false;
+        g.done.clear();
+        g.snoozed.clear();
+        self.save_state(&mut g);
         g.unreadable = false;
         let (path, today) = (self.file(), self.today_file());
         // in turn, after the lines still on their way (so none of them lands after the clear)
@@ -610,6 +642,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn appending_after_a_missing_newline_or_crash_keeps_the_next_message() {
+        for (name, tail) in [("missing-newline", ""), ("interrupted", "\n{\"At\":\"")] {
+            let dir = folder(name);
+            let h = History::in_folder(&dir);
+            let at = now_ms();
+            let line = line_of(&Entry { at_ms: at, app: "Discord".into(), title: "Sam".into(),
+                body: "First".into(), ..Entry::default() }, false, 300);
+            std::fs::write(h.file(), line + tail).unwrap();
+            assert!(h.add(at + 1, "Discord", "Sam", "Second"));
+            assert!(h.flush(5000));
+            let rows = History::in_folder(&dir).recent();
+            assert_eq!(rows.iter().map(|e| e.body.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn deleting_and_muting_also_remove_daily_copies() {
+        let dir = folder("daily-removal");
+        let h = History::in_folder(&dir);
+        let at = now_ms();
+        h.add(at, "Discord", "Sam", "message one");
+        h.add(at + 1, "Teams", "Jo", "message two");
+        h.add(at + 2, "Mail", "Pat", "message three");
+        assert!(h.flush(5000));
+        h.mute("Discord", true);
+        h.remove_where(|e| e.title == "Jo");
+        assert!(h.flush(5000));
+        let daily: Vec<Line> = store::load_path(&h.today_file()).unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].title, "Pat");
+        assert!(!dir.join("notifications-history.jsonl.bak").exists());
+        assert!(!dir.join("notifications-today.json.bak").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_does_not_erase_a_later_message_queued_while_the_disk_is_busy() {
+        let dir = folder("daily-clear");
+        let h = History::in_folder(&dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.writer.later(Box::new(move || { let _ = rx.recv_timeout(Duration::from_secs(5)); }));
+        let at = now_ms();
+        h.add(at, "Discord", "Sam", "old");
+        h.clear();
+        h.add(at + 1, "Discord", "Sam", "new");
+        tx.send(()).unwrap();
+        assert!(h.flush(5000));
+        let daily: Vec<Line> = store::load_path(&h.today_file()).unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].body, "new");
+        assert_eq!(History::in_folder(&dir).recent(), h.today());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

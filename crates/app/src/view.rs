@@ -123,6 +123,7 @@ pub struct View {
     art: Option<(u64, Option<pixo_ui::Image>)>,
     meter_bars: [Spring; 5],
     meter_time: Option<f64>,
+    ambient_motion: crate::ambient::Motion,
     ambient_key: Option<&'static str>,
     pub face: crate::face::Reactions,
     greeting: Option<(i32, u32, u32, f64)>,
@@ -215,6 +216,7 @@ impl View {
             meter_bars: [Spring::new(3.); 5],
             meter_time: None,
             ambient_key: None,
+            ambient_motion: Default::default(),
             face: Default::default(),
             greeting: None,
             idle: Default::default(),
@@ -515,6 +517,7 @@ impl View {
         self.mode = mode;
         if was_open {
             self.wheel_gesture = PageWheel::default();
+            self.bar_down = false;
             self.mouse_origin = None;
             self.closing_launcher = std::mem::take(&mut self.launcher);
             self.picker.close();
@@ -814,7 +817,12 @@ impl View {
             let replay = self.ambient_key.replace(self.th.key) != Some(self.th.key);
             let dim = self.launcher || self.update_sheet.is_some();
             if dim { ui.push_alpha(0.32); }
-            crate::ambient::draw(ui, &self.th, &self.settings.particles, panel, replay, self.page, self.mode == Mode::Expanded && self.shown && !self.dodged);
+            let particles = match self.th.key {
+                "mono" => &self.settings.mono_particles,
+                "neon" => &self.settings.neon_particles,
+                _ => &self.settings.particles,
+            };
+            crate::ambient::draw(ui, &self.th, particles, &mut self.ambient_motion, panel, replay, self.page, self.mode == Mode::Expanded && self.shown && !self.dodged);
             if dim { ui.pop(); }
             // A closing page is still visible for a few frames. It must not
             // accept footer clicks or gestures intended for the closed notch.
@@ -874,6 +882,7 @@ impl View {
         let chat=self.full_chat();
         let blocked = self.launcher || chat || self.menu.is_open() || self.picker.is_open() || self.picker_open();
         if blocked {
+            self.bar_down = false;
             self.mouse_origin = None;
         }
         if (self.launcher || chat) && self.mode == Mode::Expanded {
@@ -950,7 +959,7 @@ impl View {
             if self.notice.is_none() {
                 let area = icon.inset_xy(-2., -5.);
                 let hit = ui.interact(id("status.battery"), area);
-                ui.tip(&hit, area, &pixo_core::loc::t(if self.live.saver { "Battery details · Ctrl+click to turn off energy saver" } else { "Battery details · Ctrl+click to turn on energy saver" }));
+                ui.tip(&hit, area, pixo_core::loc::tr(if self.live.saver { "Battery details · Ctrl+click to turn off energy saver" } else { "Battery details · Ctrl+click to turn on energy saver" }));
                 if hit.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
                 if hit.right_clicked {
                     self.cmds.push(Cmd::OpenPowerSettings);
@@ -1015,8 +1024,8 @@ impl View {
             let width = ui.cv.measure(title, &style, f32::INFINITY).w;
             let left = start + if used>0. {used} else {dw} + 4.;
             let right = status.right() - right_w - 4.;
-            if self.settings.notch_face && self.notice.is_none() && right-left >= width+26. {
-                let center = (room.cx()-width*0.5-15.).clamp(left+11.,right-width-15.);
+            if self.settings.notch_face && self.notice.is_none() && right-left >= width+28. {
+                let center = (room.cx()-width*0.5-15.).clamp(left+13.,(right-width-15.).max(left+13.));
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
                 let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
                 self.face.interact(ui,&hit);
@@ -1072,12 +1081,14 @@ impl View {
         let neon = self.th.is_neon();
         let n = self.bar.len() + 1;
         if n < 2 { return; }
-        let dot_w = (376.0 / n as f32).floor().clamp(20., if neon {28.} else {42.});
+        // Leave space at both rounded corners even with every page pinned.
+        let dot_w = ((bar.w - 40.) / n as f32).floor().min(if neon {28.} else {42.});
         let row = rect(bar.cx() - dot_w * n as f32 * 0.5, bar.cy() - 10., dot_w * n as f32, 18.);
         let accent = self.th.accent;
         // The final slot always opens All pages, including on Neon.
-        let selected = self.bar.iter().position(|&p| p == self.page).or(Some(n - 1));
-        if let Some(index) = selected {
+        let selected = self.bar.iter().position(|&p| p == self.page);
+        {
+            let index = selected.unwrap_or(n - 1);
             let end = index as f32;
             // Retarget from the painted position without carrying velocity through a reversal.
             let pos = ui.tween(id("bar.position"), end, 0.16, Ease::OutCubic).clamp(0., (n - 1) as f32);
@@ -1100,7 +1111,7 @@ impl View {
             ui.cv.fill_rrect(rect(center - width * 0.3, lit.bottom() - 1., width * 0.6, 1.7), 0.85, tint);
         }
         let mut go = None;
-        if !ui.input.down[LEFT] {
+        if !ui.input.down[LEFT] || ui.st.active == 0 {
             self.bar_down = false;
         }
         for (at, number) in self.bar.iter().enumerate() {
@@ -1115,13 +1126,14 @@ impl View {
             let color = if on { self.th.ink.mix(accent, if neon { 0.45 } else { 0.15 }) } else { self.th.ink };
             ui.cv.text(pages::GLYPHS[*number], cell, &TextStyle::icon(12.0, color.fade(rest + (lit_o - rest) * hot)));
             let name = if *number == 0 { "Home" } else { pages::NAMES[*number] };
-            ui.tip(&resp, cell, name);
+            ui.tip(&resp, cell, pixo_core::loc::tr(name));
             if resp.pressed {
                 self.bar_down = true;
             }
             // press and slide along the bar: the pages follow the pointer
             let mx = ui.mouse().x;
-            if resp.clicked || (self.bar_down && mx >= cell.x && mx < cell.right()) {
+            if !on && (resp.clicked || (self.bar_down && ui.contains_mouse(bar)
+                && mx >= cell.x && mx < cell.right())) {
                 go = Some(*number);
             }
         }
@@ -1129,9 +1141,9 @@ impl View {
             let more = rect(row.right()-dot_w,row.y,dot_w,row.h);
             let resp = ui.interact(id("bar.all"),more.inset_xy(0.,-2.));
             if resp.hovered { ui.cursor(Cursor::Hand); }
-            let alpha = if resp.hovered || !self.bar.contains(&self.page) { 1. } else { 0.76 };
+            let alpha = if resp.hovered || selected.is_none() { 1. } else { 0.76 };
             ui.cv.text("\u{E712}", more, &TextStyle::icon(14.,self.th.ink.fade(alpha)));
-            ui.tip(&resp, more, &pixo_core::loc::t("All pages"));
+            ui.tip(&resp, more, pixo_core::loc::tr("All pages"));
             if resp.clicked || resp.right_clicked {
                 self.picker.show(resp.right_clicked && !neon);
                 ui.animate();
@@ -1451,6 +1463,33 @@ mod tests {
             view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
             surface.end(&gfx, ui.end()).unwrap();
             assert_eq!(view.page == pages::DESKS, i < 2);
+            input.end_frame();
+        }
+    }
+
+    #[test]
+    fn footer_drag_does_not_scrub_pages_above_the_bar() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        let mut view = View::new(Settings::default());
+        view.set_mode(Mode::Expanded);
+        view.bar = vec![pages::HOME, pages::MUSIC, pages::HARDWARE];
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        input.mouse_in = true;
+        let step = if view.th.is_neon() {28.} else {42.};
+        for (frame, (index, y, expected)) in [(0.,264.,pages::HOME), (0.,264.,pages::HOME),
+            (2.,110.,pages::HOME), (1.,264.,pages::MUSIC), (2.,110.,pages::MUSIC)].into_iter().enumerate() {
+            input.mouse = pt(220. + (index - 1.5) * step, y);
+            input.pressed[LEFT] = frame == 1;
+            input.down[LEFT] = (1..4).contains(&frame);
+            input.released[LEFT] = frame == 4;
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 * 0.02);
+            view.draw_bar(&mut ui, rect(0.,250.,440.,30.));
+            surface.end(&gfx, ui.end()).unwrap();
+            assert_eq!(view.page, expected, "frame {frame}");
             input.end_frame();
         }
     }

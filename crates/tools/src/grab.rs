@@ -505,6 +505,70 @@ fn free(folder: &Path, name: &str) -> PathBuf {
     path
 }
 
+// Checking a name then opening it with create() lets simultaneous downloads
+// truncate each other. Reserve the staging file and publish without replacing
+// anything that arrived in the destination while the transfer was running.
+struct PendingFile {
+    target: PathBuf,
+    part: PathBuf,
+}
+
+impl PendingFile {
+    fn reserve(folder: &Path, name: &str) -> Result<Self, GrabError> {
+        // Advance after a collision even when a dangling symlink or stale
+        // network listing makes exists() return false.
+        let ext = extension(name);
+        let stem = &name[..name.len() - ext.len()];
+        let mut target = folder.join(name);
+        for i in 2..=10001 {
+            let part = with_suffix(&target, ".part");
+            if target.exists() {
+                target = folder.join(format!("{stem} ({i}){ext}"));
+                continue;
+            }
+            match File::create_new(&part) {
+                Ok(_) => return Ok(Self { target, part }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    target = folder.join(format!("{stem} ({i}){ext}"));
+                }
+                Err(e) => return Err(fail(format!("The file couldn't be written ({e})"))),
+            }
+        }
+        Err(fail("No free file name"))
+    }
+
+    fn publish(mut self, folder: &Path, name: &str, cancel: &Cancel) -> Result<PathBuf, GrabError> {
+        loop {
+            if is_cancelled(cancel) { return Err(stopped()); }
+            match move_new(&self.part, &self.target) {
+                Ok(()) => {
+                    self.part.clear(); // another job may immediately claim this staging name
+                    return Ok(std::mem::take(&mut self.target));
+                }
+                Err(_) if self.target.exists() => self.target = free(folder, name),
+                Err(e) => return Err(fail(format!("The file couldn't be saved ({e})"))),
+            }
+        }
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if !self.part.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.part);
+        }
+    }
+}
+
+fn move_new(source: &Path, target: &Path) -> std::io::Result<()> {
+    use windows_core::HSTRING;
+    unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileW(
+            &HSTRING::from(source.as_os_str()), &HSTRING::from(target.as_os_str()),
+        )
+    }.map_err(Into::into)
+}
+
 fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -677,9 +741,9 @@ fn file(link: &Link, folder: &Path, probe: Option<Response>, st: &mut State, rep
         return Err(fail(format!("The site answered {}{}", head.status, reason(head.status))));
     }
     let name = name_of(&head, link);
-    let path = free(folder, &name);
-    let part = with_suffix(&path, ".part");
-    st.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let pending = PendingFile::reserve(folder, &name)?;
+    let part = &pending.part;
+    st.title = pending.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // (a body Windows unpacks on the way isn't as long as the server says)
     st.total = if head.header("content-encoding").is_some() { -1 } else { head.header("content-length").and_then(|v| v.trim().parse().ok()).unwrap_or(-1) };
     st.done = 0;
@@ -689,7 +753,7 @@ fn file(link: &Link, folder: &Path, probe: Option<Response>, st: &mut State, rep
     let ranges = head.header("accept-ranges").is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
     let mut whole = true;
     let outcome = if st.total >= 8 << 20 && ranges {
-        match parts(link, &part, st.total as u64, st, report, cancel) {
+        match parts(link, part, st.total as u64, st, report, cancel) {
             Ok(()) => {
                 whole = false;
                 Ok(())
@@ -703,12 +767,10 @@ fn file(link: &Link, folder: &Path, probe: Option<Response>, st: &mut State, rep
     } else {
         Ok(())
     };
-    let outcome = outcome.and_then(|()| if whole { one_stream(link, &part, st, report, cancel) } else { Ok(()) }).and_then(|()| fs::rename(&part, &path).map_err(|e| fail(format!("The file couldn't be saved ({e})"))));
-    if let Err(e) = outcome {
-        let _ = fs::remove_file(&part);
-        return Err(e);
-    }
-    mark_from_web(&path);
+    outcome?;
+    if whole { one_stream(link, part, st, report, cancel)?; }
+    mark_from_web(part);
+    let path = pending.publish(folder, &name, cancel)?;
     st.file = path.to_string_lossy().into_owned();
     st.files = 1;
     st.total = st.done;
@@ -1049,6 +1111,30 @@ fn with_base(html: &str, page: &Link) -> String {
     }
 }
 
+// Claim the directory atomically, even for pages with identical titles.
+fn new_gallery(folder: &Path, title: &str) -> Result<PathBuf, GrabError> {
+    let mut dir = folder.join(title);
+    let mut i = 2;
+    loop {
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = folder.join(format!("{title} ({i})"));
+                i += 1;
+            }
+            Err(e) => return Err(fail(format!("The folder couldn't be made ({e})"))),
+        }
+    }
+}
+
+fn save_picture(dir: &Path, name: &str, data: &[u8], cancel: &Cancel) -> Option<PathBuf> {
+    if is_cancelled(cancel) || runs_when_opened(Path::new(name)) { return None; }
+    let pending = PendingFile::reserve(dir, name).ok()?;
+    fs::write(&pending.part, data).ok()?;
+    mark_from_web(&pending.part);
+    pending.publish(dir, name, cancel).ok()
+}
+
 /// Every picture on a page, into a folder named after it (small ones left out when asked).
 fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
     st.stage = Stage::Read;
@@ -1059,13 +1145,7 @@ fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Can
         return Err(fail("No pictures found on this page"));
     }
     let title = safe_name(&title_of(Some(&html), page));
-    let mut dir = o.folder.join(&title);
-    let mut i = 2;
-    while dir.exists() {
-        dir = o.folder.join(format!("{title} ({i})"));
-        i += 1;
-    }
-    fs::create_dir_all(&dir).map_err(|e| fail(format!("The folder couldn't be made ({e})")))?;
+    let dir = new_gallery(&o.folder, &title)?;
     st.title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     st.stage = Stage::None;
     st.total = urls.len() as i64;
@@ -1074,7 +1154,6 @@ fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Can
 
     let (saved, bytes, next) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicUsize::new(0));
     let clock = Instant::now();
-    let naming = Mutex::new(());
     let shared = Mutex::new((st, report));
     std::thread::scope(|scope| {
         for _ in 0..4.min(urls.len()) {
@@ -1087,11 +1166,7 @@ fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Can
                 if let Ok((res, data)) = fetch(u, 100 << 20, false, cancel) {
                     let kind = media_type(&res);
                     let wanted = res.ok() && (kind.is_empty() || kind.starts_with("image/")) && !data.is_empty() && !(o.large_images_only && data.len() < 15_000);
-                    let _one = lock(&naming);
-                    let target = free(&dir, &name_of(&res, u));
-                    // (the server names the file: a "picture" called setup.exe or x.lnk is not one)
-                    if wanted && !runs_when_opened(&target) && fs::write(&target, &data).is_ok() {
-                        mark_from_web(&target);
+                    if wanted && save_picture(&dir, &name_of(&res, u), &data, cancel).is_some() {
                         saved.fetch_add(1, Ordering::Relaxed);
                         bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                     }
@@ -1108,7 +1183,8 @@ fn images(page: &Link, o: &Options, st: &mut State, report: Report, cancel: &Can
     let (st, report) = shared.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let saved = saved.load(Ordering::Relaxed);
     if is_cancelled(cancel) || saved == 0 {
-        let _ = fs::remove_dir_all(&dir);
+        // Preserve completed downloads and any files the user put here.
+        let _ = fs::remove_dir(&dir);
         return Err(if is_cancelled(cancel) {
             stopped()
         } else {
@@ -1237,20 +1313,25 @@ fn page(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cance
     report(st);
     let html = html_of(link, 4_000_000, cancel)?;
     let pdf = o.page_format != "html";
-    let path = free(&o.folder, &(safe_name(&title_of(html.as_deref(), link)) + if pdf { ".pdf" } else { ".html" }));
-    st.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = safe_name(&title_of(html.as_deref(), link)) + if pdf { ".pdf" } else { ".html" };
+    let pending = PendingFile::reserve(&o.folder, &name)?;
+    let path = &pending.part;
+    st.title = pending.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     report(st);
-    let save = |text: &str| fs::write(&path, with_base(text, link)).map_err(|e| fail(format!("The page couldn't be saved ({e})")));
+    let save = |text: &str| fs::write(path, with_base(text, link)).map_err(|e| fail(format!("The page couldn't be saved ({e})")));
     match browser() {
         None if pdf => return Err(fail("Saving a page as PDF needs Microsoft Edge or Chrome")),
         None => save(&html.ok_or_else(|| fail("This page couldn't be read"))?)?,
         Some(exe) => {
             let profile = temp_path("page");
+            fs::create_dir(&profile).map_err(|e| fail(format!("The folder couldn't be made ({e})")))?;
+            // Chromium gets a new .pdf path, never an existing .part file.
+            let printed = profile.join("page.pdf");
             let mut cmd = Command::new(exe);
             cmd.args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars", "--virtual-time-budget=8000"]);
             cmd.arg(with_suffix(Path::new("--user-data-dir="), &profile.to_string_lossy()));
             if pdf {
-                cmd.arg("--no-pdf-header-footer").arg(with_suffix(Path::new("--print-to-pdf="), &path.to_string_lossy()));
+                cmd.arg("--no-pdf-header-footer").arg(with_suffix(Path::new("--print-to-pdf="), &printed.to_string_lossy()));
             } else {
                 cmd.arg("--dump-dom");
             }
@@ -1263,17 +1344,14 @@ fn page(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cance
                     dom.push('\n');
                 }
             });
+            let pdf_saved = !pdf || (matches!(ended, Ok(Ended::Exit(true)))
+                && !is_cancelled(cancel) && fs::copy(&printed, path).is_ok_and(|n| n > 0));
             let _ = fs::remove_dir_all(&profile);
             match ended {
                 Err(e) => return Err(fail(format!("The browser didn't start ({e})"))),
-                Ok(Ended::Cancelled) => {
-                    let _ = fs::remove_file(&path);
-                    return Err(stopped());
-                }
-                Ok(Ended::TimedOut) => {
-                    let _ = fs::remove_file(&path);
-                    return Err(fail("The page took too long to draw"));
-                }
+                Ok(Ended::Cancelled) => return Err(stopped()),
+                Ok(Ended::TimedOut) => return Err(fail("The page took too long to draw")),
+                Ok(Ended::Exit(_)) if !pdf_saved => return Err(fail("The page couldn't be saved")),
                 Ok(Ended::Exit(_)) => {}
             }
             if !pdf {
@@ -1285,15 +1363,13 @@ fn page(link: &Link, o: &Options, st: &mut State, report: Report, cancel: &Cance
                     (true, None) => return Err(fail("This page couldn't be read")),
                 }
             }
-            if fs::metadata(&path).map_or(0, |m| m.len()) == 0 {
-                let _ = fs::remove_file(&path);
-                return Err(fail("The page couldn't be saved"));
-            }
         }
     }
-    if !pdf {
-        mark_from_web(&path);
+    if fs::metadata(path).map_or(0, |m| m.len()) == 0 {
+        return Err(fail("The page couldn't be saved"));
     }
+    mark_from_web(path);
+    let path = pending.publish(&o.folder, &name, cancel)?;
     st.stage = Stage::None;
     st.file = path.to_string_lossy().into_owned();
     st.files = 1;
@@ -1649,7 +1725,7 @@ fn tidy(path: &Path, folder: &Path, st: &mut State, report: Report) -> PathBuf {
         return path.to_path_buf();
     }
     let to = free(dir, &want);
-    match fs::rename(path, &to) {
+    match move_new(path, &to) {
         Ok(()) => {
             st.file = to.to_string_lossy().into_owned();
             report(st);
@@ -2399,7 +2475,12 @@ impl Grab {
 
     /// Stops every running download (Pixo is closing). Instant; helper programs end with Pixo in any case.
     pub fn stop_all(&self) {
-        for e in &lock(&self.0.queue).jobs {
+        // A finishing worker pumps the queue even during shutdown. Stop the
+        // waiting rows under the same lock so none can start on the way out.
+        for e in &mut lock(&self.0.queue).jobs {
+            if e.job.status == Status::Waiting {
+                e.job.status = Status::Stopped;
+            }
             if let Some(c) = &e.cancel {
                 c.store(true, Ordering::Relaxed);
             }
@@ -2791,6 +2872,42 @@ mod tests {
         assert_eq!(name_of(&head(&[("Content-Type", "video/mp4")]), &link("https://x.test/v1.2/clip.toolongext")), "clip.toolongext.mp4");
         assert_eq!(disposition("attachment"), (true, None));
         assert_eq!(disposition("INLINE; filename=a.txt"), (false, Some("a.txt".into())));
+    }
+
+    #[test]
+    fn pending_downloads_are_exclusive_and_do_not_replace_late_arrivals() {
+        let dir = crate::test_dir("grab-staging");
+        let name = "report.zip";
+        let a = PendingFile::reserve(&dir, name).unwrap();
+        let b = PendingFile::reserve(&dir, name).unwrap();
+        assert_ne!(a.part, b.part);
+        fs::write(&a.part, b"first").unwrap();
+        fs::write(&b.part, b"second").unwrap();
+        fs::write(dir.join(name), b"outside").unwrap();
+        let saved = a.publish(&dir, name, &new_cancel()).unwrap();
+        assert_eq!(fs::read(saved).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"outside");
+        let temp = b.part.clone();
+        let cancel = new_cancel();
+        cancel.store(true, Ordering::Relaxed);
+        assert!(b.publish(&dir, name, &cancel).unwrap_err().cancelled);
+        assert!(!temp.exists());
+        assert_ne!(new_gallery(&dir, "images").unwrap(), new_gallery(&dir, "images").unwrap());
+    }
+
+    #[test]
+    fn shutdown_cancels_running_and_waiting_jobs_before_workers_finish() {
+        let mut q = Queue { loaded: true, next_id: 1, at_once: 1, ..Default::default() };
+        q.finish_load(vec![Job { status: Status::Running, ..Default::default() },
+            Job { status: Status::Waiting, ..Default::default() }]);
+        let active = new_cancel();
+        q.jobs[0].cancel = Some(active.clone());
+        let grab = Grab(Arc::new(Inner {
+            wake: pixo_core::no_wake(), queue: Mutex::new(q), saving: Mutex::new(()),
+        }));
+        grab.stop_all();
+        assert!(is_cancelled(&active));
+        assert_eq!(grab.snapshot().jobs[1].status, Status::Stopped);
     }
 
     #[test]

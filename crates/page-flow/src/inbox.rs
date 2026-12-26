@@ -547,6 +547,7 @@ impl FlowPage {
             let hit = circle_button(ui, th, id("flow.chat.options"), more, "\u{E712}", 14.);
             ui.tip(&hit, more, &t("Chat options"));
             if hit.clicked {
+                release_editor(ui, cx);
                 self.manage = Some(Manage::Chats);
                 ui.animate();
                 return;
@@ -590,6 +591,7 @@ impl FlowPage {
             if clear.clicked {
                 let src = if waiting { &self.waiting } else { &self.entries };
                 let selected = self.results.iter().filter_map(|&i| src.get(i).cloned()).collect();
+                release_editor(ui, cx);
                 self.manage = Some(Manage::Inbox(selected));
                 return;
             }
@@ -657,21 +659,26 @@ impl FlowPage {
                 at(3., y, 37., 47.),
                 &th.title(13.).middle().center().trim().color(tint),
             );
-            ui.cv.text(
-                &e.title,
-                at(43., y + 4., 191., 19.),
-                &(if unread { th.title(12.) } else { th.text(12.).medium() }).middle().trim(),
-            );
-            ui.cv.text(
-                &e.app,
-                at(43., y + 23., 68., 19.),
-                &th.text_dim(10.).middle().trim(),
-            );
-            ui.cv.text(
-                &e.body,
-                at(114., y + 23., 164., 19.),
-                &th.text_dim(11.).middle().trim(),
-            );
+            // A short sender label should leave room for the message.
+            // Use one line even for multiline notifications and pasted links.
+            let body = e.body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+            let app = th.text_dim(10.).middle().trim();
+            let width = if body.is_empty() { 236. } else {
+                (ui.cv.measure(&e.app, &app, f32::INFINITY).w.ceil() + 1.).min(85.)
+            };
+            if !e.app.is_empty() {
+                ui.cv.text(&e.app, at(43., y + 23., width, 19.), &app);
+            }
+            if !body.is_empty() {
+                let start = if e.app.is_empty() {
+                    43.
+                } else {
+                    ui.cv.fill_oval(at(48. + width, y + 31., 2., 2.), th.dim);
+                    55. + width
+                };
+                ui.cv.text(body, at(start, y + 23., 279. - start, 19.),
+                    &th.text(11.).middle().trim().color(th.dim.mix(th.ink, if unread { 0.65 } else { 0.26 })));
+            }
             let age = (now_unix() - e.at_ms / 1000).max(0);
             let when = match age {
                 0..60 => t("Now"),
@@ -679,12 +686,21 @@ impl FlowPage {
                 3600..86400 => format!("{}h", age / 3600),
                 _ => format!("{}d", age / 86400),
             };
-            ui.cv.text(&when, at(238.,y+4.,41.,19.), &th.text_dim(10.).middle().center().trim());
+            let stamp = th.text_dim(10.).middle().right().trim();
+            let time_w = (ui.cv.measure(&when, &stamp, f32::INFINITY).w.ceil() + 1.).min(71.);
+            ui.cv.text(&when, at(279. - time_w, y + 4., time_w, 19.), &stamp);
+            ui.cv.text(
+                &e.title,
+                at(43., y + 4., 228. - time_w, 19.),
+                &(if unread { th.title(12.) } else { th.text(12.).medium() }).middle().trim(),
+            );
             if action.clicked && !chats {
+                release_editor(ui, cx);
                 self.manage = Some(Manage::Inbox(vec![e.clone()]));
                 return;
             }
             if resp.clicked || action.clicked {
+                release_editor(ui, cx);
                 let entry_id = e.id.clone();
                 if chats {
                     self.select_chat(&entry_id, action.clicked);

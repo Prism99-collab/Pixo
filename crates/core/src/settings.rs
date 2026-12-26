@@ -19,20 +19,44 @@ const DAMAGED: &str = "settings.damaged.json";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Particles {
+    pub enabled: bool,
     pub shape: String,
     pub colors: String,
     pub speed: u16,
     pub density: u16,
+    pub horizontal: i16,
+    pub vertical: i16,
+    pub depth: i16,
+    pub spin: i16,
+    pub lighting: String,
+    pub brightness: u16,
+    pub tempo: u16,
+    pub rain: bool,
 }
 
 impl Default for Particles {
     fn default() -> Self {
-        Self { shape: "Shuffle".into(), colors: "Theme".into(), speed: 100, density: 100 }
+        Self {
+            enabled: true, shape: "Shuffle".into(), colors: "Theme".into(), speed: 100, density: 100,
+            horizontal: 0, vertical: 100, depth: 0, spin: 0,
+            lighting: "Still".into(), brightness: 100, tempo: 100, rain: true,
+        }
     }
 }
 impl Particles {
-    fn unchanged(&self) -> bool {
-        self.shape == "Shuffle" && self.colors == "Theme" && self.speed == 100 && self.density == 100
+    pub fn mono() -> Self {
+        Self { enabled: false, lighting: "Off".into(), ..Self::default() }
+    }
+    pub fn neon() -> Self {
+        Self { shape: "Default".into(), ..Self::default() }
+    }
+    fn unchanged(&self) -> bool { self.enabled && self.matches_defaults("Shuffle", 100, "Still") }
+    fn mono_default(&self) -> bool { !self.enabled && self.matches_defaults("Shuffle", 100, "Off") }
+    fn neon_default(&self) -> bool { self.enabled && self.matches_defaults("Default", 100, "Still") }
+    fn matches_defaults(&self, shape: &str, density: u16, light: &str) -> bool {
+        self.shape == shape && self.colors == "Theme" && self.speed == 100 && self.density == density
+            && self.horizontal == 0 && self.vertical == 100 && self.depth == 0 && self.spin == 0
+            && self.lighting == light && self.brightness == 100 && self.tempo == 100 && self.rain
     }
 }
 
@@ -235,6 +259,10 @@ pub struct Settings {
     pub theme: String,
     #[serde(skip_serializing_if = "Particles::unchanged")]
     pub particles: Particles,
+    #[serde(skip_serializing_if = "Particles::mono_default")]
+    pub mono_particles: Particles,
+    #[serde(skip_serializing_if = "Particles::neon_default")]
+    pub neon_particles: Particles,
     #[serde(skip_serializing_if = "default_salat_clock")]
     pub salat_clock: String,
     /// The Settings window's look: "notch" (its theme's colours), "system", "dark" or "light".
@@ -650,6 +678,8 @@ impl Default for Settings {
             legacy_neon: false,
             theme: "mono".into(),
             particles: Particles::default(),
+            mono_particles: Particles::mono(),
+            neon_particles: Particles::neon(),
             salat_clock: "mosque".into(),
             settings_look: "notch".into(),
             hover_hints: true,
@@ -1155,6 +1185,15 @@ mod tests {
         s.particles.colors = "Orchid".into();
         s.particles.speed = 70;
         s.particles.density = 120;
+        s.particles.enabled = false;
+        s.mono_particles.enabled = true;
+        s.mono_particles.density = 35;
+        s.neon_particles.rain = false;
+        s.neon_particles.lighting = "Orbit".into();
+        s.particles.spin = -47;
+        s.particles.horizontal = -29;
+        s.particles.vertical = 0;
+        s.particles.depth = 92;
         s.fps_ram = true;
         s.fps_ping = true;
         s.fps_color = Some("#FFE36B".into());

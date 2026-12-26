@@ -300,3 +300,41 @@ fn unread_is_per_thread_and_reappears_only_for_a_newer_message() {
     drop(history);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn escape_releases_project_and_search_editors() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(440, 216, 1.).unwrap();
+    let theme = Theme::for_key("mono", 12);
+    let mut settings = Settings::default();
+    for tab in [1, 2, 3] {
+        let mut page = FlowPage::sample();
+        page.switch(tab);
+        let key = if tab == 2 {
+            page.pick(0);
+            id("flow.fieldProject name")
+        } else {
+            page.query = "sample".into();
+            id("flow.fieldSearch")
+        };
+        let mut state = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.focused = true;
+        input.keys.push(pixo_ui::KeyPress {
+            vk: vk::ESCAPE, ctrl: false, alt: false, shift: false, repeat: false,
+        });
+        let mut commands = Vec::new();
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 0.);
+        ui.set_focus(key);
+        page.draw(&mut ui, &mut Cx {
+            th: &theme, settings: &mut settings, current: true,
+            menu: &mut Default::default(), cmds: &mut commands,
+        }, rect(0., 0., 440., 216.));
+        assert!(!ui.has_focus(key));
+        assert!(page.project.is_none() && page.query.is_empty());
+        assert!(commands.iter().any(|cmd| matches!(cmd, Cmd::WantKeyboard(false))));
+        assert!(commands.iter().any(|cmd| matches!(cmd, Cmd::HoldOpen(false))));
+        surface.end(&gfx, ui.end()).unwrap();
+    }
+}
