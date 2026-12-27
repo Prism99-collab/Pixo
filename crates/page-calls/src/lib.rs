@@ -1,6 +1,7 @@
 //! Calls shares the shell's call detector. Audio tests only run while explicitly requested.
 mod actions;
 mod chat;
+mod discord;
 mod visual;
 use pixo_audio::{Audio, MicCheck, Phase, Snapshot, VoiceGate};
 use pixo_core::{loc::t, settings::Settings, store, time, Wake};
@@ -32,6 +33,7 @@ enum Sheet {
     Main,
     Audio,
     Chat,
+    Discord,
     Recent,
 }
 #[derive(Default)]
@@ -67,6 +69,7 @@ pub struct CallsPage {
     end: Option<f64>,
     message: String,
     chat: chat::Chat,
+    discord: discord::Panel,
     reset_editor: bool,
     job: Option<Receiver<&'static str>>,
     history: Option<Vec<Record>>,
@@ -111,6 +114,10 @@ fn program(key: &str) -> &str {
         _ => name,
     }
 }
+fn is_discord(key:&str)->bool {
+    matches!(program(key).to_ascii_lowercase().as_str(), "discord"|"discordptb"|"discordcanary")
+}
+
 type LiveCall = (String, String, u64);
 
 fn changed_call(previous: Option<&LiveCall>, current: Option<&LiveCall>) -> bool {
@@ -250,12 +257,19 @@ impl CallsPage {
         if changed_call(self.active.as_ref(), active.as_ref()) {
             self.stop();
             self.restore();
-            self.sheet = Sheet::Main;
+            // Microphone capture can stop while Discord is muted or start
+            // after the user opens Room. Keep the pinned text chat independent
+            // of those edges. A different calling app must still reset it.
+            let keep_room = self.sheet==Sheet::Discord && active.as_ref().is_none_or(|a|is_discord(&a.0));
             self.offset = 0;
-            self.message.clear();
-            self.chat = Default::default();
-            self.job = None;
-            self.reset_editor = true;
+            if !keep_room {
+                self.sheet = Sheet::Main;
+                self.message.clear();
+                self.chat = Default::default();
+                self.discord = Default::default();
+                self.job = None;
+                self.reset_editor = true;
+            }
             self.gate = None;
             self.total = 0;
             self.spoken = 0;
@@ -414,10 +428,12 @@ impl Page for CallsPage {
         }
     }
     fn release_graphics(&mut self) {
+        self.discord.release_graphics();
         self.icons = Default::default();
     }
     fn hidden(&mut self) {
         self.visible = false;
+        self.discord.pause();
         self.chat.confirm = None;
         self.release_graphics();
         self.stop();
@@ -446,11 +462,19 @@ impl Page for CallsPage {
         let th = cx.th;
         if let Some(result) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.discord.timed_out() => {
+                Some("Timed out · check Discord before retrying")
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Some("Action unavailable"),
         }) {
             self.job = None;
+            self.discord.finish_job();
+            let had_text = !self.message.is_empty();
             let result = self.chat.complete(result, &mut self.message);
+            if had_text && self.message.is_empty() {
+                *ui.edit_state(id("calls.message")) = Default::default();
+            }
             if result == "Back to call" && self.visible && cx.current && self.sheet == Sheet::Main {
                 cx.cmds.push(Cmd::Close);
             } else {
@@ -472,6 +496,7 @@ impl Page for CallsPage {
         let title = match self.sheet {
             Sheet::Audio => t("Audio devices"),
             Sheet::Chat => t("Chat"),
+            Sheet::Discord => t("Discord"),
             Sheet::Recent => t("Recent calls"),
             Sheet::Main if self.ring.is_some() => t("Incoming call"),
             Sheet::Main => self
@@ -490,7 +515,7 @@ impl Page for CallsPage {
         };
         let symbol = match self.sheet {
             Sheet::Audio => "\u{E7F6}",
-            Sheet::Chat => "\u{E8BD}",
+            Sheet::Chat | Sheet::Discord => "\u{E8BD}",
             Sheet::Recent => "\u{E81C}",
             Sheet::Main => "\u{E717}",
         };
@@ -498,7 +523,7 @@ impl Page for CallsPage {
         icon(ui, th, first, symbol, 16., true);
         ui.cv.text(
             &title,
-            rect(x + 30., y, 196., 26.),
+            rect(x + 30., y, if self.sheet == Sheet::Main && self.ring.is_none() { 88. } else { 180. }, 26.),
             &th.title(15.).middle().trim(),
         );
         if self.sheet != Sheet::Main {
@@ -517,13 +542,22 @@ impl Page for CallsPage {
             .clicked
                 || ui.take_key(pixo_ui::vk::ESCAPE, false, false)
             {
+                if self.sheet == Sheet::Discord && self.discord.close_reader() {
+                    ui.wake_in(0.);
+                    return;
+                }
                 self.sheet = Sheet::Main;
+                self.discord.pause();
                 self.chat.confirm = None;
                 ui.set_focus(0);
                 cx.cmds.push(Cmd::WantKeyboard(false));
                 return;
             }
             self.sheet_body(ui, cx, x, y + 35., &snap);
+            return;
+        }
+        if self.ring.is_none() && button(ui, th, id("calls.discord"), rect(x+120.,y,95.,26.), "\u{E8BD}", "Discord", true).clicked {
+            self.open_discord(ui,cx);
             return;
         }
         if button(
@@ -1122,10 +1156,15 @@ impl CallsPage {
             }
         }
         let chat = rect(x + 302., y + 157., 102., 41.);
-        if button(ui, th, id("calls.chat"), chat, "\u{E8BD}", &t("Chat"), true).clicked {
-            self.sheet = Sheet::Chat;
-            self.offset = 0;
-            self.refresh_chats();
+        let discord = is_discord(&key);
+        if button(ui, th, id("calls.chat"), chat, "\u{E8BD}", &t(if discord {"Room"} else {"Chat"}), true).clicked {
+            if discord {
+                self.open_discord(ui,cx);
+            } else {
+                self.sheet = Sheet::Chat;
+                self.offset = 0;
+                self.refresh_chats();
+            }
         }
         let available = controls(calls::app_of(&key, ""), cx.settings.call_shortcuts);
         let rows = if available.len() > 5 { 2 } else { 1 };
@@ -1259,6 +1298,7 @@ impl CallsPage {
                 (list.len(), 4)
             }
             Sheet::Chat => self.chat_body(ui, cx, x, y),
+            Sheet::Discord => return self.discord_body(ui, cx, x, y),
             Sheet::Recent => {
                 if !cx.settings.call_history || self.history.as_ref().is_none_or(Vec::is_empty) {
                     pixo_kit::companion::illustration(ui, cx, rect(x + 171., y + 14., 62., 33.), "\u{E717}");
@@ -1420,6 +1460,9 @@ mod tests {
                 Sheet::Chat,
                 Sheet::Main,
                 Sheet::Main,
+                Sheet::Discord,
+                Sheet::Discord,
+                Sheet::Discord,
             ]
             .into_iter()
             .enumerate()
@@ -1438,7 +1481,10 @@ mod tests {
                 let mut cv = surface.begin(&g);
                 cv.fill_rect(rect(0., 0., 440., 216.), &th.body);
                 let mut ui = Ui::begin(cv, &mut input, &mut state, i as f64);
-                if i >= 4 {
+                if i >= 6 {
+                    page.discord.preview(i-6);
+                    page.draw(&mut ui,&mut cx,rect(0.,0.,440.,216.));
+                } else if i >= 4 {
                     let snapshot = Snapshot {
                         has_mic: true,
                         mic_volume: 0.83,

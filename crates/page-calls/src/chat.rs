@@ -7,7 +7,7 @@ pub(super) struct Chat {
     scan: Option<Receiver<Vec<Conversation>>>,
     selection: usize,
     suggested: bool,
-    pending_draft: Option<String>,
+    pub(super) pending_draft: Option<String>,
     copied: bool,
     pub(super) confirm: Option<(String, usize, u64)>,
 }

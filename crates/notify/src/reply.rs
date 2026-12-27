@@ -1,4 +1,4 @@
-//! Reply after explicit confirmation in Calls or Send in Flow. Never search by partial name,
+//! Reply after a user submits a named conversation in Calls or Flow. Never search by partial name,
 //! overwrite an existing draft or assume that an Enter key means delivery.
 use crate::{calls, text::chat_app_key};
 use windows::Win32::{
@@ -9,6 +9,8 @@ use windows::Win32::{
 
 #[path = "discord_switcher.rs"]
 mod discord_switcher;
+#[path = "discord_room.rs"]
+pub mod room;
 
 fn process(app: &str, path: &str) -> bool {
     let exe = std::path::Path::new(path)
@@ -486,8 +488,13 @@ fn labels_for(app: &str, title: &str) -> Vec<String> {
         format!("send a message to {who}"),
         format!("type a message to {who}"),
     ];
-    if app == "discord" && !who.starts_with(['#', '@']) {
-        labels.push(format!("message @{who}"));
+    if app == "discord" {
+        for prefix in DIRECT_PREFIXES {
+            labels.push(format!("{prefix}{who}"));
+            if !who.starts_with(['#', '@']) {
+                labels.push(format!("{prefix}@{who}"));
+            }
+        }
     }
     labels
 }
@@ -507,11 +514,41 @@ fn channel_labels(channel: &str) -> Vec<String> {
     .collect()
 }
 
+fn discord_keys_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    [13, 16, 17, 18, 91, 92].iter().any(|&key| unsafe { GetAsyncKeyState(key) < 0 })
+}
+
+fn discord_value(s: &str) -> &str {
+    // Electron Slate exposes an empty line as BOM + newline.
+    match s.trim_end_matches(['\r', '\n']) {
+        "\u{feff}" | "\u{200b}" => "",
+        other => other,
+    }
+}
+
+#[test]
+fn discord_placeholder_is_empty_but_existing_drafts_are_private() {
+    assert_eq!(discord_value("\u{feff}\n"), "");
+    assert_eq!(discord_value(" \n"), " ");
+    assert_eq!(discord_value("draft\u{feff}\n"), "draft\u{feff}");
+}
+
 fn verified_editor(
     w: &calls::Win,
     body: &str,
     matches_editor: &dyn Fn(&str) -> bool,
     matches_title: &dyn Fn(&str) -> bool,
+) -> &'static str {
+    verified_editor_at(w, body, matches_editor, matches_title, None)
+}
+
+fn verified_editor_at(
+    w: &calls::Win,
+    body: &str,
+    matches_editor: &dyn Fn(&str) -> bool,
+    matches_title: &dyn Fn(&str) -> bool,
+    channel: Option<&room::Destination>,
 ) -> &'static str {
     if body.trim().is_empty()
         || body.chars().any(char::is_control)
@@ -519,8 +556,26 @@ fn verified_editor(
     {
         return "Check your reply";
     }
+    // Calls, Flow and the assistant share the foreground keyboard. Two
+    // concurrent submissions could otherwise both observe an empty editor.
+    static EDITOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = match EDITOR.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return "Another reply is in progress · draft kept",
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+    };
     let h = HWND(w.hwnd as *mut _);
     calls::uia::with(|a| unsafe {
+        // An HWND can be recycled after Discord quits. Reject it before even
+        // trying to restore the window or move keyboard focus.
+        let current = || {
+            let mut pid=0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let mut title=[0u16;512];
+            let n=GetWindowTextW(h,&mut title);
+            pid==w.pid && n>0 && matches_title(&String::from_utf16_lossy(&title[..n as usize]))
+        };
+        if !current() { return Some("Chat changed · refresh"); }
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
             std::thread::sleep(std::time::Duration::from_millis(120));
@@ -548,34 +603,68 @@ fn verified_editor(
             }
         }
         let e = target?;
-        if !draft(&e)?.is_empty() {
+        let discord = process("discord", &w.path);
+        let contents = || {
+            let value = draft(&e)?;
+            Some(if discord { discord_value(&value).to_owned() } else { value })
+        };
+        let same_room = || channel.is_none_or(|dest| dest.matches(a, &root, &e));
+        if !same_room() || !current() {
+            return Some("Chat changed · refresh");
+        }
+        if !contents()?.is_empty() {
             return Some("Existing draft kept");
         }
+        if discord {
+            // Never carry a held Enter or a modifier across the focus handoff.
+            for _ in 0..25 {
+                if !discord_keys_down() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if discord_keys_down() { return Some("Release Enter · draft kept"); }
+        }
+        if !current() {return Some("Chat changed · refresh");}
         let _ = SetForegroundWindow(h);
+        if discord {
+            // Windows may complete the foreground change asynchronously. Never
+            // focus or type into a background composer if the transfer failed.
+            for _ in 0..12 {
+                if GetForegroundWindow() == h { break; }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            if GetForegroundWindow() != h {
+                return Some("Bring Discord to the front · draft kept");
+            }
+        }
         e.SetFocus().ok()?;
         std::thread::sleep(std::time::Duration::from_millis(100));
         let ready = |expected: &str| -> Option<bool> {
-            let mut title = [0u16; 512];
-            let n = GetWindowTextW(h, &mut title);
-            let mut pid = 0;
-            GetWindowThreadProcessId(h, Some(&mut pid));
             Some(
-                pid == w.pid
+                GetForegroundWindow() == h
                     && !e.CurrentIsPassword().ok()?.as_bool()
-                    && matches_title(&String::from_utf16_lossy(&title[..n as usize]))
+                    && e.CurrentIsEnabled().ok()?.as_bool()
+                    && !e.CurrentIsOffscreen().ok()?.as_bool()
                     && matches_editor(&e.CurrentName().ok()?.to_string())
-                    && draft(&e)? == expected
+                    && same_room()
+                    && contents()? == expected
                     && e.CurrentHasKeyboardFocus().ok()?.as_bool()
+                    && current()
                     && GetForegroundWindow() == h,
             )
         };
+        if discord {
+            for _ in 0..8 {
+                if GetForegroundWindow()!=h || e.CurrentHasKeyboardFocus().ok()?.as_bool() {break;}
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+        }
         if !ready("")? {
-            return None;
+            return Some("Editor did not receive focus");
         }
         if let Some(v) = e
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .ok()
-            .filter(|v| v.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool()))
+            .filter(|v| !discord && v.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool()))
         {
             v.SetValue(&windows::core::BSTR::from(body)).ok()?;
         } else {
@@ -596,31 +685,79 @@ fn verified_editor(
                 })
                 .collect();
             if !ready("")?
+                || (discord && discord_keys_down())
                 || SendInput(&keys, std::mem::size_of::<INPUT>() as i32) != keys.len() as u32
             {
                 return Some("Check draft in app");
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        if ready(body) != Some(true)
-            || !calls::press(w.hwnd, calls::Shortcut { mods: &[], key: 13 })
-        {
-            return Some("Check draft in app");
-        }
-        // A key injection succeeding does not mean the app accepted the draft.
-        // Never send a second Enter if the first one was ignored.
-        for _ in 0..8 {
-            std::thread::sleep(std::time::Duration::from_millis(75));
-            if ready("") == Some(true) {
-                return Some("Submitted · check delivery in app");
-            }
-        }
-        Some("Check draft in app")
+        Some(submit_once(
+            body,
+            |expected| {
+                // Electron may update its accessible text a frame or two after
+                // typing. Wait only on an empty editor, never type a second time.
+                if discord && !expected.is_empty() {
+                    for _ in 0..8 {
+                        if GetForegroundWindow()!=h || contents().as_deref()!=Some("") {break;}
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                    }
+                }
+                ready(expected) == Some(true)
+            },
+            || (!discord || !discord_keys_down())
+                && calls::press(w.hwnd, calls::Shortcut { mods: &[], key: 13 }),
+            |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        ))
     })
-    .unwrap_or("Could not verify chat · use Copy")
+    .unwrap_or(if channel.is_some() {"Check the chat in Discord · draft kept"} else {"Could not verify chat · use Copy"})
 }
+// Wait for the editor to reflect the inserted text. The submit action is
+// consumed exactly once, even if acknowledgement is delayed or lost.
+fn submit_once(
+    body: &str,
+    ready: impl Fn(&str) -> bool,
+    enter: impl FnOnce() -> bool,
+    wait: impl Fn(u64),
+) -> &'static str {
+    wait(150);
+    if !ready(body) || !enter() {
+        return "Check draft in app";
+    }
+    for _ in 0..8 {
+        wait(75);
+        if ready("") {
+            return "Submitted · check delivery in app";
+        }
+    }
+    "Check draft in app"
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn room_enter_never_retries_or_submits_unverified_text() {
+        use std::cell::Cell;
+        for (matches, clears, success) in [(false,false,false),(true,false,false),(true,true,true)] {
+            let presses = Cell::new(0);
+            let result = super::submit_once("héllo 🌙", |expected| {
+                if expected.is_empty() { clears } else { matches && expected == "héllo 🌙" }
+            }, || { presses.set(presses.get()+1); true }, |_| {});
+            assert_eq!(presses.get(), i32::from(matches));
+            assert_eq!(result == "Submitted · check delivery in app", success);
+        }
+    }
+
+    #[test]
+    fn discord_calls_match_dm_group_and_server_editors() {
+        for (title, editor) in [
+            ("(3) Sam - Discord", "message @sam"),
+            ("Mina, Kai, Jo - Discord", "message mina, kai, jo"),
+            ("Salon | Team - Discord", "envoyer un message à #salon"),
+        ] {
+            assert!(super::labels_for("discord", title).iter().any(|v| v==editor));
+        }
+    }
+
     use super::*;
     #[test]
     fn room_and_direct_targets_require_identifiable_editors() {

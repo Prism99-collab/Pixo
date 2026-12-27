@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E9D9}",
-        "A more expressive face",
-        "Pixo follows file drags and smiles at a finished download.",
+        "\u{E716}",
+        "Discord rooms in Calls",
+        "Open People to see who’s in the room and who’s talking.",
     ),
     (
-        "\u{E9D2}",
-        "Your sound mix",
-        "Preview effects and adjust levels in Preferences > Sounds.",
+        "\u{E8BD}",
+        "Read longer messages",
+        "Click a chat row to expand it. Press Esc to go back.",
     ),
     (
-        "\u{E9E9}",
-        "A closer look",
-        "Hover over page icons for a quick preview.",
+        "\u{E724}",
+        "Reply from the notch",
+        "Check the chat name, then press Enter to send.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.7.0",
+        VERSION, "3.7.1",
         "Refresh the three welcome highlights before shipping"
     );
 }
