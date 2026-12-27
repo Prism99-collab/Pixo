@@ -46,6 +46,27 @@ fn memory() -> Memory {
     }
 }
 type ScanResult = (Plan, Option<(usize, u64, usize)>);
+
+// The mixer only lists sessions on the default playback device. Calls and
+// recordings may use a different headset, or only have a microphone open.
+fn audio_in_use(snapshot: &pixo_audio::Snapshot, app: &ram::App) -> bool {
+    let matches_exe = |path: &String| {
+        std::path::Path::new(path)
+            .file_name()
+            .is_some_and(|file| file.to_string_lossy().eq_ignore_ascii_case(&app.name))
+    };
+    !snapshot.ready
+        || snapshot
+            .playing
+            .iter()
+            .chain(&snapshot.recording)
+            .any(matches_exe)
+        || snapshot.apps.iter().any(|session| {
+            session.active
+                && (session.pid == app.pid || session.path.as_ref().is_some_and(matches_exe))
+        })
+}
+
 pub struct CleanupPage {
     wake: Option<Wake>,
     ram: Memory,
@@ -172,19 +193,7 @@ impl CleanupPage {
             let Some(a) = &audio else {
                 return true;
             };
-            let snapshot = a.snapshot();
-            !snapshot.ready
-                || snapshot.apps.iter().any(|session| {
-                    session.active
-                        && (session.pid == app.pid
-                            || session
-                                .path
-                                .as_ref()
-                                .and_then(|p| std::path::Path::new(p).file_name())
-                                .is_some_and(|file| {
-                                    file.to_string_lossy().eq_ignore_ascii_case(&app.name)
-                                }))
-                })
+            audio_in_use(&a.snapshot(), app)
         };
         self.graphics = false;
         self.ram_status = t(if trim {
@@ -322,11 +331,17 @@ fn line(
     if hit.hovered {
         ui.cv.fill_rrect(b, 5., hue.a(0.08));
     }
-    ui.cv.text(
-        if on { "\u{E73E}" } else { "\u{E739}" },
-        rect(b.x, b.y, 21., b.h),
-        &th.icon(13.).middle().color(if on { hue } else { th.dim }),
-    );
+    let mark = rect(b.x + 4., b.cy() - 7., 14., 14.);
+    if on {
+        ui.cv.fill_rrect(mark, 4., hue);
+        let pen = Stroke::round(1.6);
+        let bend = pt(mark.cx() - 1., mark.cy() + 2.5);
+        let ink = rgb(0x10161e);
+        ui.cv.line(pt(mark.cx() - 3.5, mark.cy()), bend, ink, &pen);
+        ui.cv.line(bend, pt(mark.cx() + 3.5, mark.cy() - 2.5), ink, &pen);
+    } else {
+        ui.cv.stroke_rrect(mark.inset(0.5), 3.5, th.ink.a(if hit.hovered { 0.85 } else { 0.48 }), 1.);
+    }
     ui.cv.text(
         name,
         rect(b.x + 25., b.y, b.w - 101., b.h),
@@ -489,8 +504,11 @@ impl Page for CleanupPage {
                             rect(b.x + 5., b.y, b.w - 80., b.h),
                             &th.text_dim(11.).middle().trim(),
                         );
-                        ui.cv
-                            .text(&t(reason), b, &th.text_dim(10.5).right().middle());
+                        let reason = t(reason);
+                        let tag = rect(b.right() - 72., b.y, 70., b.h);
+                        ui.cv.text(&reason, tag, &th.text_dim(10.5).right().middle().trim());
+                        let hit = ui.interact(mix(id("clean.protected"), app.pid as u64), b);
+                        if hit.hovered { ui.tip(&hit, b, &format!("{name} · {reason}")); }
                         continue;
                     }
                     let hit = line(
@@ -609,10 +627,13 @@ impl Page for CleanupPage {
             self.volumes(ui, th, cell(0., 106.));
         }
         let (count, size) = self.selected();
+        let can_review = self.can_review(count);
         let message = if !disk && !self.ram_status.is_empty() {
             self.ram_status.clone()
         } else if disk && !self.status.is_empty() {
             self.status.clone()
+        } else if self.tab == 1 && count == 0 && can_review {
+            t("Review files to include items again")
         } else if self.tab == 1
             && count == 0
             && self.plan.is_some()
@@ -655,7 +676,7 @@ impl Page for CleanupPage {
         } else if self.graphics && size == 0 {
             t("Pixo graphics")
         } else {
-            format!("{} · {} · {}", t("Selected"), t("Working set"), bytes(size))
+            format!("{}   {}", t("Working set"), bytes(size))
         };
         ui.cv.text(
             &message,
@@ -677,11 +698,13 @@ impl Page for CleanupPage {
             && !busy
         {
             if disk {
-                self.scan(false)
+                self.scan(false);
+                ui.st.scroll(id("clean.files")).jump(0.);
+                ui.st.scroll(id("clean.volumes")).jump(0.);
             } else {
-                self.ram_job(false)
+                self.ram_job(false);
+                ui.st.scroll(id("clean.apps")).jump(0.);
             }
-            ui.st.scroll(id("clean.apps")).jump(0.);
         }
         if self.tab == 2 {
             if capsule(
@@ -700,7 +723,7 @@ impl Page for CleanupPage {
                 }
             }
         } else {
-            ui.push_disabled(count == 0);
+            ui.push_disabled(!can_review);
             if capsule(
                 ui,
                 th,
@@ -710,7 +733,7 @@ impl Page for CleanupPage {
                 Tone::Accent,
             )
             .clicked
-                && count > 0
+                && can_review
                 && live
                 && !busy
             {
@@ -725,6 +748,18 @@ impl Page for CleanupPage {
 }
 
 impl CleanupPage {
+    fn can_review(&self, count: usize) -> bool {
+        // A review may exclude every individual file. Keep the checklist
+        // reachable without lifting any exclusions or enabling Delete.
+        count > 0
+            || (self.tab == 1
+                && self.plan.as_ref().is_some_and(|p| {
+                    p.files
+                        .iter()
+                        .any(|f| self.enabled[f.slot()] && f.on_drive(self.drive))
+                }))
+    }
+
     fn selected(&self) -> (usize, u64) {
         if self.tab == 0 {
             self.apps
@@ -824,7 +859,7 @@ impl CleanupPage {
             );
         } else if self.tab == 0 {
             ui.cv.text(
-                &format!("{} · {}", t("Selected"), self.selected().0),
+                &format!("{} {}", self.selected().0, t("Selected").to_lowercase()),
                 slot(139., 22.),
                 &th.text_dim(10.5).middle().center().trim(),
             );
@@ -853,6 +888,7 @@ impl CleanupPage {
             cx.menu.open(ui, drive, b, items);
         }
         if let Some(i) = cx.menu.picked(drive).filter(|_| live) {
+            ui.st.scroll(id("clean.files")).jump(0.);
             self.enabled.fill(false);
             self.drive = i
                 .checked_sub(1)
@@ -897,6 +933,7 @@ impl CleanupPage {
             .filter(|_| live)
         {
             if self.days != d {
+                ui.st.scroll(id("clean.files")).jump(0.);
                 self.enabled.fill(false);
                 self.days = d;
                 self.scan(false);
@@ -963,6 +1000,7 @@ impl CleanupPage {
                     }
                     self.drive = Some(d.letter);
                     self.tab = 1;
+                    ui.st.scroll(id("clean.files")).jump(0.);
                     self.status.clear();
                     ui.animate();
                 }
@@ -1124,6 +1162,36 @@ impl CleanupPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protect_calls_and_non_default_audio_from_memory_cleanup() {
+        let app = ram::App::sample("Discord.exe", 42, 32 << 20);
+        let mut snapshot = pixo_audio::Snapshot::default();
+        assert!(audio_in_use(&snapshot, &app));
+        snapshot.ready = true;
+        snapshot.playing.push(r"C:\Apps\discord.exe".into());
+        assert!(audio_in_use(&snapshot, &app));
+        snapshot.playing.clear();
+        snapshot.recording.push(r"C:\Apps\DISCORD.EXE".into());
+        assert!(audio_in_use(&snapshot, &app));
+        snapshot.recording.clear();
+        snapshot.recording.push(r"C:\Apps\other-discord.exe".into());
+        assert!(!audio_in_use(&snapshot, &app));
+    }
+
+    #[test]
+    fn excluded_files_can_be_reviewed_again_without_becoming_selected() {
+        let mut page = CleanupPage::sample_tab(1);
+        for file in &mut page.plan.as_mut().unwrap().files {
+            file.included = false;
+        }
+        assert!(page.can_review(page.selected().0));
+        assert_eq!(page.selected(), (0, 0));
+        page.drive = Some(b'D');
+        assert!(!page.can_review(page.selected().0));
+        page.drive = None;
+        page.enabled.fill(false);
+        assert!(!page.can_review(page.selected().0));
+    }
     #[test]
     fn preview_selection_isolated_by_tab_and_drive() {
         let mut page = CleanupPage::sample_tab(0);

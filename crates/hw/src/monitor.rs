@@ -479,6 +479,7 @@ struct Sampler {
     by_pid: Arc<crate::gpu::ProcessEngines>,
     watched: Option<u32>,
     sensors_at: Option<Instant>,
+    live_since: Option<Instant>,
     zone_at: Option<Instant>,
     gpu_missing: bool,
     apps_at: Option<Instant>,
@@ -501,6 +502,7 @@ impl Sampler {
             by_pid: Arc::default(),
             watched: None,
             sensors_at: None,
+            live_since: None,
             zone_at: None,
             gpu_missing: false,
             apps_at: None,
@@ -510,10 +512,22 @@ impl Sampler {
         }
     }
 
+    /// A valid idle measurement may already be older than the live timeout.
+    /// Keep its original deadline while the first live probes return. Never
+    /// extend that grace period when switching tabs or refreshing the list.
+    fn handoff(&mut self, fast: bool) -> bool {
+        if !fast {
+            self.live_since = None;
+            return false;
+        }
+        self.live_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(1200)
+    }
+
     /// One reading into `self.snap`. Returns how long to sleep before the next.
     fn sample(&mut self, ctl: &Ctl, workers: &Workers) -> Duration {
         let full = ctl.level == Level::Full;
         let fast = full || ctl.watch.is_some();
+        let handoff = self.handoff(fast);
         let visible = full && ctl.app_view.needs_processes();
         let entering = full && self.snap.level != Level::Full;
         if entering || (visible && !self.apps_visible) {
@@ -545,7 +559,7 @@ impl Sampler {
         let busy = self.fallback.read(false, false, now);
         s.memory = crate::cpu::memory(full).unwrap_or_default();
         let cpu = Probe::warm_poll(&mut readers.cpu, quick, workers, "cpu", Some((full, sensors, now)),
-            if fast { 2000 } else { 6000 }, || {
+            if fast && !handoff { 2000 } else { 6000 }, || {
                 crate::hwinfo::chip();
                 let mut cpu = Cpu::new();
                 move |(full, thermal, time)| (cpu.read(full, thermal, time), thermal)
@@ -564,7 +578,7 @@ impl Sampler {
             s.cores.clear();
             s.cpu_mhz = None;
         }
-        let sensor_ttl = sensor_period * 2 + 500;
+        let sensor_ttl = if handoff { 10_500 } else { sensor_period * 2 + 500 };
         if Probe::stale(&readers.cpu) || self.zone_at.is_some_and(|t| t.elapsed() > Duration::from_millis(sensor_ttl)) {
             s.thermal_zone = None;
         }
@@ -617,7 +631,7 @@ impl Sampler {
         let network = NetworkRequest { details: full, ping: full || ctl.game_ping };
         let deadline = quick.or_else(|| (!fast).then(|| Instant::now() + Duration::from_millis(3)));
         if let Some(pair) = Probe::warm_poll(&mut readers.net, deadline, workers, "network",
-            Some(network), if fast { 3000 } else { 6000 }, network_reader) {
+            Some(network), if fast && !handoff { 3000 } else { 6000 }, network_reader) {
             (s.net, s.ping) = pair;
         }
         if !full {
@@ -793,6 +807,18 @@ mod tests {
         assert!(slow.is_none());
         release.send(1).unwrap();
         assert!(ready.recv_timeout(Duration::from_secs(3)).is_err());
+    }
+
+    #[test]
+    fn live_probe_grace_is_bounded_and_only_resets_after_idle() {
+        let mut sampler = Sampler::new();
+        assert!(!sampler.handoff(false));
+        assert!(sampler.handoff(true));
+        sampler.live_since = Some(Instant::now() - Duration::from_secs(2));
+        assert!(!sampler.handoff(true));
+        assert!(!sampler.handoff(true));
+        assert!(!sampler.handoff(false));
+        assert!(sampler.handoff(true));
     }
 
     #[test]

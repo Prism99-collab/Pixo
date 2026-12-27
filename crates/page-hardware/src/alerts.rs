@@ -241,20 +241,11 @@ impl HardwarePage {
             report::empty_log(ui, th, r, &self.snap);
             return;
         }
-        let wheel = ui.wheel_over(r);
-        if wheel != 0. {
-            self.alerts.offset = self
-                .alerts
-                .offset
-                .saturating_add_signed(if wheel > 0. { -1 } else { 1 })
-                .min(events.len().saturating_sub(6));
-            self.alerts.open = None;
+        let start = scroll_rows(ui, "hw.log.rows", r, events.len(), self.alerts.offset);
+        if start != self.alerts.offset {
+            self.alerts.offset = start;
+            self.alerts.clear_armed = -10.;
         }
-        let start = self
-            .alerts
-            .open
-            .unwrap_or(self.alerts.offset)
-            .min(events.len() - 1);
         for (i, e) in events.iter().enumerate().skip(start).take(6) {
             let row = rect(r.x, r.y + 30. + (i - start) as f32 * 29., r.w, 28.);
 

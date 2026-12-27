@@ -68,6 +68,7 @@ pub(super) struct Panel {
     pub(super) page_conflicts: u32,
     shortcuts: shortcuts::Editor,
     page: usize,
+    reveal_section: bool,
     filter: String,
     overlay_colors: [Option<String>; 13],
     menu: Menu,
@@ -107,6 +108,7 @@ fn section(name: &str) -> usize {
 impl Panel {
     pub fn select(&mut self, name: &str) {
         self.page = section(name);
+        self.reveal_section = true;
         self.order_open=false;
         self.reorder=Default::default();
         self.diagnostics = Default::default();
@@ -127,9 +129,18 @@ impl Panel {
         self.menu.capture_wheel(ui);
         let current = if LOOK_PAGES.contains(&self.page) { 2 } else { self.page };
         let active = SIDEBAR.iter().position(|&i| i == current).unwrap_or(0);
+        let sc = ui.st.scroll(nav_key);
+        if std::mem::take(&mut self.reveal_section) || sc.viewport != nav.h {
+            let top = active as f32 * 36.;
+            sc.content = SIDEBAR.len() as f32 * 36.;
+            sc.viewport = nav.h;
+            let max = sc.max();
+            sc.jump(sc.target.clamp((top + 36. - nav.h).clamp(0., top), top).min(max));
+        }
         if !self.menu.is_open() {
             if let Some(next) = pixo_kit::wheel_selection(ui, nav_key, rect(0., nav.y, rail, nav.h), SIDEBAR.len(), active) {
                 self.select(SECTIONS[SIDEBAR[next]].0);
+                self.reveal_section = false;
                 ui.set_focus(0);
                 ui.st.scroll(id("prefs.body")).jump(0.);
                 let sc = ui.st.scroll(nav_key);
@@ -298,7 +309,9 @@ impl Panel {
         };
         form.settings(s, taken, &mut self.providers);
         form.shortcuts(s, &mut self.shortcuts, self.page_conflicts, self.desk_conflicts);
-        if query.is_empty() {
+        if !query.is_empty() {
+            form.pages(s);
+        } else {
             match self.page {
                 1 => {
                     if form.action("Installed version", env!("CARGO_PKG_VERSION"), "Check now") {
@@ -327,6 +340,7 @@ impl Panel {
                     form.info("Pixo for Windows", env!("CARGO_PKG_VERSION"));
                     if form.action("Diagnostic report", "Review recent issues and device checks", "Diagnostics") {
                         self.page = 15;
+                        self.reveal_section = true;
                         self.diagnostics = Default::default();
                         form.ui.st.scroll(id("prefs.body")).jump(0.);
                         form.ui.animate();
@@ -603,39 +617,53 @@ impl Form<'_, '_, '_> {
         }
     }
     fn pages(&mut self, s: &mut Settings) {
+        let filtered = !self.query.is_empty();
+        let matches = |p: usize| !matches!(p, pages::HOME | pages::SETTINGS)
+            && self.visible(13, &format!("Show {} page", pages::NAMES[p]));
         let mut order = pages::order(&s.page_order);
-        let pins = pixo_page_settings::bar_pages(s, false);
-        let visible = pixo_page_settings::bar_pages(s, s.show_all_page_icons);
-        let bar = rect(self.area.x, self.y + 4., self.area.w - 10., 40.);
-        self.y += 52.;
-        fill_shape(self.ui, self.th, bar, 10., self.th.ink.a(0.05));
-        let spacing = ((bar.w - 14.) / visible.len().max(1) as f32).min(32.);
-        let start = bar.cx() - visible.len() as f32 * spacing / 2.;
-        for (i, &page) in visible.iter().enumerate() {
-            let b = rect(start + i as f32 * spacing, bar.y, spacing, bar.h);
-            let hit = self.ui.interact(mix(id("prefs.bar.preview"), page as u64), b);
-            let name = if page == 0 { "Home" } else { pages::NAMES[page] };
-            self.ui.tip(&hit, b, &t(name));
-            let ink = if hit.hovered { self.th.accent } else { self.th.ink };
-            self.ui.cv.text(pages::GLYPHS[page], b,
-                &TextStyle::icon(14_f32.min(spacing * 0.78), ink).middle().center());
+        if filtered {
+            order.retain(|&p| matches(p));
+            if order.is_empty() { return; }
         }
+        let neon = self.th.is_neon();
+        let visible = pixo_page_settings::bar_pages(s, neon);
+        if self.query.is_empty() {
+            let bar = rect(self.area.x, self.y + 4., self.area.w - 10., 40.);
+            self.y += 52.;
+            fill_shape(self.ui, self.th, bar, 10., self.th.ink.a(0.05));
+            let spacing = ((bar.w - 14.) / visible.len().max(1) as f32).min(32.);
+            let start = bar.cx() - visible.len() as f32 * spacing / 2.;
+            for (i, &page) in visible.iter().enumerate() {
+                let b = rect(start + i as f32 * spacing, bar.y, spacing, bar.h);
+                let hit = self.ui.interact(mix(id("prefs.bar.preview"), page as u64), b);
+                let name = if page == 0 { "Home" } else { pages::NAMES[page] };
+                self.ui.tip(&hit, b, &t(name));
+                let ink = if hit.hovered { self.th.accent } else { self.th.ink };
+                self.ui.cv.text(pages::GLYPHS[page], b,
+                    &TextStyle::icon(14_f32.min(spacing * 0.78), ink).middle().center());
+            }
+        }
+        let mut movement = None;
         for i in 0..order.len() {
             let page = order[i];
-            let k = mix(id("prefs.page"), page as u64);
-            let b = self.next();
             let name = if page == 0 {
                 "Home"
             } else {
                 pages::NAMES[page]
             };
+
+            let k = mix(id("prefs.page"), page as u64);
+            let b = self.next();
+            if !self.ui.visible(b) { continue; }
             self.ui.cv.text(
                 pages::GLYPHS[page],
                 rect(b.x + 8., b.y, 30., b.h),
                 &TextStyle::icon(15., self.th.accent),
             );
-            self.label(rect(b.x + 28., b.y, b.w - 28., b.h), name, "", 182.);
+            let room = if filtered { 52. } else { 182. };
+            self.label(rect(b.x + 28., b.y, b.w - 28., b.h), name, if filtered { "Show page in Pixo" } else { "" }, room);
             for (off, delta, icon) in [(185., -1, "\u{E70E}"), (151., 1, "\u{E70D}")] {
+                if filtered { break; }
                 let dest = i.checked_add_signed(delta);
                 if let Some(dest) = dest.filter(|j| i != 0 && *j != 0 && *j < order.len()) {
                     if pixo_kit::circle_button(
@@ -648,19 +676,17 @@ impl Form<'_, '_, '_> {
                     )
                     .clicked
                     {
-                        order.swap(i, dest);
-                        s.page_order = order.iter().map(|n| *n as i32).collect();
-                        self.changed = true;
+                        movement = Some((i, dest));
                     }
                 }
             }
-            if page != 0 && !pixo_page_settings::page_hidden(s, page) {
+            if !filtered && !neon && page != 0 && !pixo_page_settings::page_hidden(s, page) {
                 if capsule(
                     self.ui,
                     self.th,
                     mix(k, 1),
                     rect(b.right() - 114., b.y + 11., 52., 28.),
-                    &t(if pins.contains(&page) { "Unpin" } else { "Pin" }),
+                    &t(if visible.contains(&page) { "Unpin" } else { "Pin" }),
                     Tone::Plain,
                 )
                 .clicked
@@ -686,6 +712,12 @@ impl Form<'_, '_, '_> {
                     self.changed = true;
                 }
             }
+        }
+        // Keep IDs stable for the entire frame, even when moving a row down.
+        if let Some((from, to)) = movement {
+            s.page_order = order.into_iter().map(|n| n as i32).collect();
+            s.page_order.swap(from, to);
+            self.changed = true;
         }
     }
 }

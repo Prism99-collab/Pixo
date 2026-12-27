@@ -270,7 +270,9 @@ impl TerminalPage {
                                     }
                                 }
                             }
-                            ui.cv.draw_layout(&layout, origin, style.color);
+                            let visible = ((y + HEIGHT).min(bottom) - y.max(top)) / HEIGHT;
+                            let alpha = ((visible - 0.4) / 0.6).clamp(0., 1.);
+                            ui.cv.draw_layout(&layout, origin, style.color.fade(alpha));
                         }
                     }
                     offset += n;

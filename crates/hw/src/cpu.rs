@@ -28,6 +28,9 @@ pub struct Memory {
     pub available: u64,
     /// Task Manager's "Cached": the standby lists plus the modified list. `None` when not read (Light) or unreadable.
     pub cached: Option<u64>,
+    /// Reclaimable standby pages only. Modified pages count toward both
+    /// Cached and In use, so they cannot be subtracted from Available.
+    pub standby: Option<u64>,
     pub commit: u64,
     pub commit_limit: u64,
 }
@@ -242,20 +245,24 @@ pub(crate) fn memory(full: bool) -> Option<Memory> {
         if unsafe { GetPerformanceInfo(&mut p, p.cb) }.is_ok() {
             out.commit = (p.CommitTotal * p.PageSize) as u64;
             out.commit_limit = (p.CommitLimit * p.PageSize) as u64;
-            out.cached = cached_pages().map(|pages| pages * p.PageSize as u64);
+            if let Some((standby, modified)) = cached_pages() {
+                let page_size = p.PageSize as u64;
+                out.standby = Some((standby * page_size).min(out.available));
+                out.cached = Some((standby + modified) * page_size);
+            }
         }
     }
     Some(out)
 }
 
 /// Standby + modified pages (SystemMemoryListInformation, readable without any privilege).
-fn cached_pages() -> Option<u64> {
+fn cached_pages() -> Option<(u64, u64)> {
     // SYSTEM_MEMORY_LIST_INFORMATION: zeroed, free, modified, modified-no-write, bad, standby by priority [8],
     // repurposed by priority [8], modified page-file pages
     let mut list = [0usize; 22];
     let mut len = 0u32;
     unsafe { NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS(80), list.as_mut_ptr() as _, size_of_val(&list) as u32, &mut len) }.ok().ok()?;
-    Some((list[2] + list[5..13].iter().sum::<usize>()) as u64)
+    Some((list[5..13].iter().sum::<usize>() as u64, list[2] as u64))
 }
 
 #[cfg(test)]
@@ -300,5 +307,6 @@ mod tests {
         assert!(m.total > 0 && m.used <= m.total && m.used + m.available == m.total);
         assert!(m.commit > 0 && m.commit_limit >= m.commit);
         assert!(m.cached.is_some_and(|c| c > 0 && c < m.total));
+        assert!(m.standby.unwrap() <= m.available && m.standby <= m.cached);
     }
 }

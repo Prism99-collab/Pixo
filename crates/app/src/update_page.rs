@@ -8,18 +8,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E9D9}",
-        "Track network activity",
-        "See five minutes of traffic in Hardware → Network.",
+        "Switch players confidently",
+        "Music controls stay with the player you chose.",
     ),
     (
         "\u{E9D2}",
-        "Review before cleaning",
-        "Pick apps and disk caches in Cleanup.",
+        "Easier to read",
+        "Clearer tabs, buttons and Cleanup selections.",
     ),
     (
         "\u{E9E9}",
-        "Try the Audio page",
-        "Enable Audio in Preferences → Pages.",
+        "More reliable file drops",
+        "Changing pages cancels a pending drop.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.6.3",
+        VERSION, "3.6.4",
         "Refresh the three welcome highlights before shipping"
     );
 }

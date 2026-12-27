@@ -402,7 +402,7 @@ fn switch_cell(ui: &mut Ui, cx: &mut Cx, cell: Rect, i: usize, size: f32) {
 /// A chip that shows a choice and moves to the next one. True when clicked.
 fn chip_cell(ui: &mut Ui, th: &Theme, cell: Rect, wid: Id, label: &str, value: &str) -> bool {
     let value = format!("{}  ›", t(value));
-    let w = capsule_width(ui, th, &value).min(cell.w - 40.0);
+    let w = capsule_width(ui, th, &value).max(72.).min(cell.w - 40.0);
     ui.cv.text(&t(label), rect(cell.x, cell.y, cell.w - w - 8.0, cell.h), &th.text(12.5).middle().trim());
     capsule(ui, th, wid, rect(cell.right() - w, cell.cy() - 11.0, w, 22.0), &value, Tone::Plain).clicked
 }
@@ -496,12 +496,12 @@ impl Page for SettingsPage {
         let available = x - head.x - 146.;
         let scale = (available / widths.iter().sum::<f32>()).min(1.);
         for width in &mut widths { *width *= scale; }
-        let track = rect(x - widths.iter().sum::<f32>() - 2.0, head.cy() - 12.0, widths.iter().sum::<f32>(), 24.0);
+        let track = rect(x - widths.iter().sum::<f32>() - 2.0, head.cy() - 13.5, widths.iter().sum::<f32>(), 27.0);
         let mut tx = track.x;
         let mut go_tab = pixo_kit::wheel_selection(ui, id("settings.tabs"), track, labels.len(), self.tab);
         let tabs_motion = pixo_kit::TabStrip::new(th, id("settings.tabs"), track, self.tab);
         for (i, label) in labels.iter().enumerate() {
-            let cell = rect(tx, track.y, widths[i], 24.0);
+            let cell = rect(tx, track.y, widths[i], track.h);
             tx += widths[i];
             let resp = ui.interact(mix(id("settings.tab"), i as u64), cell);
             if resp.hovered {
@@ -513,7 +513,7 @@ impl Page for SettingsPage {
             let k = ui.fade(mix(id("settings.tab.hover"), i as u64), resp.hovered && !on, 0.11);
             st.color = if on { th.ink } else { th.ink.mix(tint, 0.27).fade(0.88 + k * 0.12) };
             tabs_motion.draw(ui, i, cell, tint, k);
-            ui.cv.text(label, cell, &st.trim());
+            ui.cv.text(label, cell.offset(0., -0.5), &st.trim());
             if resp.clicked {
                 go_tab = Some(i);
                 ui.animate();
@@ -524,7 +524,8 @@ impl Page for SettingsPage {
         let pill = rect(head.x, head.cy() - 13.0, track.x - 8.0 - head.x, 26.0);
         let focused = ui.has_focus(ask_id);
         let glow = ui.fade(id("settings.ask.glow"), focused, 0.12);
-        pixo_kit::faded_surface(ui, pill, th.ink.mix(th.accent, glow * 0.65), 0.095 + glow * 0.08, focused);
+        ui.cv.fill_rrect(pill, 8., th.ink.a(0.075));
+        ui.cv.stroke_rrect(pill.inset(0.5), 7.5, th.ink.mix(th.accent, glow * 0.75).a(0.09 + glow * 0.65), 1.);
         // Pixo's eyes (the face itself belongs to the notch's face; here it only says whose box this is)
         let thinking = matches!(self.answer, Answer::Thinking { .. });
         let eye_h = if thinking { 2.0 } else { 6.0 };
@@ -605,7 +606,7 @@ impl Page for SettingsPage {
                         match cell {
                             Cell::Switch(i) => switch_cell(ui, cx, c, *i, 12.5),
                             Cell::Wave => {
-                                if chip_cell(ui, th, c, id("settings.wave"), "Music", wave_name(cx.settings)) {
+                                if chip_cell(ui, th, c, id("settings.wave"), "Visualizer", wave_name(cx.settings)) {
                                     next_wave(cx.settings);
                                     changed(cx);
                                     pixo_sound::play("Tap");

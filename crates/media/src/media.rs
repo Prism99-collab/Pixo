@@ -142,7 +142,7 @@ impl Snapshot {
 fn position_at(pos: Duration, since: Option<Instant>, rate: f64, duration: Duration, now: Instant) -> Duration {
     let rate = if rate.is_finite() && rate > 0.0 { rate.min(16.0) } else { 1.0 };
     let p = match since {
-        Some(at) => pos + now.saturating_duration_since(at).mul_f64(rate),
+        Some(at) => pos.saturating_add(now.saturating_duration_since(at).mul_f64(rate)),
         None => pos,
     };
     if !duration.is_zero() && p > duration { duration } else { p }
@@ -220,61 +220,72 @@ impl Media {
     /// Play or pause the player in front. Shown at once; the player confirms (or not) a moment later. False:
     /// nothing to play. Instant.
     pub fn set_playing(&self, playing: bool) -> bool {
-        {
-            let mut f = lock(&self.0.shared.front);
-            if f.snap.current.is_none() {
-                return false;
-            }
-            let snap = Arc::make_mut(&mut f.snap);
-            snap.position = snap.position_now();
-            snap.position_at = snap.position_at.map(|_| Instant::now());
-            snap.playing = playing;
-            f.pending += 1;
+        self.play_command(Some(playing), None)
+    }
+
+    /// Only pause the session the caller observed, even if the front changed since.
+    pub fn pause_if_current(&self, player: u32) -> bool {
+        self.play_command(Some(false), Some(player))
+    }
+
+    fn play_command(&self, requested: Option<bool>, expected: Option<u32>) -> bool {
+        let mut f = lock(&self.0.shared.front);
+        let Some(id) = f.snap.current else { return false };
+        if expected.is_some_and(|player| player != id || !f.snap.playing) {
+            return false;
         }
-        self.send(Msg::Play(playing))
+        let playing = requested.unwrap_or(!f.snap.playing);
+        if !self.send(Msg::Play(id, playing)) {
+            return false;
+        }
+        let snap = Arc::make_mut(&mut f.snap);
+        snap.position = snap.position_now();
+        snap.position_at = snap.position_at.map(|_| Instant::now());
+        snap.playing = playing;
+        f.pending += 1;
+        true
     }
 
     /// Instant.
     pub fn toggle_play_pause(&self) -> bool {
-        let playing = lock(&self.0.shared.front).snap.playing;
-        self.set_playing(!playing)
+        self.play_command(None, None)
     }
 
     /// Instant.
     pub fn next(&self) -> bool {
-        self.send(Msg::Skip(true))
+        self.snapshot().current.is_some_and(|id| self.send(Msg::Skip(id, true)))
     }
 
     /// Instant.
     pub fn previous(&self) -> bool {
-        self.send(Msg::Skip(false))
+        self.snapshot().current.is_some_and(|id| self.send(Msg::Skip(id, false)))
     }
 
     /// Moves to a place in the song. Shown at once; many in a row (a slider being dragged) reach the player as the
     /// last one. Instant.
     pub fn seek(&self, to: Duration) -> bool {
-        {
-            let mut f = lock(&self.0.shared.front);
-            if f.snap.current.is_none() {
-                return false;
-            }
-            let to = if f.snap.duration.is_zero() { to } else { to.min(f.snap.duration) };
-            let snap = Arc::make_mut(&mut f.snap);
-            snap.position = to;
-            snap.position_at = Some(Instant::now());
-            f.pending += 1;
+        let mut f = lock(&self.0.shared.front);
+        let Some(id) = f.snap.current else { return false };
+        let to = if f.snap.duration.is_zero() { to } else { to.min(f.snap.duration) };
+        // Target the player on screen. A source switch can overtake coalesced seeks.
+        if !self.send(Msg::Seek(id, to)) {
+            return false;
         }
-        self.send(Msg::Seek(to))
+        let snap = Arc::make_mut(&mut f.snap);
+        snap.position = to;
+        snap.position_at = Some(Instant::now());
+        f.pending += 1;
+        true
     }
 
     /// Shuffle on or off (the app's own; when it offers it). Instant.
     pub fn toggle_shuffle(&self) -> bool {
-        self.send(Msg::Shuffle)
+        self.snapshot().current.is_some_and(|id| self.send(Msg::Shuffle(id)))
     }
 
     /// Repeat: off, then the whole list, then this song, then off again. Instant.
     pub fn cycle_repeat(&self) -> bool {
-        self.send(Msg::Repeat)
+        self.snapshot().current.is_some_and(|id| self.send(Msg::Repeat(id)))
     }
 
     /// You picked this player ([`Player::id`]): the notch follows it until it closes, or until another one starts
@@ -286,11 +297,8 @@ impl Media {
     /// Brings the tab in front to the front of its browser. False: the player in front isn't a browser tab (open
     /// its app's window instead). Instant.
     pub fn focus_tab(&self) -> bool {
-        let web = {
-            let f = lock(&self.0.shared.front);
-            f.snap.current.is_some() && f.snap.is_web
-        };
-        web && self.send(Msg::Focus)
+        let snap = self.snapshot();
+        snap.is_web && snap.current.is_some_and(|id| self.send(Msg::Focus(id)))
     }
 
     /// Whether a song that comes without a cover gets its album's, looked up by name in Apple's public music
@@ -319,13 +327,13 @@ enum Msg {
     WebArt { id: u32, from: String, art: Option<Art> },
     /// `Err`: no answer (offline): asked again another time.
     Cover { key: String, art: Result<Option<Art>, ()> },
-    Play(bool),
-    Skip(bool),
-    Seek(Duration),
-    Shuffle,
-    Repeat,
+    Play(u32, bool),
+    Skip(u32, bool),
+    Seek(u32, Duration),
+    Shuffle(u32),
+    Repeat(u32),
     Select(u32),
-    Focus,
+    Focus(u32),
     Stop,
 }
 
@@ -339,7 +347,8 @@ fn windows_time_now() -> i64 {
 }
 
 fn ticks(t: i64) -> Duration {
-    Duration::from_nanos(t.max(0) as u64 * 100)
+    let t = t.max(0) as u64;
+    Duration::new(t / 10_000_000, (t % 10_000_000) as u32 * 100)
 }
 
 /// One player, as the worker keeps it.
@@ -627,7 +636,7 @@ struct Worker {
     covers: CoverCache,
     asking: HashSet<String>,
     /// The latest place asked for, and how many asks it stands for.
-    seek: Option<Duration>,
+    seek: Option<(u32, Duration)>,
     seeks: u32,
     /// Publish and wake the UI / publish only (a position set right by a hair isn't worth a frame).
     dirty: bool,
@@ -990,14 +999,17 @@ impl Worker {
             p.set_art(found, &mut self.art_serial);
             self.dirty = true;
         }
-        if lookup && self.asking.insert(key.clone()) {
+        // Rapid track changes on a slow connection must not spawn unbounded
+        // workers. Each completion rechecks the currently visible track.
+        if lookup && self.asking.len() < 4 && self.asking.insert(key.clone()) {
+            let pending = key.clone();
             let (tx, title, artist) = (self.tx.clone(), self.players[i].title.clone(), self.players[i].artist.clone());
             let asked = std::thread::Builder::new().name("pixo-media-cover".into()).spawn(move || {
                 let art = look_up_cover(&title, &artist);
                 let _ = tx.send(Msg::Cover { key, art });
             });
             if asked.is_err() {
-                self.asking.clear();
+                self.asking.remove(&pending);
             }
         }
     }
@@ -1064,11 +1076,22 @@ impl Worker {
                     }
                 }
             }
-            (p.can_seek, p.can_next, p.can_previous) = (t.dur > 0.0, t.can_next, true); // previous: the site's button, or back to the start
+            let controls = (t.dur > 0.0, t.can_next, true); // previous: the site's button, or back to the start
+            self.dirty |= front && (p.can_seek, p.can_next, p.can_previous) != controls;
+            (p.can_seek, p.can_next, p.can_previous) = controls;
             // the tab's cover; if there's none or it won't load (a dead link, an .svg), the site's icon
             let pictures = format!("{}|{}", t.art.as_deref().unwrap_or(""), t.icon.as_deref().unwrap_or(""));
             if pictures != p.art_from {
                 p.art_from = pictures.clone();
+                // Never show a previous track's artwork during a new download.
+                if p.art.is_some() {
+                    p.set_art(None, &mut self.art_serial);
+                    self.dirty = true;
+                }
+                if t.art.is_none() && t.icon.is_none() {
+                    p.web = Some(t);
+                    continue;
+                }
                 // a few covers load at a time: tabs that change pictures in a loop can't start threads without end
                 static LOADING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                 if LOADING.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 4 {
@@ -1089,6 +1112,7 @@ impl Worker {
                 });
                 if spawned.is_err() {
                     LOADING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    p.art_from.clear();
                 }
             }
             p.web = Some(t);
@@ -1173,21 +1197,28 @@ impl Worker {
     }
 
     fn do_seek(&mut self) {
-        let Some(to) = self.seek.take() else { return };
+        let Some((id, to)) = self.seek.take() else { return };
         let asks = std::mem::take(&mut self.seeks);
         self.unpend(asks);
+        if self.front != Some(id) { return; }
         let Some(i) = self.front_index() else { return };
         let now = Instant::now();
         let p = &mut self.players[i];
         let to = if p.duration.is_zero() { to } else { to.min(p.duration) };
-        (p.pos, p.pos_at, p.local_at) = (to, now, Some(now));
-        self.soft = true;
-        if let Some(tab) = &p.web {
-            if let Some(l) = &self.link {
-                l.send(tab, "seek", to.as_secs_f64());
-            }
+        let accepted = if let Some(tab) = &p.web {
+            self.link.as_ref().is_some_and(|l| l.send(tab, "seek", to.as_secs_f64()))
         } else if let Some(s) = &p.session {
-            let _ = wait!(s.TryChangePlaybackPositionAsync(p.start.saturating_add((to.as_nanos() / 100) as i64)), 2000);
+            let offset = i64::try_from(to.as_nanos() / 100).unwrap_or(i64::MAX);
+            wait!(s.TryChangePlaybackPositionAsync(p.start.saturating_add(offset)), 2000) == Some(true)
+        } else {
+            false
+        };
+        if accepted {
+            (p.pos, p.pos_at, p.local_at) = (to, now, Some(now));
+            self.soft = true;
+        } else {
+            // Undo the optimistic UI position, even for paused players.
+            self.dirty = true;
         }
     }
 
@@ -1269,18 +1300,25 @@ impl Worker {
                 if let Ok(found) = art {
                     self.covers.insert(key, found, 8 << 20);
                     self.cover_for_front();
+                } else if self.front_index().is_some_and(|i| self.players[i].art_from != key) {
+                    // A different song may have been deferred by the worker limit.
+                    self.cover_for_front();
                 }
             }
-            Msg::Play(target) => self.play(target),
-            Msg::Skip(next) => self.skip(next),
-            Msg::Seek(to) => {
-                self.seek = Some(to);
+            // Do not apply pending controls to a different app after a switch.
+            Msg::Play(id, _) if self.front != Some(id) => self.unpend(1),
+            Msg::Skip(id, _) | Msg::Shuffle(id) | Msg::Repeat(id) | Msg::Focus(id)
+                if self.front != Some(id) => {}
+            Msg::Play(_, target) => self.play(target),
+            Msg::Skip(_, next) => self.skip(next),
+            Msg::Seek(id, to) => {
+                self.seek = Some((id, to));
                 self.seeks += 1;
             }
-            Msg::Shuffle => self.mode(true),
-            Msg::Repeat => self.mode(false),
+            Msg::Shuffle(_) => self.mode(true),
+            Msg::Repeat(_) => self.mode(false),
             Msg::Select(id) => self.select(id),
-            Msg::Focus => {
+            Msg::Focus(_) => {
                 if let (Some(tab), Some(l)) = (self.front_index().and_then(|i| self.players[i].web.as_ref()), &self.link) {
                     l.send(tab, "focus", 0.0);
                 }
@@ -1496,6 +1534,61 @@ fn look_up_cover(title: &str, artist: &str) -> Result<Option<Art>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_never_cross_players_or_leave_a_failed_seek_visible() {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            front: Mutex::new(Front { snap: Arc::default(), pending: 0 }),
+            cover_lookup: AtomicBool::new(false),
+        });
+        let media = Media(Arc::new(Handle { shared: shared.clone(), tx: tx.clone() }));
+        let mut worker = Worker::new(shared.clone(), Arc::new(|| {}), tx, None);
+        for id in 1..=2 {
+            let mut p = P::new(id, "test".into());
+            p.title = format!("track {id}");
+            p.pos = secs(5.);
+            p.timeline = true;
+            worker.players.push(p);
+        }
+        worker.select(1);
+        worker.flush();
+        assert!(media.seek(secs(60.)));
+        assert!(media.toggle_play_pause());
+        worker.handle(rx.try_recv().unwrap());
+        worker.select(2);
+        worker.handle(rx.try_recv().unwrap());
+        worker.do_seek();
+        worker.flush();
+        assert_eq!(lock(&shared.front).pending, 0);
+        let snap = media.snapshot();
+        assert_eq!(snap.current, Some(2));
+        assert!(!snap.playing);
+        assert_eq!(snap.position, secs(5.));
+        assert!(!media.pause_if_current(1));
+        assert!(!media.pause_if_current(2));
+
+        // Simulate a player that rejects seek by leaving its transport absent.
+        assert!(media.seek(secs(25.)));
+        assert_eq!(media.snapshot().position, secs(25.));
+        worker.handle(rx.try_recv().unwrap());
+        worker.do_seek();
+        worker.flush();
+        assert_eq!(media.snapshot().position, secs(5.));
+        drop(rx);
+        assert!(!media.seek(secs(30.)));
+        assert!(!media.toggle_play_pause());
+        assert_eq!(lock(&shared.front).pending, 0);
+        assert_eq!(media.snapshot().position, secs(5.));
+    }
+
+    #[test]
+    fn extreme_windows_timestamps_do_not_wrap_or_panic() {
+        assert_eq!(ticks(i64::MAX).as_nanos(), i64::MAX as u128 * 100);
+        assert_eq!(ticks(i64::MIN), Duration::ZERO);
+        let now = Instant::now();
+        assert_eq!(position_at(Duration::MAX, Some(now), 2., secs(90.), now + secs(1.)), secs(90.));
+    }
 
     #[test]
     fn cover_cache_limits_retained_bytes_and_keeps_recent_hits_and_misses() {

@@ -959,7 +959,8 @@ impl MusicPage {
                 } else {
                     String::new()
                 };
-                if snap.players.len()>1 {
+                // A temporary status belongs in the full header, never repeated in the source slot.
+                if snap.players.len() > 1 && !self.flash.as_ref().is_some_and(|f| ui.st.time < f.1) {
                     self.draw_source(ui,cx,snap,rect(content.x, content.y, 116., 16.));
                     ui.cv.text(&head, rect(content.x+127., content.y, content.w-127.,15.), &st);
                 } else {
@@ -1161,7 +1162,7 @@ impl MusicPage {
         ui.push_disabled(!can);
         let slide = slider(ui, th, id("music.progress"), bar, &mut v, &fill, SliderLook::Wave, live);
         ui.pop();
-        if !can {
+        if !can && slide.hovered {
             ui.cursor(Cursor::Arrow);
         }
         self.seeking = slide.dragging;
@@ -1382,10 +1383,14 @@ impl MusicPage {
     /// Sets the sleep timer: a thread of its own looks once a second, for as long as the timer is set (the page
     /// isn't drawn while the notch is closed), and pauses the music when it's time.
     pub(crate) fn set_sleep(&mut self, ui: &mut Ui, snap: &Snapshot, mode: Sleep) {
+        let source = snap.current;
+        let mode = if mode == Sleep::Song && source.is_none() { Sleep::Off } else { mode };
         let run = {
             let mut s = lock(&self.sleep);
             s.mode = mode;
-            s.song = lyrics::key(&snap.title, &snap.artist, snap.duration);
+            // Metadata can arrive before the duration. A corrected duration
+            // isn't a new track and must not end the sleep timer early.
+            s.song = lyrics::key(&snap.title, &snap.artist, Duration::ZERO);
             s.at = match mode {
                 Sleep::Minutes(m) => Some(Instant::now() + Duration::from_secs(m as u64 * 60)),
                 _ => None,
@@ -1403,14 +1408,19 @@ impl MusicPage {
                 }
                 let m = media.snapshot();
                 let left = s.at.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
-                if logic::sleep_due(s.mode, left, m.playing, m.position_now(), m.duration, &lyrics::key(&m.title, &m.artist, m.duration), &s.song) {
+                let switched = s.mode == Sleep::Song && m.current != source;
+                let song = if s.mode == Sleep::Song {
+                    lyrics::key(&m.title, &m.artist, Duration::ZERO)
+                } else {
+                    String::new()
+                };
+                if switched || logic::sleep_due(s.mode, left, m.playing, m.position_now(), m.duration, &song, &s.song) {
                     s.mode = Sleep::Off;
                     s.at = None;
                     drop(s);
-                    if m.playing {
-                        media.set_playing(false);
+                    if !switched && m.current.is_some_and(|id| media.pause_if_current(id)) {
+                        pixo_core::log!("music: pause requested by the sleep timer");
                     }
-                    pixo_core::log!("music: paused by the sleep timer");
                     wake();
                     return;
                 }

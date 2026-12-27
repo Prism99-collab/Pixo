@@ -442,7 +442,7 @@ fn rain(ui: &mut Ui, r: Rect, t: f64, cyan: Color, pink: Color, amount: f32) {
         let tint = if i % 5 == 2 { pink } else { cyan };
         // Keep the rain luminous at the margins and quiet under the text.
         let margin = i <= 2 || i >= 15;
-        let alpha = amount * if edge { 0.72 } else if margin { 0.36 } else { 0.14 + 0.04 * depth };
+        let alpha = amount * if edge { 0.72 } else if margin { 0.25 } else { 0.10 + 0.026 * depth };
         for j in 0..(6 + i % 4) {
             let y = head - (glyph_size + 1.) * j as f32;
             if y < r.y - 7. || y > r.bottom() + 7. {
@@ -450,7 +450,10 @@ fn rain(ui: &mut Ui, r: Rect, t: f64, cyan: Color, pink: Color, amount: f32) {
             }
             let m = if j == 0 { (t * 3.) as usize } else { j * 5 };
             let glyph = GLYPHS[(i * 11 + m) % GLYPHS.len()];
-            let fade = alpha * 0.76f32.powi(j as i32);
+            // Leave the clock and navigation glyphs clear as the rain passes.
+            let clearance = (y - r.y).min(r.bottom() - y);
+            let quiet = if edge { 1. } else { ((clearance - 19.) / 17.).clamp(0.14, 1.) };
+            let fade = alpha * quiet * 0.76f32.powi(j as i32);
             if j == 0 {
                 ui.cv.fill_circle(pt(x, y), 9., haze(tint, fade * 0.48));
             }

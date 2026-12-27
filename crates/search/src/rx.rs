@@ -451,6 +451,9 @@ impl Regex {
         if let Ok(ast) = &ast {
             c.emit(ast, &mut prog);
         } else {
+            // Malformed patterns are intentional test fixtures. Don't write
+            // synthetic failures to a developer's live diagnostics.
+            #[cfg(not(test))]
             pixo_core::log_err!("search: a rule couldn't be read ({} characters)", pattern.len());
         }
         prog.push(Inst::Match);

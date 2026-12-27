@@ -569,3 +569,38 @@ fn background_tabs_preview_without_mutating_choices() {
         }
     }
 }
+
+#[test]
+fn compact_sidebar_reveals_direct_links_and_search_can_enable_audio() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(660, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut s = Settings::default();
+    let mut input = pixo_ui::Input::default();
+    let mut st = pixo_ui::UiState::default();
+    input.focused = true;
+    input.mouse_in = true;
+    panel.select("About");
+    for frame in 0..5 {
+        if frame == 1 {
+            panel.select("General");
+            panel.filter = "show audio page".into();
+        }
+        input.mouse = pixo_ui::pt(595., 157.);
+        input.pressed[0] = frame == 2;
+        input.down[0] = frame == 2;
+        input.released[0] = frame == 3;
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, frame as f64);
+        panel.draw(&mut ui, &mut s, 660., 360., false);
+        off.end(&g, ui.end()).unwrap();
+        let nav = st.scroll(id("prefs.nav"));
+        if frame == 0 {
+            assert!(nav.y + nav.viewport >= SIDEBAR.len() as f32 * 36.);
+        } else {
+            assert_eq!(nav.y, 0.);
+        }
+        input.end_frame();
+    }
+    assert!(!pixo_page_settings::page_hidden(&s, pages::AUDIO));
+}

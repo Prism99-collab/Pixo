@@ -158,7 +158,6 @@ fn neon_tint(th: &Theme) -> Color {
 /// Standard foreground for controls drawn with capsule_shell.
 pub fn capsule_ink(th: &Theme, tone: Tone) -> Color {
     match tone {
-        Tone::Accent | Tone::Selected if th.is_neon() => th.ink,
         Tone::Accent => th.on_accent,
         Tone::Danger => th.c(crate::theme::sys::RED),
         _ => th.ink,
@@ -197,16 +196,23 @@ pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Re
     let active = ui.feedback(mix(id, 1), &resp, 0.75);
     ui.push_zoom(k, r.center());
     match tone {
-        Tone::Accent if !th.is_neon() => {
+        Tone::Accent => {
             // A long label needs the same contrast at both ends as in the middle.
-            let radius = control_radius(th, r);
+            let radius = if th.is_neon() { control_radius(th, r).min(8.) } else { control_radius(th, r) };
             ui.cv.fill_rrect(r, radius, th.accent.a(1.));
-            if active > 0.01 {
-                ui.cv.stroke_rrect(r.inset(0.5), radius, th.on_accent.a(0.32 * active), 1.);
+            if active > 0.01 || th.accent.luma() < 0.2 {
+                let edge = if th.accent.luma() < 0.2 { 0.32 } else { 0. };
+                ui.cv.stroke_rrect(r.inset(0.5), (radius - 0.5).max(0.), th.on_accent.a(edge + 0.32 * active), 1.);
             }
         }
-        Tone::Accent => faded_surface(ui, r, neon_tint(th), 0.34 + active * 0.09, true),
-        Tone::Selected => faded_surface(ui, r, selected_tint(th), 0.29 + active * 0.07, true),
+        Tone::Selected => {
+            // Keep the label on an even surface. A thin tinted edge carries
+            // the colour even on wide buttons and over moving backgrounds.
+            let tint = selected_tint(th);
+            let radius = control_radius(th, r).min(9.);
+            ui.cv.fill_rrect(r, radius, tint.a(0.14 + 0.065 * active));
+            ui.cv.stroke_rrect(r.inset(0.5), (radius - 0.5).max(0.), tint.a(0.27 + active * 0.24), 1.);
+        }
         Tone::Danger => faded_surface(ui, r, th.c(crate::theme::sys::RED), 0.10 + active * 0.12, false),
         Tone::Plain => {
             ui.cv.fill_rrect(r, control_radius(th, r), secondary(th).a(0.085 + active * 0.1));
@@ -221,21 +227,18 @@ fn selected_tint(th: &Theme) -> Color {
     base.mix(th.ink, if base.luma() < 0.28 { 0.38 } else { 0.12 })
 }
 
-/// A broad center fading into the page, with a low highlight for selection.
+/// A broad fade with a faint edge for selection.
 pub fn faded_surface(ui: &mut Ui, r: Rect, tint: Color, strength: f32, lit: bool) {
     if strength <= 0. || r.w <= 0. || r.h <= 0. { return; }
-    let radius = (r.h.min(r.w) * 0.45).min(18.);
+    let radius = (r.h.min(r.w) * 0.45).min(if lit { 8. } else { 18. });
     let color = tint.a(strength);
     ui.cv.fill_rrect(r, radius, Paint::Radial {
-        center: pt(0.5, if lit { 0.76 } else { 0.5 }),
+        center: pt(0.5, 0.5),
         radius: pt(0.53, if lit { 0.94 } else { 0.76 }), absolute: false,
-        stops: vec![stop(0., color), stop(0.42, color.fade(0.85)), stop(1., color.fade(0.))],
+        stops: vec![stop(0., color), stop(0.42, color.fade(0.85)), stop(1., color.fade(if lit { 0.4 } else { 0. }))],
     });
-    if lit {
-        ui.cv.fill_rrect(r, radius, Paint::Radial {
-            center: pt(0.50, 1.02), radius: pt(0.38, 0.32), absolute: false,
-            stops: vec![stop(0., tint.a(0.47)), stop(1., tint.a(0.))],
-        });
+    if lit && r.w.min(r.h) > 1. {
+        ui.cv.stroke_rrect(r.inset(0.5), (radius - 0.5).max(0.), tint.a((strength * 1.25).min(0.32)), 1.);
     }
 }
 
@@ -245,22 +248,23 @@ pub fn segment_track(ui: &mut Ui, th: &Theme, _r: Rect, lit: Rect) {
     let tile = lit.inset_xy(1.75, 1.5);
     if tile.w <= 0. || tile.h <= 0. { return; }
     tab_surface(ui, tile, tint, 1., 0., th.is_neon());
-    let w = (tile.w * 0.36).min(36.);
-    tab_marker(ui, tile.cx() - w * 0.5, tile.bottom() - 1.4, w, tint, th.is_neon());
+    let w = marker_width(tile);
+    tab_marker(ui, tile.cx() - w * 0.5, tile.bottom() - 1., w, tint, th.is_neon());
+}
+
+fn marker_width(tile: Rect) -> f32 {
+    (tile.w * 0.36).min(30.)
 }
 
 // The short cuts are part of the sliding marker. No extra animation clock.
 fn tab_marker(ui: &mut Ui, x: f32, y: f32, w: f32, tint: Color, neon: bool) {
     let light = tint.mix(Color::WHITE, 0.32);
-    if !neon || w < 16. {
-        ui.cv.fill_rrect(rect(x, y, w, 1.8), 0.9, light);
+    if !neon || w < 22. {
+        ui.cv.fill_rrect(rect(x, y, w, 1.5), 0.75, light);
         return;
     }
-    ui.cv.fill_rect(rect(x, y, w - 8., 1.8), light);
-    for dx in [6., 2.5] {
-        ui.cv.line(pt(x + w - dx, y + 2.), pt(x + w - dx + 1.3, y - 0.3),
-            light, &pixo_ui::Stroke::new(1.7));
-    }
+    ui.cv.fill_rect(rect(x, y, w - 5., 1.5), light);
+    ui.cv.fill_rect(rect(x + w - 3., y, 3., 1.5), light);
 }
 
 /// Keep a stable accent per slot, including when a translated label changes.
@@ -315,7 +319,7 @@ impl TabStrip {
         tab_surface(ui, tile, tint, level, hover, self.neon);
         if on {
             let (x, w) = self.indicator(ui, tile);
-            let y = if above { tile.y - 0.4 } else { tile.bottom() - 1.4 };
+            let y = if above { tile.y - 0.5 } else { tile.bottom() - 1. };
             tab_marker(ui, x, y, w, tint, self.neon);
         }
     }
@@ -327,7 +331,7 @@ impl TabStrip {
         let limit = self.track.w.max(0.);
         let lead = segment_position(ui, mix(self.key, 0x3810_0000), 0.19, target, limit);
         let tail = segment_position(ui, mix(self.key, 0x3810_0001), 0.24, target, limit);
-        let width = ((tile.w * 0.36).min(36.) + (lead - tail).abs().min(9.)).min(limit);
+        let width = (marker_width(tile) + (lead - tail).abs().min(9.)).min(limit);
         let left = ((lead + tail - width) * 0.5).clamp(0., limit - width);
         (self.track.x + left, width)
     }
@@ -335,14 +339,14 @@ impl TabStrip {
 
 fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32, neon: bool) {
     let hot = hover.clamp(0., 1.);
-    let radius = (if neon { 3.5_f32 } else { 5. }).min(tile.h * 0.26);
+    let radius = (if neon { 5.5_f32 } else { 7. }).min(tile.h * 0.29);
     // Reserve each tab's hue for interaction. Idle tabs share one neutral surface.
     let color = Color::WHITE.mix(tint, level.max(hot));
-    let fill = 0.052 + hot * 0.07;
-    ui.cv.fill_rrect(tile, radius, color.a(fill + (0.21 - fill) * level));
-    let line = 0.16 * hot + 0.24 * level;
+    let fill = 0.068 + hot * 0.07;
+    ui.cv.fill_rrect(tile, radius, color.a(fill + (0.185 - fill) * level));
+    let line = 0.16 * hot + 0.28 * level;
     if line > 0.01 {
-        ui.cv.stroke_rrect(tile, radius, tint.mix(Color::WHITE, 0.32).a(line), 1.);
+        ui.cv.stroke_rrect(tile.inset(0.5), (radius - 0.5).max(0.), tint.mix(Color::WHITE, 0.25).a(line), 1.);
     }
 }
 
@@ -390,7 +394,7 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
         if on {
             st = st.semibold();
         }
-        ui.cv.text(label, cell.inset_xy(4.0, 0.0), &st);
+        ui.cv.text(label, cell.inset_xy(4.0, 0.0).offset(0., -0.5), &st);
         if resp.clicked && !on {
             ui.st.control_cue = Some("Pick");
             picked = Some(i);
@@ -589,10 +593,12 @@ fn neon_controls_preserve_ink_when_using_custom_accents() {
     let gfx = Gfx::new(true).unwrap();
     let surface = gfx.offscreen(400, 186, 1.).unwrap();
     for color in [NEON_YELLOW, Color::BLACK, rgb(0xff00ff)] {
-        let mut th = Theme::for_key("neon", 12);
-        th.accent = color;
+        let settings = pixo_core::settings::Settings {
+            neon: true, theme: "neon".into(), color_accent: Some(color.to_hex()), ..Default::default()
+        };
+        let th = Theme::from_settings(&settings, 12);
         assert_eq!(capsule_ink(&th, Tone::Selected), th.ink);
-        assert_eq!(capsule_ink(&th, Tone::Accent), th.ink);
+        assert_eq!(capsule_ink(&th, Tone::Accent), if color == Color::BLACK { Color::WHITE } else { Color::BLACK });
         let mut input = Input::default();
         let mut state = UiState::default();
         let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 1.);

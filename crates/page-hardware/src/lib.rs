@@ -55,7 +55,7 @@ pub enum View {
 
 impl View {
     /// The name on the rail (English: the key of its translation).
-    fn name(self, neon: bool) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             View::Overview => "Overview",
             View::Cpu => "CPU",
@@ -65,7 +65,6 @@ impl View {
             View::Network => "Network",
             View::Battery => "Battery",
             View::Apps => "Apps",
-            View::Alerts if neon => "Overload",
             View::Alerts => "Alerts",
             View::Overlay => "Overlay",
         }
@@ -208,6 +207,8 @@ impl HardwarePage {
     }
 
     pub fn set_view(&mut self, v: View) {
+        self.apps.armed = None;
+        self.alerts.clear_armed = -10.;
         self.view = v;
         self.editing = false;
     }
@@ -279,9 +280,10 @@ impl HardwarePage {
             self.view = View::Overview;
         }
         let rid = id("hw.rail");
-        let at = views.iter().position(|v| *v == self.view).unwrap_or(0);
+        let mut at = views.iter().position(|v| *v == self.view).unwrap_or(0);
         if let Some(to) = pixo_kit::wheel_selection(ui, rid, r, views.len(), at) {
             self.go(ui, views[to]);
+            at = to;
         }
         let y = ui.spring_with(mix(rid, 99), at as f32 * ROW, 0.26, 0.9);
         let lit = rect(r.x, r.y + y + 1.0, r.w, ROW - 2.0);
@@ -311,19 +313,24 @@ impl HardwarePage {
             if let Some((index, n)) = metric {
                 let width = (row.w - 17.) * (n / 100.).clamp(0., 1.);
                 let color = draw::severity(apps::metric(th, index), n, 75., 90.);
-                ui.cv.fill_rrect(rect(row.x + 9., row.bottom()-2., width, 1.5), 0.75, color);
+                let track = rect(row.x + 9., row.bottom() - 2., row.w - 17., 1.5);
+                ui.cv.fill_rrect(track, 0.75, th.ink.a(0.10));
+                if width > 0. {
+                    ui.cv.fill_rrect(rect(track.x, track.y, width, track.h), 0.75, color);
+                }
             }
             let mut st = th.text(11.0).middle().trim();
             st.color = if on && th.is_neon() { NEON_YELLOW } else if on || resp.hovered { th.ink } else { th.dim };
             if on {
                 st = st.semibold();
             }
-            ui.cv.text(&t(v.name(th.is_neon())), rect(row.x + 9.0, row.y, row.w - 16.0, ROW), &st);
+            let lift = if metric.is_some() { 1. } else { 0. };
+            ui.cv.text(&t(v.name()), rect(row.x + 9.0, row.y - lift, row.w - 16.0, ROW), &st);
             if *v == View::Alerts && unseen {
                 ui.cv.fill_circle(pixo_ui::pt(row.right() - 7.0, row.cy()), 2.5, th.c(pixo_kit::sys::RED));
             }
             ui.tip(&resp, row, &t(v.hint()));
-            if settings.hardware_pins.iter().any(|key| key == v.name(false)) {
+            if settings.hardware_pins.iter().any(|key| key == v.name()) {
                 ui.cv.fill_circle(pixo_ui::pt(row.x + 4., row.cy()), 1.8, th.accent);
             }
             if resp.clicked && (!on || self.editing) {
@@ -353,6 +360,17 @@ impl HardwarePage {
 }
 
 pub(crate) const CONTENT_W: f32 = 332.0;
+
+/// Six fixed-height rows. Accumulate precision touchpad deltas like the rail
+/// while keeping list scrolling silent and preserving any earlier control cue.
+fn scroll_rows(ui: &mut Ui, key: &str, r: Rect, rows: usize, offset: usize) -> usize {
+    let max = rows.saturating_sub(6);
+    let current = offset.min(max);
+    let cue = ui.st.control_cue;
+    let next = pixo_kit::wheel_selection(ui, id(key), r, max + 1, current);
+    ui.st.control_cue = cue;
+    next.unwrap_or(current)
+}
 
 /// A view's first line: what the part is, and a quiet fact about it on the right.
 pub(crate) fn head(ui: &mut Ui, th: &Theme, c: Rect, title: &str, facts: &str) {
@@ -445,6 +463,16 @@ fn network_keeps_five_minutes_through_collapse_and_resets_on_adapter_change() {
     snap.net.ready = false;
     hist.push(&Trend::from_snapshot(&snap, CHART_MS + 400));
     assert!(hist.down.is_empty() && hist.up.is_empty());
+}
+
+#[test]
+fn navigation_cancels_destructive_confirmations() {
+    let mut page = HardwarePage::sample(Sample::Busy);
+    page.alerts.clear_armed = 12.;
+    page.apps.armed = Some(("sample".into(), 12.));
+    page.set_view(View::Network);
+    assert!(page.apps.armed.is_none());
+    assert!(page.alerts.clear_armed < -3.);
 }
 
 #[test]

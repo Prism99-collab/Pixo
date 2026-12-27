@@ -225,7 +225,7 @@ impl Studio {
             ui.tip(
                 &test,
                 r,
-                "30 s test signal · EQ, tone and effects only apply to Pixo playback",
+                "30 s test signal · For other apps, set up Live",
             );
             if test.clicked && self.audio.is_some() && self.pick.is_none() {
                 self.problem = false;
@@ -696,6 +696,17 @@ impl Page for Studio {
         }
     }
     fn background(&mut self, s: &mut Settings) {
+        // Disabling Audio in Preferences removes the only Stop button. End
+        // monitoring and discard pending file requests before processing them.
+        // Simply navigating away or collapsing the notch keeps playback alive.
+        if s.hidden_pages.contains(&pixo_core::settings::AUDIO_PAGE_ID) {
+            self.player = None;
+            self.pick = None;
+            self.dropped = None;
+            self.problem = false;
+            self.route_changed = false;
+            return;
+        }
         if let (Some(p), Some(audio)) = (&self.player, &self.audio) {
             let out = audio.snapshot();
             if let Some(src) = &p.live_source {
@@ -786,5 +797,28 @@ impl Page for Studio {
         }
         self.sync(cx.settings.audio_fx);
         self.deck(ui, cx, rect(top.x, r.bottom() - 44., 408., 42.), &snap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_audio_discards_pending_playback_and_releases_session() {
+        let mut studio = Studio::new(None);
+        // Same endpoint fails before a worker opens any devices.
+        studio.player = Some(Session::bridge("test".into(), "test".into(), AudioFx::default()));
+        let (tx, rx) = mpsc::channel();
+        studio.pick = Some(rx);
+        let mut s = Settings::default();
+        s.hidden_pages.clear();
+        studio.background(&mut s);
+        assert!(studio.player.is_some() && studio.restart_blocked());
+        s.hidden_pages.push(pixo_core::settings::AUDIO_PAGE_ID);
+        studio.dropped = Some("pending.wav".into());
+        studio.background(&mut s);
+        assert!(studio.player.is_none() && studio.dropped.is_none() && !studio.restart_blocked());
+        assert!(tx.send(Some("pending.wav".into())).is_err());
     }
 }

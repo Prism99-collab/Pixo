@@ -4,6 +4,7 @@
 use crate::from_wide;
 use std::collections::VecDeque;
 use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
@@ -219,6 +220,44 @@ impl NetReader {
 const HOSTS: [[u8; 4]; 3] = [[1, 1, 1, 1], [8, 8, 8, 8], [9, 9, 9, 9]];
 const PAYLOAD: &[u8; 32] = b"abcdefghijklmnopqrstuvwabcdefghi";
 
+/// Created only on networks that block ICMP. Keep at most one handshake
+/// outstanding so a timeout never holds up the next byte-counter reading.
+struct TcpProbe {
+    start: SyncSender<()>,
+    answer: Receiver<Option<u32>>,
+    pending: Option<Instant>,
+}
+
+impl TcpProbe {
+    fn new(mut measure: impl FnMut() -> Option<u32> + Send + 'static) -> Option<Self> {
+        let (start, requests) = sync_channel(1);
+        let (results, answer) = sync_channel(1);
+        std::thread::Builder::new().name("pixo-tcp-ping".into()).spawn(move || {
+            while requests.recv().is_ok() {
+                if results.send(measure()).is_err() { break; }
+            }
+        }).ok()?;
+        Some(Self { start, answer, pending: None })
+    }
+
+    fn begin(&mut self) -> bool {
+        if self.pending.is_some() || self.start.try_send(()).is_err() { return false; }
+        self.pending = Some(Instant::now());
+        true
+    }
+
+    fn poll(&mut self) -> Option<Option<u32>> {
+        let started = self.pending?;
+        let answer = match self.answer.try_recv() {
+            Ok(value) if started.elapsed() <= Duration::from_secs(3) => value,
+            Err(TryRecvError::Empty) => return None,
+            _ => None,
+        };
+        self.pending = None;
+        Some(answer)
+    }
+}
+
 /// The round trip, without ever making the sampler wait for a reply: an echo is sent, and its answer (timed by
 /// Windows' network stack, to the millisecond) is picked up at a later reading. Three public servers are tried in
 /// turn; when none answers a ping (offices and some providers filter it), a TCP handshake is timed instead.
@@ -229,6 +268,7 @@ pub(crate) struct Pinger {
     pending: Option<(usize, Instant)>,
     round_at: Option<Instant>,
     tcp_until: Option<Instant>,
+    tcp: Option<TcpProbe>,
     track: PingTrack,
     shown: Ping,
     started: Instant,
@@ -241,24 +281,47 @@ impl Pinger {
     pub fn new() -> Self {
         let icmp = unsafe { IcmpCreateFile() }.unwrap_or_default();
         let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.unwrap_or_default();
-        Pinger { icmp, event, reply: Box::new([0; 32]), pending: None, round_at: None, tcp_until: None, track: PingTrack::default(), shown: Ping::default(), started: Instant::now() }
+        Pinger { icmp, event, reply: Box::new([0; 32]), pending: None, round_at: None, tcp_until: None, tcp: None, track: PingTrack::default(), shown: Ping::default(), started: Instant::now() }
     }
 
-    fn send(&mut self, host: usize) {
+    fn start_tcp(&mut self, network: &str, now_ms: u64) {
+        self.round_at = Some(Instant::now());
+        if self.tcp.is_none() {
+            self.tcp = TcpProbe::new(tcp_round_trip);
+        }
+        if !self.tcp.as_mut().is_some_and(TcpProbe::begin) {
+            self.tcp = None;
+            self.shown = self.track.note(network, None, now_ms);
+        }
+    }
+
+    fn send(&mut self, host: usize, network: &str, now_ms: u64) {
         let to = u32::from_ne_bytes(HOSTS[host]);
         let size = size_of_val(&*self.reply) as u32;
         let sent = unsafe { IcmpSendEcho2(self.icmp, Some(self.event), None, None, to, PAYLOAD.as_ptr() as _, PAYLOAD.len() as u16, None, self.reply.as_mut_ptr() as _, size, 1200) };
         // with an event the call returns at once: "pending" is the normal answer
         let waiting = sent != 0 || unsafe { GetLastError() } == ERROR_IO_PENDING;
         self.pending = waiting.then(|| (host, Instant::now()));
+        if !waiting {
+            // Synchronous errors never signal the event. Don't leave the
+            // previous round trip on screen indefinitely.
+            self.start_tcp(network, now_ms);
+        }
     }
 
     /// The answer to the echo in flight: `Some(Some(ms))` it came, `Some(None)` it failed, `None` still waiting.
     fn answer(&mut self) -> Option<Option<u32>> {
         let (_, sent) = self.pending?;
         if unsafe { WaitForSingleObject(self.event, 0) } != WAIT_OBJECT_0 {
-            return (sent.elapsed() > Duration::from_secs(3)).then_some(None);
+            if sent.elapsed() <= Duration::from_secs(3) { return None; }
+            // No signal is not proof of completion. Close the pending echo
+            // before reusing its reply storage or event for a new request.
+            let network = std::mem::take(&mut self.track.network);
+            *self = Self::new();
+            self.track.network = network;
+            return Some(None);
         }
+        if sent.elapsed() > Duration::from_secs(3) { return Some(None); }
         let got = unsafe { IcmpParseReplies(self.reply.as_mut_ptr() as _, size_of_val(&*self.reply) as u32) };
         let reply = unsafe { &*(self.reply.as_ptr() as *const ICMP_ECHO_REPLY) };
         Some((got > 0 && reply.Status == 0).then_some(reply.RoundTripTime))
@@ -278,27 +341,33 @@ impl Pinger {
             self.shown = self.track.note(network, None, now_ms);
             return self.shown;
         }
+        if let Some(probe) = self.tcp.as_mut().filter(|p| p.pending.is_some()) {
+            let Some(ms) = probe.poll() else { return self.shown };
+            if ms.is_some() && self.tcp_until.is_none() {
+                self.tcp_until = Some(Instant::now() + Duration::from_secs(120));
+            }
+            if ms.is_none() {
+                self.tcp = None;
+                self.tcp_until = None;
+            }
+            self.shown = self.track.note(network, ms, now_ms);
+        }
         if let Some(answer) = self.answer() {
-            let host = self.pending.take().map(|p| p.0).unwrap_or(0);
+            let host = self.pending.take().map(|p| p.0).unwrap_or(HOSTS.len());
             match answer {
                 Some(ms) => self.shown = self.track.note(network, Some(ms), now_ms),
-                None if host + 1 < HOSTS.len() => self.send(host + 1),
-                None => {
-                    let ms = tcp_round_trip();
-                    if ms.is_some() {
-                        pixo_core::log!("hw: ping gets no answer on this network, timing a TCP handshake instead");
-                        self.tcp_until = Some(Instant::now() + Duration::from_secs(120));
-                    }
-                    self.shown = self.track.note(network, ms, now_ms);
-                }
+                None if host + 1 < HOSTS.len() => self.send(host + 1, network, now_ms),
+                None => self.start_tcp(network, now_ms),
             }
         }
         if self.pending.is_none() && self.round_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(2900)) {
             self.round_at = Some(Instant::now());
             if self.tcp_until.is_some_and(|t| Instant::now() < t) {
-                self.shown = self.track.note(network, tcp_round_trip(), now_ms);
+                self.start_tcp(network, now_ms);
             } else {
-                self.send(0);
+                self.tcp = None;
+                self.tcp_until = None;
+                self.send(0, network, now_ms);
             }
         }
         self.shown
@@ -318,9 +387,6 @@ impl Drop for Pinger {
     }
 }
 
-/// The time a TCP handshake takes is the same round trip.
-// shortcut: this waits (up to 0.7 s per server) on the sampler thread, so on a network that filters ping AND has no
-// internet the other readings arrive late; move it to a non-blocking socket if that ever shows.
 /// A single background reading for smart alerts when the Hardware page is closed.
 /// No sampler is kept active. A blocked probe is unknown, not evidence of poor Wi-Fi.
 pub fn connection_sample() -> Option<(String, u32)> {
@@ -340,6 +406,33 @@ fn tcp_round_trip() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_ping_cannot_block_or_queue_network_samples() {
+        let (release, gate) = sync_channel(1);
+        let mut probe = TcpProbe::new(move || gate.recv().ok()).unwrap();
+        assert!(probe.begin());
+        assert_eq!(probe.poll(), None);
+        assert!(!probe.begin());
+        release.send(42).unwrap();
+        let limit = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(ms) = probe.poll() {
+                assert_eq!(ms, Some(42));
+                break;
+            }
+            assert!(Instant::now() < limit);
+            std::thread::yield_now();
+        }
+        assert!(probe.begin());
+        probe.pending = Some(Instant::now() - Duration::from_secs(5));
+        release.send(80).unwrap();
+        while probe.pending.is_some() {
+            assert_ne!(probe.poll(), Some(Some(80)));
+            assert!(Instant::now() < limit);
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn speed_is_bytes_over_time() {

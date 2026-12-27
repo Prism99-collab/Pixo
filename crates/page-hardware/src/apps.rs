@@ -105,12 +105,9 @@ impl HardwarePage {
             &th.text_dim(10.).middle(),
         );
         headings(ui, th, rect(r.x, r.y + 30., 265., 14.), st.sort);
-        let wheel = ui.wheel_over(r);
-        if wheel != 0. {
-            st.offset = st
-                .offset
-                .saturating_add_signed(if wheel > 0. { -1 } else { 1 })
-                .min(st.rows.len().saturating_sub(6));
+        let next = scroll_rows(ui, "hw.apps.rows", r, st.rows.len(), st.offset);
+        if next != st.offset {
+            st.offset = next;
             st.armed = None;
         }
         if st.rows.is_empty() {

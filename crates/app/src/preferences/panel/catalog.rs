@@ -284,7 +284,11 @@ impl Form<'_, '_, '_> {
             );
         }
         if self.visible(2, "Show all page icons") {
-            self.toggle("Show all page icons", "", &mut s.show_all_page_icons);
+            if self.th.is_neon() {
+                self.info("Show all page icons", "Neon shows every enabled page. Choose them in Pages.");
+            } else {
+                self.toggle("Show all page icons", "", &mut s.show_all_page_icons);
+            }
         }
         if self.visible(2, "Minimal when idle") {
             self.toggle("Minimal when idle", "", &mut s.minimal_when_idle);

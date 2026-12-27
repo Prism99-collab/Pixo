@@ -53,7 +53,7 @@ const MAX_PER_FOLDER: usize = 6000;
 const MATCH_CAP: usize = 40_000;
 /// (in `name_at`) the name as typed is the folded name: kept once.
 const SAME: u32 = u32::MAX;
-const MAGIC: &[u8; 4] = b"PXI3";
+const MAGIC: &[u8; 4] = b"PXI4";
 
 // ───────────────────────────── what's never worth showing ─────────────────────────────
 
@@ -219,6 +219,8 @@ struct FilterRt<'f> {
 // one entry per file or folder: its name, the folder it's in, when it last changed (negative: a folder)
 #[derive(Default)]
 struct State {
+    // Incremental saves must not postpone the next full scan.
+    scanned_at: i64,
     dirs: Vec<Box<str>>,
     /// per folder: your own folders up, deep folders down
     dir_bonus: Vec<i16>,
@@ -577,7 +579,7 @@ fn roots() -> Vec<RootSpec> {
 
 fn build(roots: &[RootSpec], may_work: &dyn Fn() -> bool) -> State {
     const SKIP_ATTR: u32 = 0x2 | 0x4 | 0x100; // hidden, system, temporary
-    let mut s = State::default();
+    let mut s = State { scanned_at: pixo_core::time::now_unix(), ..Default::default() };
     let mut visited = 0u32;
     for root in roots {
         let mut stack = vec![root.path.clone()];
@@ -731,15 +733,22 @@ fn load(file: &Path) -> io::Result<State> {
     let mut f = std::fs::File::open(file)?;
     let mut magic = [0u8; 4];
     f.read_exact(&mut magic)?;
-    if &magic != MAGIC {
-        return Err(bad("another format"));
-    }
+    let scanned_at = match &magic {
+        MAGIC => {
+            let mut stamp = [0; 8];
+            f.read_exact(&mut stamp)?;
+            i64::from_le_bytes(stamp)
+        }
+        // Older caches still serve searches while a fresh scan is scheduled.
+        b"PXI3" => 0,
+        _ => return Err(bad("another format")),
+    };
     let mut r = BufReader::with_capacity(64 * 1024, Inflater::new(f));
     let nd = read_u32(&mut r)? as usize;
     if nd > MAX_ENTRIES * 2 {
         return Err(bad("too many folders"));
     }
-    let mut s = State::default();
+    let mut s = State { scanned_at, ..Default::default() };
     for _ in 0..nd {
         let len = read_u32(&mut r)? as usize;
         if len > 64 * 1024 {
@@ -757,7 +766,8 @@ fn load(file: &Path) -> io::Result<State> {
         r.read_exact(&mut one[1..])?;
         let name = read_text(&mut r, u16::from_le_bytes([one[1], one[2]]) as usize)?;
         let (p, m) = (read_u32(&mut r)?, read_u32(&mut r)? as i32);
-        if p as usize >= nd || s.count() >= MAX_ENTRIES {
+        if one[0] != 1 || name.is_empty() || name.contains(['\n','\r','\0','/','\\'])
+            || p as usize >= nd || s.count() >= MAX_ENTRIES {
             return Err(bad("an entry out of place"));
         }
         // a list saved before the junk was left out: cleaned on the way in
@@ -884,8 +894,10 @@ impl Inner {
         self.dirty.store(true, Ordering::Relaxed);
     }
 
-    fn saved_at(&self) -> i64 {
-        std::fs::metadata(&self.file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+    fn needs_scan(&self, now: i64) -> bool {
+        let stamp = lock(&self.state).scanned_at;
+        self.rescan_wanted.load(Ordering::Relaxed)
+            || stamp <= 0 || stamp > now || now.saturating_sub(stamp) >= 24 * 3600
     }
 
     fn save(&self) {
@@ -907,12 +919,13 @@ impl Inner {
         let tmp = self.file.with_extension("idx.tmp");
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(MAGIC)?;
-        let mut w = BufWriter::with_capacity(64 * 1024, Deflater::new(f));
-        let (generation, nd, n) = {
+        let (generation, nd, n, stamp) = {
             let s = lock(&self.state);
             self.dirty.store(false, Ordering::Relaxed); // (a change from now on marks it again)
-            (s.generation, s.dirs.len(), s.count())
+            (s.generation, s.dirs.len(), s.count(), s.scanned_at)
         };
+        f.write_all(&stamp.to_le_bytes())?;
+        let mut w = BufWriter::with_capacity(64 * 1024, Deflater::new(f));
         let mut raw: Vec<u8> = Vec::with_capacity(LOT * 48);
         w.write_all(&(nd as u32).to_le_bytes())?;
         for from in (0..nd.max(1)).step_by(LOT).chain((0..n).step_by(LOT).map(|i| i + nd.max(1))) {
@@ -984,7 +997,7 @@ fn run(weak: Weak<Inner>, may_work: MayWork) {
     nap(Duration::from_secs(if loaded { 90 } else { 8 }));
     loop {
         let Some(inner) = weak.upgrade() else { return };
-        let stale = !loaded || inner.rescan_wanted.load(Ordering::Relaxed) || pixo_core::time::now_unix() - inner.saved_at() > 24 * 3600;
+        let stale = !loaded || inner.needs_scan(pixo_core::time::now_unix());
         if stale && !may_work() {
             drop(inner);
             nap(Duration::from_secs(30));
@@ -993,12 +1006,13 @@ fn run(weak: Weak<Inner>, may_work: MayWork) {
         if stale {
             let t = std::time::Instant::now();
             let roots = roots();
+            // Keep any watcher overflow that occurs during the scan.
+            inner.rescan_wanted.store(false, Ordering::Relaxed);
             let state = build(&roots, &*may_work);
             let (names, folders) = (state.count(), state.dirs.len());
             inner.publish(state);
             inner.save();
             loaded = true;
-            inner.rescan_wanted.store(false, Ordering::Relaxed);
             inner.ready.store(true, Ordering::Release);
             inner.watch(&roots);
             log!("file index: {names} names in {folders} folders, {:.1} s", t.elapsed().as_secs_f64());
@@ -1328,16 +1342,26 @@ mod tests {
         inner.removed(&format!("{root}\\Work\\Invoices\\main notes.txt"));
 
         // saved without what's gone, and read back the same
+        let now = pixo_core::time::now_unix();
+        lock(&inner.state).scanned_at = now - 23 * 3600;
         index.save_if_changed();
         assert!(!inner.dirty.load(Ordering::Relaxed) && dir.join("files.idx").is_file());
         let again = FileIndex::at(dir.join("files.idx"));
         assert!(again.inner.load());
+        assert!(!again.inner.needs_scan(now));
+        assert!(again.inner.needs_scan(now + 3600));
         assert_eq!(again.count(), 15);
         for q in ["invoice", "plan ete", "ic", "map", "main"] {
             assert_eq!(names(&again, q, None), names(&index, q, None), "{q}");
         }
-        std::fs::write(dir.join("files.idx"), b"PXI3 not a list").expect("file");
-        assert!(!FileIndex::at(dir.join("files.idx")).inner.load());
+        let file = dir.join("files.idx");
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, [&b"PXI3"[..], &bytes[12..]].concat()).unwrap();
+        let old = FileIndex::at(file.clone());
+        assert!(old.inner.load() && old.inner.needs_scan(now));
+        assert_eq!(old.count(), again.count());
+        std::fs::write(&file, b"PXI3 not a list").expect("file");
+        assert!(load(&file).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

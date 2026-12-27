@@ -26,7 +26,7 @@ pub struct Tile {
 /// The key's box inside its cell (what a sheet zooms out of).
 pub fn key_rect(th: &Theme, cell: Rect) -> Rect {
     if th.is_neon() {
-        rect(cell.cx() - 21.0, cell.y, 42.0, 42.0)
+        rect(cell.cx() - 21.0, cell.y + 5., 42.0, 37.0)
     } else {
         // A compact face inside the unchanged full-height hit region.
         let w = (cell.w - 10.0).clamp(32.0, 54.0);
@@ -141,7 +141,7 @@ pub fn tile(ui: &mut Ui, th: &Theme, cell: Rect, t: &Tile) -> Response {
     ui.pop();
 
     // the caption: shrinks a little before it trims, so seven tiles still read
-    let (size, room, top) = if neon { (11.0, 64.0f32.min(cell.w - 2.0), cell.y + 47.0) } else { (11.5, cell.w - 4.0, cell.y + 41.0) };
+    let (size, room, top) = if neon { (11.0, 64.0f32.min(cell.w - 2.0), cell.y + 39.0) } else { (11.5, cell.w - 4.0, cell.y + 38.0) };
     let mut st = th.text(size).medium().center().middle().trim();
     let label_ink = if neon { NEON_LABEL } else { th.label };
     st.color = label_ink.mix(th.ink, active.max(hover)).mix(accent, active * 0.42);

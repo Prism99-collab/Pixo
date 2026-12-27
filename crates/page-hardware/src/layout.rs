@@ -3,7 +3,7 @@ use pixo_core::settings::Settings;
 use pixo_kit::{capsule, circle_button, Tone};
 
 fn pinned(v: View, s: &Settings) -> bool {
-    s.hardware_pins.iter().any(|k| k == v.name(false))
+    s.hardware_pins.iter().any(|k| k == v.name())
 }
 
 impl HardwarePage {
@@ -25,7 +25,7 @@ impl HardwarePage {
                 !pinned(*v, s),
                 s.hardware_order
                     .iter()
-                    .position(|k| k == v.name(false))
+                    .position(|k| k == v.name())
                     .unwrap_or(usize::MAX),
             )
         });
@@ -57,7 +57,7 @@ impl HardwarePage {
         }
         if let Some(j) = all.iter().position(|a| *a == target) {
             all.swap(i, j);
-            s.hardware_order = all.iter().map(|a| a.name(false).into()).collect();
+            s.hardware_order = all.iter().map(|a| a.name().into()).collect();
         }
     }
 
@@ -136,7 +136,7 @@ impl HardwarePage {
         for (i, &v) in views.iter().enumerate() {
             let pin = pinned(v, s);
             let y = r.y + 26. + i as f32 * h;
-            let key = id(v.name(false));
+            let key = id(v.name());
             if pin {
                 fill_shape(
                     ui,
@@ -147,7 +147,7 @@ impl HardwarePage {
                 );
             }
             ui.cv.text(
-                &t(v.name(th.is_neon())),
+                &t(v.name()),
                 rect(r.x + 6., y, 130., h),
                 &th.text(11.).middle().trim(),
             );
@@ -168,9 +168,9 @@ impl HardwarePage {
                 &th.text(10.5).color(color).middle().trim(),
             );
             if b.clicked {
-                s.hardware_pins.retain(|k| k != v.name(false));
+                s.hardware_pins.retain(|k| k != v.name());
                 if !pin {
-                    s.hardware_pins.push(v.name(false).into());
+                    s.hardware_pins.push(v.name().into());
                 }
                 edited = true;
             }

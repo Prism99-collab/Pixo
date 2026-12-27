@@ -449,7 +449,9 @@ impl HardwarePage {
         let (th, p, glide) = (cx.th, component_palette(cx.th, 2), self.glide(ui));
         let m = &self.snap.memory;
         let known = m.total > 0;
-        head(ui, th, c, &t("Memory"), &if known { tf("{0} GB installed", &[&fmt::gb(m.total)]) } else { String::new() });
+        // GlobalMemoryStatusEx reports usable RAM, not installed DIMM capacity.
+        let facts = m.cached.filter(|_| known).map(|n| format!("{}  {} GB", t("Cached"), fmt::gb(n))).unwrap_or_default();
+        head(ui, th, c, &t("Memory"), &facts);
         let lv = if known { load_level(m.percent()) } else { Level::Calm };
         let under = if known { fmt::of_gb(m.used, m.total) } else { t("Reading…") };
         hero(ui, th, c, known.then(|| format!("{:.0}", self.hist.mem.display(m.percent(), glide))), "%", p.level(lv), &under, th.dim);
@@ -460,9 +462,9 @@ impl HardwarePage {
         let rad = if th.is_neon() { 0.0 } else { 4.0 };
         ui.cv.fill_rrect(bar, rad, th.track.a(th.track.a * 0.7));
         let total = m.total.max(1) as f32;
-        let cached = m.cached.map(|c| c.min(m.available));
+        let standby = m.standby.map(|c| c.min(m.available));
         let used_w = ui.spring_fine(id("hw.mem.used"), m.used as f32 / total, 0.5, 1.0).clamp(0.0, 1.0) * bar.w;
-        let cache_w = ui.spring_fine(id("hw.mem.cache"), cached.unwrap_or(0) as f32 / total, 0.5, 1.0).clamp(0.0, 1.0) * bar.w;
+        let cache_w = ui.spring_fine(id("hw.mem.cache"), standby.unwrap_or(0) as f32 / total, 0.5, 1.0).clamp(0.0, 1.0) * bar.w;
         if known {
             ui.push_clip_rrect(bar, rad);
             ui.cv.fill_rect(rect(bar.x, bar.y, used_w, bar.h), p.level_fill(lv));
@@ -470,9 +472,9 @@ impl HardwarePage {
             ui.pop();
         }
         let mut legend = vec![(t("In use"), m.used, p.level_fill(lv))];
-        match cached {
+        match standby {
             Some(k) => {
-                legend.push((t("Cached"), k, p.trace.a(0.38)));
+                legend.push((t("Standby"), k, p.trace.a(0.38)));
                 legend.push((t("Free"), m.available - k, th.track));
             }
             None => legend.push((t("Available"), m.available, th.track)),
