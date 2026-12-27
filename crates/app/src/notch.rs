@@ -57,6 +57,27 @@ fn passive_wait_ms(elapsed: f64, since_input: f64) -> u32 {
     if ms < 2 { 0 } else { ms }
 }
 
+fn download_reaction(batch: impl Iterator<Item = pixo_tools::grab::Status>) -> Option<&'static str> {
+    use pixo_tools::grab::Status;
+    let mut result = None;
+    for status in batch {
+        match status {
+            Status::Failed => return Some("Oops"),
+            Status::Done => result = Some("Done"),
+            _ => {}
+        }
+    }
+    result
+}
+
+#[test]
+fn download_feedback_skips_cancelled_jobs_and_prioritizes_errors() {
+    use pixo_tools::grab::Status::*;
+    assert_eq!(download_reaction([Waiting, Stopped].into_iter()), None);
+    assert_eq!(download_reaction([Done, Stopped].into_iter()), Some("Done"));
+    assert_eq!(download_reaction([Failed, Done].into_iter()), Some("Oops"));
+}
+
 fn windows_motion_enabled() -> bool {
     let mut enabled = 1i32;
     unsafe {
@@ -606,7 +627,17 @@ impl Notch {
         }
         self.view.background();
         let finished = self.grab.take_finished();
-        if self.view.settings.dl_notify && !(self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::DOWNLOADS) {
+        let viewing_downloads = self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::DOWNLOADS;
+        if viewing_downloads && self.view.settings.notch_face && self.view.shown
+            && !self.session_locked && !self.fullscreen && self.view.notice.is_none()
+        {
+            // The list already shows the result. One silent reaction per batch.
+            if let Some(cue) = download_reaction(finished.iter().map(|j| j.status)) {
+                self.view.face.react(cue, self.now());
+                self.dirty = true;
+            }
+        }
+        if self.view.settings.dl_notify && !viewing_downloads {
             if let Some(job) = finished.iter().rev().find(|j| matches!(j.status, pixo_tools::grab::Status::Done | pixo_tools::grab::Status::Failed)) {
                 let success = job.status == pixo_tools::grab::Status::Done;
                 use crate::device_feedback::{Action, Kind};
@@ -1096,6 +1127,9 @@ impl Notch {
         if rest != v.bend.rest { v.bend.rest=rest; v.retarget(); self.dirty=true; }
         let destination = if self.session_locked { None } else { v.drop_destination() };
         let hovering = self.transfers.as_ref().is_some_and(|r| r.route(destination));
+        let follow = hovering && v.settings.notch_face && !self.st.reduce_motion
+            && (v.mode == Mode::Expanded || v.settings.closed_face());
+        self.dirty |= v.face.drag_target(follow.then_some((self.win.w * 0.5 + dx, dy)));
         if hovering && v.mode.is_base() {
             v.bend.peek = false;
             v.bend.drop_hot = true;
@@ -1210,6 +1244,8 @@ impl Notch {
         else if self.game.counting() { 200 }
         else if !self.view.shown {
             350
+        } else if follow {
+            33
         } else if self.view.mode == Mode::Expanded {
             60
         } else if still {
@@ -1467,9 +1503,12 @@ impl Notch {
         let _ = pixo_sound::take_ui_cue();
         let wheel = ui.input.wheel;
         self.view.draw(&mut ui, self.win);
-        if previous_page != self.view.page { ui.st.control_cue=Some("Pick"); }
+        if previous_page != self.view.page { ui.st.control_cue=Some("Page"); }
         if let Some(cue)=crate::feedback::finish(&mut ui) {
-            if self.view.settings.notch_face { self.view.face.react(cue,now); }
+            if self.view.settings.notch_face {
+                let reaction = if self.view.page == pixo_kit::pages::CLEANUP && cue == "Done" { "Cleaned" } else { cue };
+                self.view.face.react(reaction, now);
+            }
             ui.animate();
         } else if wheel != 0. && ui.input.wheel == 0. {
             self.view.face.react("Scroll",now);
@@ -1584,10 +1623,10 @@ impl Notch {
         if self.view.settings.notch_face && self.view.notice.is_some() {
             use crate::device_feedback::Kind;
             let reaction = match kind {
-                Kind::Strain => "Overload",
+                Kind::Strain => "Strain",
                 Kind::BatteryLow | Kind::SmartDrain => "Tired",
                 Kind::Full => "Happy",
-                Kind::Download => "Complete",
+                Kind::Download => "Done",
                 Kind::DownloadFailed(_) => "Oops",
                 Kind::Copy => "Copy",
                 _ => "Alert",
@@ -1680,6 +1719,9 @@ impl Notch {
             Cmd::TrimGraphics => {
                 self.view.release_graphics();
                 self.g.trim();
+                if self.view.settings.notch_face && self.view.page == pixo_kit::pages::CLEANUP {
+                    self.view.face.react("Cleaned", self.now());
+                }
                 self.dirty = true;
             }
             Cmd::StartTimer(seconds) => {

@@ -1,6 +1,104 @@
 use super::*;
 
 #[test]
+fn history_tracks_delayed_menu_picks_and_quick_reply_removal() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(906, 710, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut s = Settings { dl_quality: "best".into(), ..Default::default() };
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    let mut time = 0.;
+    let mut click = |panel: &mut Panel, s: &mut Settings, x, y| {
+        for frame in 0..4 {
+            input.mouse = pixo_ui::pt(x, y);
+            input.down[0] = frame == 1;
+            input.pressed[0] = frame == 1;
+            input.released[0] = frame == 2;
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, time);
+            panel.draw(&mut ui, s, 906., 710., false);
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+            time += 0.1;
+        }
+    };
+    panel.filter = "video quality".into();
+    click(&mut panel, &mut s, 782., 157.);
+    assert!(panel.menu.is_open());
+    click(&mut panel, &mut s, 782., 223.);
+    assert_eq!(s.dl_quality, "2160");
+    click(&mut panel, &mut s, 737., 32.);
+    assert_eq!(s.dl_quality, "best");
+    click(&mut panel, &mut s, 772., 32.);
+    assert_eq!(s.dl_quality, "2160");
+    panel.filter = "quick replies".into();
+    let old = s.call_replies.clone();
+    click(&mut panel, &mut s, 841., 157.);
+    assert_eq!(s.call_replies, old[1..]);
+    click(&mut panel, &mut s, 737., 32.);
+    assert_eq!(s.call_replies, old);
+}
+
+#[test]
+fn sound_tabs_consume_wheel_and_reset_body_without_mutating_preferences() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(660, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    panel.select("Sounds");
+    let mut s = Settings::default();
+    let before = s.clone();
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    for (i, tab) in [0, 1, 2, 3, 2].into_iter().enumerate() {
+        st.scroll(id("prefs.body")).jump(120.);
+        input.mouse = pixo_ui::pt(362., 110.);
+        input.wheel = match i { 0 => 0., 4 => 1., _ => -1. };
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, i as f64 * 0.06);
+        assert!(!panel.draw(&mut ui, &mut s, 660., 360., false));
+        assert_eq!(*ui.keep(id("prefs.sounds.tab"), 0.) as usize, tab);
+        if i != 0 { assert_eq!(ui.st.scroll(id("prefs.body")).target, 0.); }
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+    }
+    assert_eq!(before, s);
+}
+
+#[test]
+fn numeric_slider_wheel_is_precise_reversible_and_undoable() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(660, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    panel.filter = "custom notch width".into();
+    let mut s = Settings { closed_style: "capsule".into(), notch_width: 300., ..Default::default() };
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    for (i, (wheel, key, expected)) in [
+        (0., 0, 300.), (0.5, 0, 300.), (-0.5, 0, 300.), (-0.5, 0, 299.),
+        (0., 90, 300.), (0., 89, 299.), (1., 0, 300.),
+    ].into_iter().enumerate() {
+        input.mouse = pixo_ui::pt(425., 167.);
+        input.wheel = wheel;
+        if key != 0 {
+            input.keys.push(pixo_ui::KeyPress { vk: key, ctrl: true, shift: false, alt: false, repeat: false });
+        }
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, i as f64 * 0.06);
+        panel.draw(&mut ui, &mut s, 660., 360., false);
+        off.end(&g, ui.end()).unwrap();
+        assert_eq!(s.notch_width, expected, "frame {i}");
+        input.end_frame();
+    }
+}
+
+#[test]
 fn compact_dimension_control_supports_drag_and_pixel_adjustment() {
     pixo_ui::win::init_com();
     let g = pixo_ui::Gfx::new(true).unwrap();

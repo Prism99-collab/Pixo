@@ -31,10 +31,13 @@ pub enum Cue {
     Reset,
     Press,
     Scan,
+    Page,
+    Tab,
+    Undo,
 }
 
 impl Cue {
-    pub const ALL: [Cue; 23] = [
+    pub const ALL: [Cue; 26] = [
         Cue::Tap,
         Cue::Pick,
         Cue::On,
@@ -58,6 +61,9 @@ impl Cue {
         Cue::Reset,
         Cue::Press,
         Cue::Scan,
+        Cue::Page,
+        Cue::Tab,
+        Cue::Undo,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,6 +91,9 @@ impl Cue {
             Cue::Reset => "Reset",
             Cue::Press => "Press",
             Cue::Scan => "Scan",
+            Cue::Page => "Page",
+            Cue::Tab => "Tab",
+            Cue::Undo => "Undo",
         }
     }
 
@@ -222,6 +231,9 @@ pub fn warm(c: Cue) -> Vec<f32> {
             b.mallet(0.09, C5, 0.16, 0.5, 0.25);
         }
         // a soft look around
+        Cue::Page => b.air(0., 540., 1450., 0.096, 0.5),
+        Cue::Tab => b.mallet(0., 840., 0.035, 0.6, 0.14),
+        Cue::Undo => b.swell(0., 380., 660., 0.068, 0.55, true),
         Cue::Scan => {
             b.air(0.0, 500.0, 1400.0, 0.3, 0.22);
             b.bell(0.18, E6, 0.4, 0.12);

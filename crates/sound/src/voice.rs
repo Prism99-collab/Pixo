@@ -12,8 +12,8 @@ const R: f64 = RATE as f64;
 pub const VARIANTS: u8 = 3;
 
 /// The feelings it has a sound for, in the order the preferences list them.
-pub const FEELINGS: [&str; 19] = [
-    "hello", "happy", "love", "surprised", "proud", "done", "annoyed", "tired", "wink", "dizzy", "yawn", "poke", "think", "sleep", "sad", "alert", "excited", "gulp", "overload",
+pub const FEELINGS: [&str; 21] = [
+    "hello", "happy", "love", "surprised", "proud", "done", "annoyed", "tired", "wink", "dizzy", "yawn", "poke", "think", "sleep", "sad", "alert", "excited", "gulp", "overload", "curious", "listen",
 ];
 
 /// One syllable: a vowel (`v`, gliding to `v2` when set), its pitch from `f0` to `f1` Hz (through `mid` when set)
@@ -39,6 +39,8 @@ const fn syl(v: u8, f0: f64, f1: f64, ms: f64) -> Syl {
 
 fn words(what: &str, variant: u8) -> Vec<Syl> {
     match what {
+        "curious" => vec![Syl { mid: 375., v2: b'o', ..syl(b'm', 450., 825., 175.) }],
+        "listen" => vec![Syl { gap: 16., ..syl(b'u', 390., 490., 58.) }, syl(b'i', 570., 730., 82.)],
         "hello" => vec![Syl { gap: 26.0, ..syl(b'i', 560.0, 760.0, 85.0) }, Syl { mid: 1040.0, vib: 0.02, vib_hz: 7.0, ..syl(b'i', 760.0, 900.0, 175.0) }],
         "happy" => vec![Syl { gap: 22.0, ..syl(b'e', 720.0, 740.0, 48.0) }, Syl { gap: 22.0, ..syl(b'e', 800.0, 820.0, 48.0) }, syl(b'e', 880.0, 980.0, 72.0)],
         "love" => vec![Syl { mid: 780.0, vib: 0.035, v2: b'o', ..syl(b'a', 560.0, 520.0, 430.0) }],
@@ -79,7 +81,11 @@ fn formants(v: u8) -> (f64, f64) {
 }
 
 /// A feeling said (empty for one it has no sound for).
-pub fn say(what: &str, robot: bool, variant: u8) -> Vec<f32> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voice { Warm, Robot, Pip, Velvet }
+
+pub fn say(what: &str, voice: Voice, variant: u8) -> Vec<f32> {
+    let robot = voice == Voice::Robot;
     let syls = words(what, variant);
     if syls.is_empty() {
         return Vec::new();
@@ -90,7 +96,14 @@ pub fn say(what: &str, robot: bool, variant: u8) -> Vec<f32> {
         1 => (1.06, 0.95),
         _ => (0.95, 1.06),
     };
-    let rolloff: [f64; 13] = std::array::from_fn(|k| if k == 0 { 0.0 } else { 1.0 / (k as f64).powf(1.15) });
+    // Pip has a short, bell-like onset. Velvet rounds the vowels and
+    // softens upper harmonics without slowing feedback down appreciably.
+    let (pitch, pace, slope) = match voice {
+        Voice::Pip => (pitch * 1.16, pace * 0.79, 1.65),
+        Voice::Velvet => (pitch * 0.77, pace * 1.04, 2.05),
+        _ => (pitch, pace, 1.15),
+    };
+    let rolloff: [f64; 13] = std::array::from_fn(|k| if k == 0 { 0.0 } else { 1.0 / (k as f64).powf(slope) });
     let mut buf: Vec<f32> = Vec::new();
     let mut noise = Rng(variant as u32 * 31 + 7);
     let (mut ph, mut drift, mut last_f) = (0.0f64, 0.0f64, 0.0f64);
@@ -140,6 +153,11 @@ pub fn say(what: &str, robot: bool, variant: u8) -> Vec<f32> {
                 let g = roll * (0.25 + 1.0 / (1.0 + ((fk - f1) / 150.0).powi(2)) + 0.6 / (1.0 + ((fk - f2) / 260.0).powi(2)));
                 v += g * (k as f64 * ph).sin();
             }
+            if voice == Voice::Pip {
+                v += (2.03 * ph).sin() * 0.22 * (1. - t).powi(3);
+            } else if voice == Voice::Velvet {
+                v += 0.32 * ph.sin() + 0.08 * (ph * 2.).sin();
+            }
             v *= 0.7;
             // breath: soft, low-passed air (warm, never a hiss), a little in every sound and more where it sighs
             let x = noise.next() * 2.0 - 1.0;
@@ -170,18 +188,18 @@ mod tests {
     #[test]
     fn every_feeling_has_a_voice() {
         for w in FEELINGS {
-            for robot in [false, true] {
+            for voice in [Voice::Warm, Voice::Robot, Voice::Pip, Voice::Velvet] {
                 let variants = if w == "poke" { VARIANTS } else { 1 }; // (the others differ only in pitch and pace)
                 for v in 0..variants {
-                    let s = say(w, robot, v);
+                    let s = say(w, voice, v);
                     let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
                     assert!(s.len() > RATE as usize / 5, "{w}: too short");
                     assert!(s.iter().all(|x| x.is_finite()), "{w}: not finite");
-                    assert!(peak > 0.05 && peak <= 0.1401, "{w} robot={robot} v={v}: peak {peak}");
+                    assert!(peak > 0.05 && peak <= 0.1401, "{w} voice={voice:?} v={v}: peak {peak}");
                 }
             }
         }
-        assert!(say("no such feeling", false, 0).is_empty());
-        assert_ne!(say("hello", false, 1).len(), say("hello", false, 2).len());
+        assert!(say("no such feeling", Voice::Warm, 0).is_empty());
+        assert_ne!(say("hello", Voice::Warm, 1).len(), say("hello", Voice::Warm, 2).len());
     }
 }

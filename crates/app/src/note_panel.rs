@@ -251,6 +251,7 @@ impl NotePanel {
                     if let Some(removed) = n.delete(&note.id) {
                         self.rewrite = Default::default();
                         self.removed = Some((removed, now + 10.));
+                        ui.st.control_cue = Some("Eat");
                         self.note = None;
                         self.confirm = None;
                         ui.set_focus(id("note.find"));
@@ -444,6 +445,7 @@ impl NotePanel {
                 {
                     if let Some((restored, _)) = self.removed.take() {
                         n.restore(restored.clone());
+                        ui.st.control_cue = Some("Undo");
                         self.note = Some(restored);
                         *ui.edit_state(id("note.title")) = Default::default();
                         *ui.edit_state(id("note.body")) = Default::default();

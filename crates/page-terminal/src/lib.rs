@@ -414,15 +414,19 @@ impl TerminalPage {
     }
     fn empty(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
+        let lead = if cx.settings.notch_face && r.w >= 320. {
+            pixo_kit::companion::illustration(ui, cx, rect(r.x, r.y + 13., 54., 30.), "\u{E756}");
+            62.
+        } else { 2. };
         ui.cv.text(
             &t("Run a command"),
-            rect(r.x + 2., r.y + 7., r.w - 4., 20.),
+            rect(r.x + lead, r.y + 7., r.w - lead - 2., 20.),
             &th.title(14.).middle(),
         );
         ui.cv.text(
             &t("Your folder and variables carry over from one command to the next"),
-            rect(r.x + 2., r.y + 30., r.w - 4., 30.),
-            &th.text_dim(11.).wrap(),
+            rect(r.x + lead, r.y + 30., r.w - lead - 2., 30.),
+            &th.text_dim(11.).wrap().max_lines(2).line_height(14.).trim(),
         );
         let mut picks: Vec<&String> = Vec::new();
         for cmd in cx.settings.terminal_history.iter().rev() {

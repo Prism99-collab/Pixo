@@ -574,12 +574,22 @@ impl UsagePage {
             }
         }
         if all.is_empty() {
-            return empty(
-                ui,
-                cx,
-                r,
-                "No timed limits yet. Check Limits for sign-in details.",
-            );
+            let y = r.cy();
+            pixo_kit::companion::illustration(ui, cx, rect(r.cx() - 30., y - 55., 60., 32.), "\u{E9D9}");
+            ui.cv.text("No timed limits yet. Check Limits for sign-in details.",
+                rect(r.x + 10., y - 17., r.w - 20., 34.),
+                &th.text(12.).wrap().max_lines(2).middle().center().trim());
+            if capsule(ui, th, id("usage.open-limits"), rect(r.cx() - 55., y + 25., 110., 28.),
+                "Limits", Tone::Selected).clicked
+            {
+                self.tab = 0;
+                if self.wake.is_some() {
+                    limits::set_view(VIEWS[0]);
+                }
+                ui.st.control_cue = Some("Tab");
+                ui.animate();
+            }
+            return;
         }
         all.sort_by(|(a, x, _), (b, y, _)| {
             limits::risk(y, b.read_at, now).total_cmp(&limits::risk(x, a.read_at, now))

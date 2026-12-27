@@ -156,12 +156,16 @@ impl Form<'_, '_, '_> {
         }
         self.group(2, "Layout");
         if self.visible(2, "Closed shape") {
-            if self.choice(
-                "Closed shape",
-                &mut s.closed_style,
-                &["notch", "capsule", "line"],
-            ) {
-                s.island_look = s.closed_style == "capsule";
+            // Older profiles only saved the island toggle. Display the same
+            // shape as the live preview without rewriting the profile on open.
+            let mut shape = match s.closed_style.as_str() {
+                "notch" | "capsule" | "line" => s.closed_style.clone(),
+                _ if s.island_look => "capsule".into(),
+                _ => "notch".into(),
+            };
+            if self.choice("Closed shape", &mut shape, &["notch", "capsule", "line"]) {
+                s.island_look = shape == "capsule";
+                s.closed_style = shape;
             }
         }
         if self.visible(2, "Notch size") {
@@ -713,7 +717,7 @@ impl Form<'_, '_, '_> {
         if self.visible(9, "Download notifications") {
             self.toggle("Download notifications", "", &mut s.dl_notify);
         }
-        if self.visible(9, "Download entire playlists") {
+        if self.visible(9, "Download entire playlists") || self.visible(9, "Playlists on other sites") {
             self.toggle("Playlists on other sites", "YouTube playlists download in full. Video links save one video.", &mut s.dl_playlist);
         }
 

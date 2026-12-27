@@ -44,13 +44,14 @@ pub(super) fn background(ui: &mut Ui, th: &Theme, r: Rect, rail: f32) {
 // The preferences window has its own surface. The notch tooltip pass
 // cannot paint the hints registered by controls in this window.
 pub(super) fn hint(ui: &mut Ui, th: &Theme, window: Rect, rail: f32) {
-    let Some(tip) = ui.st.tip.as_ref() else { return };
+    let Some((tip, level)) = ui.visible_hint() else { return };
     let anchor = tip.anchor;
-    if !ui.contains_mouse(anchor) || ui.input.down[0] || ui.input.touch {
+    if !ui.contains_mouse(anchor) || ui.input.down[0] {
         return;
     }
+    let text = tip.text.clone();
     let st = th.text(12.).line_height(17.).wrap();
-    let size = ui.cv.measure(&tip.text, &st, (window.w - 40.).min(300.));
+    let size = ui.cv.measure(&text, &st, (window.w - 40.).min(300.));
     let w = size.w.ceil() + 21.;
     let h = size.h.ceil() + 13.;
     let (x, y) = if anchor.right() <= rail {
@@ -61,10 +62,13 @@ pub(super) fn hint(ui: &mut Ui, th: &Theme, window: Rect, rail: f32) {
     };
     let r = rect(x.round().clamp(8., (window.w - w - 8.).max(8.)),
                  y.round().clamp(8., (window.h - h - 8.).max(8.)), w, h);
-    let radius = if th.is_neon() { 0. } else { th.radius(7.) };
+    let radius = if th.is_neon() { 4. } else { th.radius(8.) };
+    if level < 1. { ui.animate(); }
+    ui.push_alpha(level);
     ui.cv.fill_rrect(r, radius, th.sheet);
     ui.cv.stroke_rrect(r, radius, th.sheet_edge, 1.);
-    ui.cv.text(&tip.text, r.inset_xy(10., 6.), &st);
+    ui.cv.text(&text, r.inset_xy(10., 6.), &st);
+    ui.pop();
 }
 
 #[derive(Default)]
@@ -355,7 +359,8 @@ impl Form<'_, '_, '_> {
             return;
         }
         if self.y != self.area.y {
-            self.y += 13.;
+            // Keep Mixer and its playback selectors on one standard-height page.
+            self.y += if page == 4 { 7. } else { 13. };
         }
         let b = rect(self.area.x + 16., self.y, self.area.w - 42., 27.);
         self.ui.cv.fill_rrect(rect(b.x - 10., b.y + 8., 3., 11.), 1.5, self.th.accent);
@@ -393,15 +398,17 @@ impl Form<'_, '_, '_> {
             self.label(b, name, "", width + 78.);
             (rect(b.right() - width - 76., b.cy() - 12., width, 24.), b)
         };
+        self.volume_tracks.push(self.ui.to_window(track));
         let width = track.w;
         let y = track.cy();
         let k = id(name);
         let res = self.ui.drag_interact(k, track);
         if res.hovered || res.held {
             self.ui.cursor(Cursor::Hand);
+            self.ui.tip(&res, track, &t("Drag, scroll or use the arrow keys. Home and End jump to the limits."));
         }
         let mut value = n;
-        if res.held || res.pressed {
+        if res.held || res.pressed || res.clicked {
             let f = ((self.ui.mouse().x - track.x - 6.) / (width - 12.)).clamp(0., 1.);
             value = (min + ((max - min) * f as f64 / step).round() * step).clamp(min, max);
             value = (value * 100.).round() / 100.;
@@ -411,13 +418,19 @@ impl Form<'_, '_, '_> {
         } else if self.ui.has_focus(k) && self.ui.input.pressed[0] {
             self.ui.set_focus(0);
         }
+        let wheel = self.slider_steps(k, track);
+        if wheel != 0 && !res.held && !res.pressed {
+            value = (((value + step * wheel as f64) * 100.).round() / 100.).clamp(min, max);
+        }
         let focused = self.ui.has_focus(k) && !self.menu.is_open() && self.ui.visible(track);
         if focused && !res.held {
-            for (vk, dir) in [(37, -1.), (39, 1.)] {
+            for (vk, dir) in [(37, -1.), (40, -1.), (39, 1.), (38, 1.)] {
                 while self.ui.take_key(vk, false, false) {
                     value = (((value + step * dir) * 100.).round() / 100.).clamp(min, max);
                 }
             }
+            if self.ui.take_key(36, false, false) { value = min; }
+            if self.ui.take_key(35, false, false) { value = max; }
         }
         let f = ((value - min) / (max - min)).clamp(0., 1.) as f32;
         let x = track.x + 6. + (width - 12.) * f;
@@ -447,8 +460,12 @@ impl Form<'_, '_, '_> {
                 format!("{value:.1} s")
             } else if duration {
                 format!("{value:.2} s")
-            } else if name.contains("(%)") {
+            } else if name.contains("(%)") || matches!(name, "Background blur" | "Background clarity") {
                 format!("{value:.0}%")
+            } else if matches!(name, "Custom notch width" | "Custom notch height" | "Line length" | "Line thickness" | "Island gap" | "Line gap") {
+                format!("{value} px")
+            } else if name == "Speaking rate" {
+                format!("{value:.2}×")
             } else {
                 ((value * 100.).round() / 100.).to_string()
             },
@@ -461,5 +478,24 @@ impl Form<'_, '_, '_> {
         } else {
             None
         }
+    }
+
+    // A touchpad can deliver several packets per detent. Keep each control's
+    // remainder separate and drop it immediately when direction changes.
+    pub(super) fn slider_steps(&mut self, key: pixo_ui::Id, track: Rect) -> i32 {
+        let delta = self.ui.wheel_over(track);
+        if delta == 0. || self.menu.is_open() || self.ui.st.active != 0 {
+            return 0;
+        }
+        let now = self.ui.st.time as f32;
+        let last = std::mem::replace(self.ui.keep(mix(key, 71), now), now);
+        let pending = self.ui.keep(mix(key, 72), 0_f32);
+        if now - last > 0.35 || pending.signum() != delta.signum() {
+            *pending = 0.;
+        }
+        *pending += (delta * 120.).round();
+        let steps = (*pending / 120.) as i32;
+        *pending %= 120.;
+        steps
     }
 }

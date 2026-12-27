@@ -58,6 +58,18 @@ pub fn circle_button(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, size
     circle_button_in(ui, th, id, r, glyph, size, th.ink)
 }
 
+// Centre on the shorter axis even when a toolbar gives an icon extra hit
+// width. A triangle's visual centre falls just behind its bounding centre.
+fn icon_box(r: Rect, glyph: &str, size: f32) -> (Rect, f32) {
+    let side = r.w.min(r.h).max(0.);
+    let size = size.min((side - 3.).max(side * 0.8));
+    let shift = match glyph {
+        "\u{E768}" | "\u{E724}" => size * 0.055, // Play, Send
+        _ => 0.,
+    };
+    (r.place(side, side, 0.5, 0.5).offset(shift, 0.), size)
+}
+
 pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, size: f32, color: Color) -> Response {
     let resp = ui.interact(id, r);
     if resp.clicked { ui.st.control_cue = Some("Tap"); }
@@ -68,9 +80,11 @@ pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, s
     let hover = ui.feedback(mix(id, 1), &resp, 0.6);
     ui.push_zoom(k, r.center());
     if hover > 0.01 {
-        ui.cv.fill_oval(r, Paint::glow(secondary(th).a(hover * 0.35)));
+        let side = r.w.min(r.h);
+        ui.cv.fill_oval(r.place(side, side, 0.5, 0.5), secondary(th).a(hover * 0.13));
     }
-    ui.cv.text(glyph, r, &TextStyle::icon(size, color));
+    let (bounds, size) = icon_box(r, glyph, size);
+    ui.cv.text(glyph, bounds, &TextStyle::icon(size, color));
     ui.pop();
     resp
 }
@@ -169,10 +183,12 @@ pub fn capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, label: &str, tone: Tone
     let (resp, k) = draw_capsule(ui, th, id, r, tone);
     ui.push_zoom(k, r.center());
     let color = capsule_ink(th, tone);
-    let mut st = th.text(11.5).color(color).center().middle().trim();
-    if tone != Tone::Plain {
-        st = st.medium();
-    }
+    let st = th.text(11.5).color(color).center().middle().trim();
+    let st = match tone {
+        Tone::Accent | Tone::Selected => st.semibold(),
+        Tone::Danger => st.medium(),
+        Tone::Plain => st,
+    };
     // Compact timer presets need enough space for two or three digits.
     let padding = ((r.w - 22.) * 0.5).clamp(1., 8.);
     ui.cv.text(label, r.inset_xy(padding, 0.0), &st);
@@ -215,7 +231,10 @@ pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Re
         }
         Tone::Danger => faded_surface(ui, r, th.c(crate::theme::sys::RED), 0.10 + active * 0.12, false),
         Tone::Plain => {
-            ui.cv.fill_rrect(r, control_radius(th, r), secondary(th).a(0.085 + active * 0.1));
+            // Quiet secondary actions at rest. Keep enough tint to identify
+            // a button, including when the user picks a near-black material.
+            let tint = secondary(th).mix(th.ink, 0.2);
+            ui.cv.fill_rrect(r, control_radius(th, r), tint.a(0.055 + active * 0.105));
         }
     }
     ui.pop();
@@ -313,7 +332,7 @@ impl TabStrip {
     fn paint(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32, above: bool) {
         let on = index == self.selected;
         let key = mix(self.key, 0x3800 + index as u64);
-        let level = ui.spring_fine(key, if on { 1. } else { 0. }, 0.16, 1.).clamp(0., 1.);
+        let level = ui.selection(key, if on { 1. } else { 0. }).clamp(0., 1.);
         let tile = cell.inset_xy(1.75, 1.5);
         if tile.w <= 0. || tile.h <= 0. { return; }
         tab_surface(ui, tile, tint, level, hover, self.neon);
@@ -342,11 +361,22 @@ fn tab_surface(ui: &mut Ui, tile: Rect, tint: Color, level: f32, hover: f32, neo
     let radius = (if neon { 5.5_f32 } else { 7. }).min(tile.h * 0.29);
     // Reserve each tab's hue for interaction. Idle tabs share one neutral surface.
     let color = Color::WHITE.mix(tint, level.max(hot));
-    let fill = 0.068 + hot * 0.07;
-    ui.cv.fill_rrect(tile, radius, color.a(fill + (0.185 - fill) * level));
-    let line = 0.16 * hot + 0.28 * level;
+    let fill = 0.061 + hot * 0.055;
+    ui.cv.fill_rrect(tile, radius, color.a(fill + (0.21 - fill) * level));
+    let line = 0.13 * hot + 0.38 * level;
     if line > 0.01 {
         ui.cv.stroke_rrect(tile.inset(0.5), (radius - 0.5).max(0.), tint.mix(Color::WHITE, 0.25).a(line), 1.);
+    }
+}
+
+#[test]
+fn icon_buttons_keep_optical_padding_in_tight_and_wide_rows() {
+    for r in [rect(0., 0., 16., 16.), rect(0., 0., 40., 20.)] {
+        let (bounds, size) = icon_box(r, "\u{E713}", 17.);
+        assert_eq!(bounds.center(), r.center());
+        assert!(size <= bounds.w - 3.);
+        let (play, _) = icon_box(r, "\u{E768}", size);
+        assert!(play.cx() > bounds.cx() && (play.cx() + size * 0.5) <= r.right());
     }
 }
 
@@ -367,8 +397,9 @@ fn tab_accents_follow_theme_and_keep_mono_neutral() {
 }
 
 fn segment_position(ui: &mut Ui, key: Id, response: f32, target: f32, limit: f32) -> f32 {
-    if ui.st.reduce_motion { ui.spring_snap(key, target); }
-    ui.spring_with(key, target, response, 1.).clamp(0., limit.max(0.))
+    // Track a fraction so wider rows settle just as quickly as compact ones.
+    if limit <= 0. { return 0.; }
+    ui.selection_with(key, target / limit, response).clamp(0., 1.) * limit
 }
 
 /// A row of choices in one track; the highlight slides to the chosen one. Returns the newly picked index.
@@ -389,14 +420,15 @@ pub fn segment(ui: &mut Ui, th: &Theme, id: Id, r: Rect, labels: &[&str], select
         let tint = tab_tint(th, i);
         strip.draw(ui, i, cell, tint, hover);
         let size = if w < 72.0 || r.h < 24.0 { 10.5 } else { 11.5 };
-        let mut st = th.text(size).center().middle().trim();
-        st.color = if on { th.ink } else { th.ink.mix(tint, hover * 0.14).fade(0.82 + hover * 0.18) };
-        if on {
-            st = st.semibold();
-        }
+        let st = th.text(size).center().middle().trim();
+        let st = if on {
+            st.semibold()
+        } else {
+            st.color(th.label.mix(th.ink, hover.clamp(0., 1.)))
+        };
         ui.cv.text(label, cell.inset_xy(4.0, 0.0).offset(0., -0.5), &st);
         if resp.clicked && !on {
-            ui.st.control_cue = Some("Pick");
+            ui.st.control_cue = Some("Tab");
             picked = Some(i);
             ui.animate();
         }
@@ -441,7 +473,7 @@ pub fn wheel_selection(ui: &mut Ui, key: Id, r: Rect, count: usize, selected: us
     if next == selected {
         return None;
     }
-    ui.st.control_cue = Some("Pick");
+    ui.st.control_cue = Some("Tab");
     ui.animate();
     Some(next)
 }
@@ -527,9 +559,11 @@ pub fn field(ui: &mut Ui, th: &Theme, id: Id, r: Rect, text: &mut String, placeh
         ]));
     }
     let mut style = EditStyle::new(th.text(12.5)).placeholder(placeholder);
-    style.placeholder_color = th.faint;
-    style.selection = th.accent.a(0.4);
-    style.caret = th.accent.mix(th.ink, 0.3);
+    style.placeholder_color = th.faint.mix(th.dim, 0.48);
+    // A custom nearly black accent should still leave a visible caret.
+    let accent = th.accent.mix(th.ink, (0.64 - th.accent.luma()).max(0.18));
+    style.selection = accent.a(0.32);
+    style.caret = accent;
     ui.edit(id, r.inset_xy(10.0, 0.0), text, &style)
 }
 
@@ -549,7 +583,7 @@ pub fn switch_row(ui: &mut Ui, th: &Theme, id: Id, r: Rect, label: &str, note: &
 
 /// A section's small heading inside a page.
 pub fn heading(ui: &mut Ui, th: &Theme, r: Rect, text: &str) {
-    let mut st = th.text_dim(11.0).medium().middle().trim();
+    let mut st = th.title(11.0).color(th.label).middle().trim();
     if th.is_neon() {
         st.color = NEON_YELLOW;
         st.align = Align::Left;
@@ -564,6 +598,7 @@ fn segment_stays_in_track_and_reduced_motion_stops_it_immediately() {
     let surface = gfx.offscreen(240, 36, 1.).unwrap();
     let mut input = pixo_ui::Input::default();
     let mut st = pixo_ui::UiState::default();
+    let mut last_center = 0.;
     for frame in 0..40 {
         st.reduce_motion = frame == 39;
         let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 / 60.);
@@ -580,8 +615,10 @@ fn segment_stays_in_track_and_reduced_motion_stops_it_immediately() {
                 assert!(!ui.st.animating);
             }
             1 => assert!(center > 48. && center < tile.cx() && w > 72. * 0.36),
+            3 => assert!(center < last_center, "marker must reverse immediately"),
             _ => {}
         }
+        last_center = center;
         surface.end(&gfx, ui.end()).unwrap();
     }
 }

@@ -70,6 +70,8 @@ pub struct Reactions {
     chat: Option<ChatStyle>,
     input_gaze: Option<f32>,
     searching: bool,
+    file_scan: Option<f64>,
+    drag: Option<(f32, f32)>,
     speech: Option<f32>,
     arrival: Option<arrival::Arrival>,
 }
@@ -97,12 +99,28 @@ impl Reactions {
         self.input_gaze = (chars > 0).then_some((chars.min(40) as f32 / 40. - 0.5) * 0.68);
         self.searching = searching;
     }
+    pub fn file_search(&mut self, pending: bool, now: f64) {
+        if pending {
+            self.file_scan.get_or_insert(now);
+        } else {
+            self.file_scan = None;
+        }
+    }
+
+    // OLE owns mouse input during a drag. Use the shell's position sample,
+    // leaving the actual mouse and all hit targets untouched.
+    pub fn drag_target(&mut self, point: Option<(f32, f32)>) -> bool {
+        let changed = self.drag != point;
+        self.drag = point;
+        changed
+    }
+
     pub fn speech_level(&mut self, level: Option<f32>) {
         self.speech = level.map(|v| v.clamp(0., 1.));
     }
     pub fn outcome_error(&mut self, now: f64) {
         if self.awaiting {
-            self.react("Oops", now);
+            self.react("Sad", now);
             self.awaiting = false;
         }
     }
@@ -143,6 +161,9 @@ impl Reactions {
         self.last_text = Some(now);
         if text.len() > previous && text.ends_with(['?', '？', '؟']) {
             self.active = Some(("curious", now, 0.8));
+            if self.chat.is_some() && !text.get(..previous).unwrap_or_default().ends_with(['?', '？', '؟']) {
+                self.say("curious", now);
+            }
         } else if text.len() > previous && text.ends_with(['!', '！']) {
             self.react("Excited", now);
         } else if text.is_empty() && previous > 2 {
@@ -174,6 +195,9 @@ impl Reactions {
         self.searching = false;
         if listening && !self.listening {
             self.react("Listen", now);
+        } else if !listening && self.listening {
+            // Never play a cue into the open microphone.
+            self.say("listen", now);
         }
         self.listening = listening;
         self.thinking = !listening;
@@ -221,9 +245,9 @@ impl Reactions {
 
     pub fn react(&mut self, cue: &'static str, now: f64) {
         // Don't cut a voiced expression short when the pointer or wheel moves.
-        if matches!(cue, "Scroll" | "Pick" | "Tap" | "Press")
+        if matches!(cue, "Scroll" | "Page" | "Tab" | "Pick" | "Tap" | "Press")
             && self.active.is_some_and(|(word, start, duration)| {
-                matches!(word, "poke" | "dizzy" | "done" | "wave" | "love" | "proud" | "overload" | "tired")
+                matches!(word, "poke" | "dizzy" | "done" | "wave" | "love" | "proud" | "overload" | "concerned" | "satisfied" | "confused" | "tired")
                     && (0.0..duration).contains(&(now - start))
             })
         {
@@ -231,12 +255,15 @@ impl Reactions {
         }
         let (word, duration) = match cue {
             "hello" => ("hello", 1.65),
-            "Pick" | "Tap" | "Press" | "Unpin" | "Open" => ("nod", 0.55),
+            "Page" | "Tab" | "Undo" | "Pick" | "Tap" | "Press" | "Unpin" | "Open" => ("nod", 0.55),
             "On" | "Copy" => ("wink", 0.8),
             "Pin" | "Love" => ("love", 1.25),
             "Done" | "Timer" => ("proud", 1.4),
             "Nothing" | "Curious" => ("curious", 1.6),
-            "Oops" => ("sad", 1.5),
+            "Sad" => ("sad", 1.5),
+            "Oops" => ("confused", 1.45),
+            "Strain" => ("concerned", 2.2),
+            "Cleaned" => ("satisfied", 1.4),
             "Happy" => ("happy", 1.2),
             "Complete" => ("done", 1.),
             "Wave" => ("wave", 2.2),
@@ -264,10 +291,18 @@ impl Reactions {
         self.active = Some((word, now, duration));
     }
     fn expression(&self, now: f64) -> (&'static str, f32) {
+        if self.drag.is_some() { return ("tracking", 0.); }
         if let Some((word, start, duration)) = self.active {
             let u = (now - start) / duration;
             if (0.0..1.).contains(&u) {
                 return (word, u as f32);
+            }
+        }
+        if let Some(start) = self.file_scan {
+            // Bound animation even if a slow drive stops replying.
+            let elapsed = now - start;
+            if (0.0..3.).contains(&elapsed) {
+                return ("scan", (elapsed / 3.) as f32);
             }
         }
         (
@@ -328,7 +363,7 @@ pub fn draw(
     } else {
         u
     };
-    if !reduced && (matches!(mood, "talk" | "listen" | "think") || state.searching) {
+    if !reduced && (matches!(mood, "talk" | "listen" | "think" | "scan") || state.searching) {
         ui.wake_in(1. / 30.);
     }
     let a = u * std::f32::consts::TAU;
@@ -360,6 +395,10 @@ pub fn draw(
     };
     let gaze = if reduced {
         0.
+    } else if let Some((x, _)) = state.drag {
+        ((x - ui.to_window(body).cx()) / 82.).clamp(-1., 1.) * 0.43
+    } else if mood == "scan" {
+        (u * std::f32::consts::TAU * 2.5).sin() * 0.38
     } else if state.searching && mood == "think" {
         (time.rem_euclid(1.8) as f32 * std::f32::consts::TAU / 1.8).sin() * 0.32
     } else if let Some(x) = state.input_gaze {
@@ -384,7 +423,10 @@ pub fn draw(
     } else {
         ui.spring_with(yaw_key, gaze, 0.24, 0.88)
     };
-    let pitch = if state.chat.is_some() && !reduced {
+    let pitch = if let Some((_, y)) = state.drag.filter(|_| !reduced) {
+        let target = ((y - ui.to_window(body).cy()) / 32.).clamp(-1., 1.);
+        ui.spring_fine(id("face.drag.pitch"), target * 1.25, 0.18, 0.95)
+    } else if state.chat.is_some() && !reduced {
         let target = if state.input_gaze.is_some() {
             -0.85
         } else if ui.input.mouse_in && matches!(mood, "idle" | "smile" | "curious" | "listen") {
@@ -465,6 +507,10 @@ pub fn draw(
             "spin" => 360. * u * u * (3. - 2. * u),
             "curious" => 18. * pulse,
             "sad" => -11. * pulse,
+            "confused" => 12. * pulse,
+            "concerned" => -5. * pulse,
+            "satisfied" => -4. * (a * 1.5).sin() * pulse,
+            "scan" => yaw * 13.,
             "poke" => squeeze * 10.,
             _ => 0.,
         }
@@ -554,6 +600,34 @@ mod tests {
     }
 
     #[test]
+    fn event_faces_are_bounded_and_never_speak_over_action_sounds() {
+        let mut face = Reactions::default();
+        for (cue, expected) in [
+            ("Done", "proud"), ("Strain", "concerned"),
+            ("Cleaned", "satisfied"), ("Oops", "confused"),
+        ] {
+            face.react(cue, 1.);
+            face.react("Scroll", 1.1);
+            assert_eq!(face.expression(1.2).0, expected);
+            assert_eq!(face.expression(4.).0, "idle");
+            assert!(face.heard.is_none());
+        }
+        face.file_search(true, 5.);
+        assert_eq!(face.expression(5.1).0, "scan");
+        assert!(face.drag_target(Some((100., 23.))));
+        assert!(!face.drag_target(Some((100., 23.))));
+        assert_eq!(face.expression(5.2).0, "tracking");
+        face.drag_target(None);
+        face.file_search(true, 7.);
+        assert_eq!(face.expression(8.1).0, "idle");
+        face.file_search(false, 9.);
+        face.file_search(true, 10.);
+        assert_eq!(face.expression(10.2).0, "scan");
+        face.file_search(false, 10.3);
+        assert_eq!(face.expression(10.3).0, "idle");
+    }
+
+    #[test]
     fn wheel_does_not_replace_completion_while_speaking() {
         let mut face = Reactions::default();
         face.typed(2, "Hi!", 0.);
@@ -585,6 +659,10 @@ mod tests {
         assert_eq!(face.expression(6.5).0, "talk");
         face.listening(true, 7.);
         assert_eq!(face.expression(8.).0, "listen");
+        assert_eq!(face.heard, Some(5.));
+        face.listening(false, 8.);
+        face.listening(false, 9.);
+        assert_eq!(face.heard, Some(8.));
     }
 
     #[test]
@@ -621,6 +699,10 @@ mod tests {
         let (idle, animating, wake) = render("", 0.5, false);
         assert!(!animating && wake.is_some_and(|w| w > 1.));
         assert_ne!(idle, render("Love", 0.5, false).0);
+        for cue in ["Cleaned", "Strain", "Done", "Oops"] {
+            assert_ne!(idle, render(cue, 0.5, false).0);
+            assert_eq!(render(cue, 0.3, true).0, render(cue, 0.6, true).0);
+        }
         assert_ne!(render("Wave", 0.44, false).0, render("Wave", 0.67, false).0);
         assert_eq!(render("Wave", 0.44, true).0, render("Wave", 0.67, true).0);
     }

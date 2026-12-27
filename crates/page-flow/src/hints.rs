@@ -91,23 +91,22 @@ pub(super) fn link(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, text: &str) ->
     resp.clicked
 }
 
-fn intro(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, title: &str, text: &str) {
-    let center = rect(r.cx() - 16., r.y + 32., 32., 32.);
-    let c = visual::accent(th);
-    ui.cv.fill_oval(center, c.a(0.10));
-    visual::mark(ui, center, glyph, c, 17.);
+fn intro(ui: &mut Ui, cx: &Cx, r: Rect, glyph: &str, title: &str, text: &str) {
+    let th = cx.th;
+    let center = rect(r.cx() - 29., r.y + 34., 58., 30.);
+    pixo_kit::companion::illustration(ui, cx, center, glyph);
     ui.cv.text(
         &t(title),
         rect(r.x, r.y + 68., r.w, 23.),
         &th.title(14.).middle().center().trim(),
     );
     let description = t(text);
-    let body = rect(r.x + 10., r.y + 94., r.w - 20., 46.);
+    let body = rect(r.x + 10., r.y + 92., r.w - 20., (r.h - 140.).clamp(0., 46.));
     let style = th
         .text(11.5)
         .color(th.dim.mix(th.ink, 0.3))
         .wrap()
-        .line_height(15.)
+        .line_height(14.)
         .max_lines(3)
         .trim()
         .center();
@@ -157,7 +156,7 @@ impl FlowPage {
                 "Open a document, PDF or code file. Right-click its row to move it to a project.",
             )
         };
-        intro(ui, th, r, glyph, title, text);
+        intro(ui, cx, r, glyph, title, text);
         let row = |i| slot(r, i, 2);
         if projects {
             if link(ui, th, row(0), "\u{E710}", "Create a project") {
@@ -235,7 +234,7 @@ impl FlowPage {
             } else {
                 ("\u{E7F4}","Nothing here yet","Notifications and Pixo alerts are stored locally. Choose which alerts appear in Settings.")
             };
-            intro(ui, th, r, glyph, title, text);
+            intro(ui, cx, r, glyph, title, text);
         }
         let triple = empty && !searching;
         let count = if triple { 3 } else { 2 };

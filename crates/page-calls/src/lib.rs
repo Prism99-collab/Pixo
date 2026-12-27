@@ -1261,15 +1261,22 @@ impl CallsPage {
             Sheet::Chat => self.chat_body(ui, cx, x, y),
             Sheet::Recent => {
                 if !cx.settings.call_history || self.history.as_ref().is_none_or(Vec::is_empty) {
+                    pixo_kit::companion::illustration(ui, cx, rect(x + 171., y + 14., 62., 33.), "\u{E717}");
                     ui.cv.text(
                         &t(if cx.settings.call_history {
                             "No recent calls"
                         } else {
                             "Call history is off"
                         }),
-                        rect(x, y + 42., 404., 32.),
-                        &th.text_dim(13.).middle(),
+                        rect(x, y + 50., 404., 24.),
+                        &th.title(13.).center().middle(),
                     );
+                    if !cx.settings.call_history
+                        && capsule(ui, th, id("calls.history.settings"),
+                            rect(x + 124., y + 82., 156., 28.), &t("Settings"), Tone::Selected).clicked
+                    {
+                        cx.cmds.push(Cmd::OpenPrefs("Calls".into()));
+                    }
                     return;
                 }
                 let h = self.history.as_mut().unwrap();

@@ -1,6 +1,7 @@
 //! What every page of the notch is built from: the themes and the controls drawn in them.
 
 pub mod controls;
+pub mod companion;
 pub mod page;
 pub mod theme;
 pub mod widgets;

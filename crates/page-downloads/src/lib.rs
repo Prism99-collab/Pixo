@@ -409,6 +409,7 @@ impl DownloadsPage {
             if hit.clicked {
                 if let Some(g) = &self.grab {
                     g.clear();
+                    ui.st.control_cue = Some("Clear");
                 }
                 self.clipboard = None;
             }

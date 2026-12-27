@@ -137,6 +137,8 @@ impl Form<'_, '_, '_> {
             ("New chat or note", "Ctrl + N"),
             ("Restore a layout in Desks", "Ctrl + 1 / 2 / 3"),
             ("Find a preference", "Ctrl + F"),
+            ("Save preferences", "Ctrl + S"),
+            ("Undo / Redo", "Ctrl + Z / Ctrl + Y"),
             ("Change page", "Shift + wheel"),
             ("Return or close", "Esc"),
         ] {

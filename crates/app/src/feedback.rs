@@ -10,6 +10,7 @@ pub fn config(s: &Settings) -> SoundConfig {
         kit: s.sound_kit.clone(),
         face_voice: s.face_voice.clone(),
         ui_volume: volume(s.ui_volume),
+        motion_volume: s.motion_volume.clamp(0, 100) as u32,
         face_volume: volume(s.face_volume),
         typing_volume: volume(s.typing_volume),
         sounds_off: s.sounds_off.clone(),

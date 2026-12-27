@@ -334,11 +334,15 @@ impl DesksPage {
                         ["Keep positions", "Share space", "Focus on one"][col],
                     )
                 } else {
-                    ui.cv.text(
-                        "\u{E710}",
-                        preview_area,
-                        &th.icon(19.).color(accent).center().middle(),
-                    );
+                    if empty && cx.settings.notch_face {
+                        pixo_kit::companion::illustration(ui, cx, preview_area, "\u{E710}");
+                    } else {
+                        ui.cv.text(
+                            "\u{E710}",
+                            preview_area,
+                            &th.icon(19.).color(accent).center().middle(),
+                        );
+                    }
                     ("New layout", "Save current")
                 };
                 ui.cv

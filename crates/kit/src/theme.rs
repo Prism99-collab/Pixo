@@ -297,14 +297,31 @@ fn flat(c: Color) -> Paint {
     Paint::Solid(c)
 }
 
-// Compare black and white text against the actual sRGB fill in linear light.
-// Their contrast ratios cross when (luminance + 0.05)^2 = 0.0525.
-fn accent_ink(fill: Color) -> Color {
+fn luminance(fill: Color) -> f32 {
     let linear = |v: f32| {
         if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
     };
-    let y = 0.2126 * linear(fill.r) + 0.7152 * linear(fill.g) + 0.0722 * linear(fill.b);
+    0.2126 * linear(fill.r) + 0.7152 * linear(fill.g) + 0.0722 * linear(fill.b)
+}
+
+// Black and white text have equal contrast when (luminance + 0.05)^2 = 0.0525.
+fn accent_ink(fill: Color) -> Color {
+    let y = luminance(fill);
     if (y + 0.05).powi(2) > 0.0525 { Color::BLACK } else { Color::WHITE }
+}
+
+// The body is always dark. Keep user colours as close as possible to the
+// original, accounting for translucent ink blending with the surface.
+fn readable_on(ink: Color, surface: Color, ratio: f32) -> Color {
+    let minimum = ratio * (luminance(surface) + 0.05) - 0.05;
+    let visible = |c: Color| luminance(surface.mix(c, c.a)) >= minimum;
+    if visible(ink) { return ink; }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..6 {
+        let mid = (lo + hi) * 0.5;
+        if visible(ink.mix(Color::WHITE, mid)) { hi = mid; } else { lo = mid; }
+    }
+    ink.mix(Color::WHITE, hi)
 }
 
 impl Theme {
@@ -617,12 +634,19 @@ impl Theme {
             t.rim = c;
         }
         if let Some(c) = pick(&s.color_clock) {
-            t.clock = c;
+            t.clock = readable_on(c, t.top, 4.5);
         }
+        // Pull helper text back a little from titles. On brighter custom
+        // panels, raise the contrast only for inks that need it.
+        t.dim = t.dim.fade(0.93);
         if let Some(c) = pick(&s.color_panel).filter(|_| t.key != "mono") {
             // your colour as the same material: kept dark so text stays readable
             let dark = |k: f32| Color::rgba(c.r * k, c.g * k, c.b * k, 1.0);
-            t.body = v(&[stop(0.0, t.top), stop(0.5, dark(0.55 * 0.35)), stop(1.0, dark(0.35))]);
+            let bottom = dark(0.35);
+            t.body = v(&[stop(0.0, t.top), stop(0.5, dark(0.55 * 0.35)), stop(1.0, bottom)]);
+            t.dim = readable_on(t.dim, bottom, 4.5);
+            t.label = readable_on(t.label, bottom, 4.5);
+            t.faint = readable_on(t.faint, bottom, 3.0);
         }
         t
     }
@@ -684,9 +708,10 @@ impl Theme {
         TextStyle::new(size, self.faint).font(self.font_body)
     }
 
-    /// A title: the display face, semibold.
+    /// Keep small titles compact. Reserve bold for larger page headings.
     pub fn title(&self, size: f32) -> TextStyle {
-        TextStyle::new(size, self.ink).font(self.font_display).semibold()
+        let style = TextStyle::new(size, self.ink).font(self.font_display);
+        if size >= 16. { style.bold() } else { style.semibold() }
     }
 
     /// Numbers that change in place (a clock, a meter): display face, fixed-width digits.
@@ -703,6 +728,33 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_surfaces_keep_secondary_text_and_clock_legible() {
+        let contrast = |ink: Color, panel: Color| {
+            (luminance(panel.mix(ink, ink.a)) + 0.05) / (luminance(panel) + 0.05)
+        };
+        for key in ORDER {
+            for panel in ["#FFFFFF", "#DEFF00", "#000018", "#0044AA"] {
+                let s = Settings {
+                    theme: key.into(), neon: key == "neon",
+                    color_panel: Some(panel.into()), color_clock: Some("#060606".into()),
+                    ..Default::default()
+                };
+                let th = Theme::from_settings(&s, 12);
+                let bottom = match &th.body {
+                    Paint::Solid(color) => *color,
+                    Paint::Linear { stops, .. } => stops.last().unwrap().color,
+                    _ => unreachable!(),
+                };
+                assert!(contrast(th.clock, th.top) >= 4.5, "{key} clock");
+                assert!(contrast(th.dim, bottom) >= 4.5, "{key} dim on {panel}");
+                assert!(contrast(th.label, bottom) >= 4.5, "{key} label on {panel}");
+                assert!(contrast(th.faint, bottom) >= 3., "{key} icons on {panel}");
+            }
+        }
+        assert_eq!(readable_on(NEON_YELLOW, NEON_NIGHT, 4.5), NEON_YELLOW);
+    }
 
     #[test]
     fn custom_button_text_uses_the_higher_contrast_color() {

@@ -102,17 +102,9 @@ impl Form<'_, '_, '_> {
             let pos = ((self.ui.mouse().x - start) / length).clamp(0., 1.);
             next = (pos * limit as f32).round() as i32;
         }
-        let wheel = self.ui.wheel_over(track);
-        if wheel != 0. && !res.held {
-            let now = self.ui.st.time as f32;
-            let last = std::mem::replace(self.ui.keep(mix(k, 71), now), now);
-            let pending = self.ui.keep(mix(k, 72), 0.);
-            if now - last > 0.35 || pending.signum() != wheel.signum() {
-                *pending = 0.;
-            }
-            *pending += (wheel * 120.).round();
-            next = volume_step(next, limit, (*pending / 120.) as i32);
-            *pending %= 120.;
+        let steps = self.slider_steps(k, track);
+        if steps != 0 && !res.held {
+            next = volume_step(next, limit, steps);
         }
         let center = self.ui.to_window(track).cy();
         let focus = self.ui.has_focus(k) && center >= self.area.y && center < self.area.bottom();
@@ -123,7 +115,7 @@ impl Form<'_, '_, '_> {
                 }
             }
         }
-        if next != *level && (res.held || res.pressed || res.released || wheel != 0. || focus) {
+        if next != *level && (res.held || res.pressed || res.released || steps != 0 || focus) {
             *level = next;
             self.changed = true;
             self.ui.animate();
@@ -169,6 +161,23 @@ impl Form<'_, '_, '_> {
         if self.page != 4 && self.query.is_empty() {
             return;
         }
+        let searching = !self.query.is_empty();
+        let tab = *self.ui.keep(id("prefs.sounds.tab"), 0.) as usize;
+        if searching || tab == 0 {
+            self.mixer(s);
+        }
+        if searching || tab == 1 {
+            self.action_sounds(s);
+        }
+        if searching || tab == 2 {
+            self.face_sounds(s);
+        }
+        if searching || tab == 3 {
+            self.alert_sounds(s);
+        }
+    }
+
+    fn mixer(&mut self, s: &mut Settings) {
         self.group(4, "Volume mixer");
         if self.query.is_empty() {
             let narrow = self.area.w < 600.;
@@ -233,7 +242,7 @@ impl Form<'_, '_, '_> {
         if let Some(key) = preview {
             self.audition(s, key);
         }
-        self.group(4, "Interface");
+        self.group(4, "Playback");
         if self.visible(4, "Interface sounds") {
             self.toggle(
                 "Interface sounds",
@@ -241,27 +250,83 @@ impl Form<'_, '_, '_> {
                 &mut s.ui_sounds,
             );
         }
-        if self.visible(4, "Sound pack") {
-            if self.choice(
-                "Sound pack",
-                &mut s.sound_kit,
-                &["theme", "soft", "warm", "synth"],
+        if self.visible(4, "Typing sounds") {
+            self.toggle("Typing sounds", "Key clicks in Pixo", &mut s.typing_sounds);
+        }
+        if self.visible(4, "Face sounds") {
+            self.toggle("Face sounds", "Greetings and reactions", &mut s.face_sounds);
+        }
+        if self.query.is_empty() {
+            self.pack(s);
+            self.voice(s);
+        }
+    }
+
+    fn pack(&mut self, s: &mut Settings) {
+        if self.choice(
+            "Sound pack",
+            &mut s.sound_kit,
+            &["theme", "soft", "warm", "synth", "ripple"],
+        ) {
+            self.audition(s, "Tap");
+        }
+    }
+
+    fn voice(&mut self, s: &mut Settings) {
+        if self.choice(
+            "Face voice",
+            &mut s.face_voice,
+            &["look", "warm", "robot", "pip", "velvet"],
+        ) {
+            self.audition(s, "face:hello");
+        }
+    }
+
+    fn action_sounds(&mut self, s: &mut Settings) {
+        if self.visible(4, "Sound pack") || self.visible(4, "Sound pack Ripple Soft Synth Warm Theme") {
+            self.pack(s);
+        }
+        if self.visible(4, "Motion volume") || self.visible(4, "Scroll volume") {
+            if self.volume(
+                "Motion volume (%)",
+                &mut s.motion_volume,
+                100,
+                !s.ui_sounds,
+                true,
             ) {
-                self.audition(s, "Pick");
+                self.audition(s, "Page");
             }
         }
-        if self.visible(4, "Typing sounds") {
-            self.toggle("Typing sounds", "", &mut s.typing_sounds);
+        if self.query.is_empty() {
+            self.info(
+                "Relative to interface volume",
+                "Affects pages, tabs, scrolling and the wheel.",
+            );
         }
-        self.group(4, "Face");
-        if self.visible(4, "Face sounds") {
-            self.toggle("Face sounds", "", &mut s.face_sounds);
+        self.tuning(s, false);
+        self.group(4, "Typing");
+        self.cue(s, "Typing", "Typing pitch", "Keyboard feedback", false);
+    }
+
+    fn face_sounds(&mut self, s: &mut Settings) {
+        if self.visible(4, "Face voice") || self.visible(4, "Face voice Pip Velvet Warm Robot") {
+            self.voice(s);
         }
-        if self.visible(4, "Face voice") {
-            if self.choice("Face voice", &mut s.face_voice, &["look", "warm", "robot"]) {
+        if self.query.is_empty() {
+            self.toggle("Face sounds", "Greetings and reactions", &mut s.face_sounds);
+            if self.volume("Face volume (%)", &mut s.face_volume, 200, !s.face_sounds, true) {
                 self.audition(s, "face:hello");
             }
+            self.toggle(
+                "Chat face sounds",
+                "Allow reactions in Ask Pixo when face sounds are on.",
+                &mut s.ai_face_sounds,
+            );
         }
+        self.tuning(s, true);
+    }
+
+    fn alert_sounds(&mut self, s: &mut Settings) {
         self.group(4, "Notifications");
         if self.visible(4, "Notification sound") {
             if self.choice(
@@ -275,6 +340,11 @@ impl Form<'_, '_, '_> {
             }
         }
 
+        if self.query.is_empty()
+            && self.volume("Notification volume (%)", &mut s.alert_volume, 100, s.alert_sound == "none", true)
+        {
+            self.audition(s, "Alert");
+        }
         if self.visible(4, "Use one duration") || self.visible(4, "Notification alert duration") {
             self.toggle(
                 "Use one duration",
@@ -295,20 +365,51 @@ impl Form<'_, '_, '_> {
             }
         }
 
-        self.group(4, "Tuning · ±12 semitones");
-        if self.page == 4 && self.query.is_empty() {
-            self.info("Preview a sound", "Use − and + to tune it. Click the number to reset. Play also works for muted cues.");
-        }
         self.cue(s, "Alert", "Alert pitch", "Messages and reminders", false);
-        self.cue(s, "Typing", "Typing pitch", "Keyboard feedback", false);
-        for (title, list) in [
-            ("Interface cues", pixo_sound::names()),
-            ("Face reactions", pixo_sound::face_names()),
-        ] {
-            self.group(4, title);
-            for sound in list {
-                self.cue(s, sound.key, sound.label, sound.desc, true);
+    }
+
+    fn tuning(&mut self, s: &mut Settings, face: bool) {
+        let sounds = if face {
+            pixo_sound::face_names()
+        } else {
+            pixo_sound::names()
+        };
+        if self.query.is_empty() {
+            let group = if face {
+                "Face reactions"
+            } else {
+                "Interface cues"
+            };
+            self.group(4, group);
+            let count = sounds
+                .iter()
+                .filter(|n| !s.sounds_off.iter().any(|key| key == n.key))
+                .count();
+            let action = if count == 0 { "Enable all" } else { "Mute all" };
+            if self.action(
+                &format!("{count} / {} {}", sounds.len(), t("enabled")),
+                "Play to preview. Click the pitch to reset it.",
+                action,
+            ) {
+                s.sounds_off
+                    .retain(|key| !sounds.iter().any(|n| n.key == key));
+                if count > 0 {
+                    s.sounds_off.extend(sounds.iter().map(|n| n.key.to_owned()));
+                }
+                self.changed = true;
+                self.ui.st.control_cue = None;
             }
+        }
+        for sound in sounds {
+            self.cue(s, sound.key, sound.label, sound.desc, true);
+        }
+        if self.query.is_empty()
+            && sounds.iter().any(|n| s.sound_pitch.contains_key(n.key))
+            && self.action("Reset pitch", "Keep volumes and muted sounds.", "Reset")
+        {
+            s.sound_pitch
+                .retain(|key, _| !sounds.iter().any(|n| n.key == key));
+            self.changed = true;
         }
     }
 
@@ -322,7 +423,7 @@ impl Form<'_, '_, '_> {
             return;
         }
         let b = self.next();
-        self.label(b, label, desc, 210.);
+        self.label(b, label, desc, if mute { 210. } else { 166. });
         let k = mix(id("cue"), id(key));
         let pitch = s
             .sound_pitch
@@ -330,6 +431,7 @@ impl Form<'_, '_, '_> {
             .copied()
             .unwrap_or_default()
             .clamp(-12, 12);
+        let b = if mute { b } else { b.offset(44., 0.) };
         let mut preview = false;
         for (i, offset, delta, caption) in [(2, 202., -1, "−"), (3, 170., 0, ""), (4, 132., 1, "+")]
         {
@@ -392,6 +494,37 @@ impl Form<'_, '_, '_> {
                     s.sounds_off.push(key.into());
                 }
                 self.changed = true;
+            }
+        }
+    }
+}
+
+#[test]
+fn sound_sections_preserve_custom_choices() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    for width in [560, 906] {
+        let off = g.offscreen(width, 710, 1.).unwrap();
+        for tab in 0..4 {
+            let mut panel = Panel::default();
+            panel.select("Sounds");
+            let mut s = Settings {
+                sound_kit: "ripple".into(),
+                face_voice: "velvet".into(),
+                motion_volume: 42,
+                sounds_off: vec!["Tab".into(), "face:poke".into()],
+                ..Default::default()
+            };
+            let before = s.clone();
+            let mut input = pixo_ui::Input::default();
+            let mut state = pixo_ui::UiState::default();
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, 0.);
+            *ui.keep(id("prefs.sounds.tab"), 0.) = tab as f32;
+            assert!(!panel.draw(&mut ui, &mut s, width as f32, 710., false));
+            off.end(&g, ui.end()).unwrap();
+            assert_eq!(s, before);
+            if let Some(dir) = std::env::var_os("PIXO_SFX_RENDER") {
+                off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("sound-{width}-{tab}.png"))).unwrap();
             }
         }
     }

@@ -9,6 +9,8 @@ use crate::shape::{self, Bend, ClosedStyle, Mode, Shape, Sizes};
 
 use crate::island::Style as Island;
 
+mod navigation;
+
 const STATUS_H: f32 = 34.0;
 
 #[derive(Default)]
@@ -976,7 +978,10 @@ impl View {
         }
         // ── the pages: the one in view and, while they slide, its neighbour
         let starting = self.page_progress.value == 0. && self.page_progress.velocity == 0.;
-        if !self.page_progress.step_fine(pixo_ui::ui::interaction_delta(ui.st.dt, starting)) {
+        if ui.st.reduce_motion {
+            // A wheel event can select a page after the frame's initial snap.
+            self.page_progress.snap(1.);
+        } else if !self.page_progress.step_fine(pixo_ui::ui::interaction_delta(ui.st.dt, starting)) {
             ui.animate();
         }
         ui.push_clip(pager);
@@ -1024,13 +1029,18 @@ impl View {
             let width = ui.cv.measure(title, &style, f32::INFINITY).w;
             let left = start + if used>0. {used} else {dw} + 4.;
             let right = status.right() - right_w - 4.;
-            if self.settings.notch_face && self.notice.is_none() && right-left >= width+28. {
+            if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+28. {
                 let center = (room.cx()-width*0.5-15.).clamp(left+13.,(right-width-15.).max(left+13.));
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
                 let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
                 self.face.interact(ui,&hit);
                 let hat=crate::outfit::current(&self.settings.face_outfit,now.month,now.day);
-                crate::face::draw(ui,&self.th,slot,false,0.,hat,&self.face);
+                let current = &self.pages[self.page];
+                self.face.file_search(self.page == pages::SEARCH && current.file_search_pending(), ui.st.time);
+                let playing = self.page == pages::MUSIC && self.settings.animated_visualizer
+                    && self.live.song.as_ref().is_some_and(|s| s.playing);
+                let beat = if playing { current.music_beat() } else { 0. };
+                crate::face::draw(ui, &self.th, slot, playing, beat, hat, &self.face);
                 ui.cv.text(title,rect(center+14.,room.y,width+1.,room.h),&style);
             } else {
                 // Prefer a shifted title to a zero-width slot beside the quick controls.
@@ -1090,12 +1100,11 @@ impl View {
         {
             let index = selected.unwrap_or(n - 1);
             let end = index as f32;
-            // Retarget from the painted position without carrying velocity through a reversal.
-            let pos = ui.tween(id("bar.position"), end, 0.16, Ease::OutCubic).clamp(0., (n - 1) as f32);
+            let pos = ui.selection(id("bar.position"), end).clamp(0., (n - 1) as f32);
             let center = row.x + (pos + 0.5) * dot_w;
             let width = (dot_w - 2.).min(30.);
             let lit = rect(center - width * 0.5, row.cy() - 8.5, width, 17.);
-            let tint = accent.mix(self.th.ink, 0.25);
+            let tint = accent.mix(self.th.ink, if accent.luma() < 0.3 { 0.48 } else { 0.22 });
             if neon && !ui.st.reduce_motion {
                 // A tiny split in the travelling underline, never in the icon itself.
                 let shift = ((pos - end) * dot_w * 0.4).clamp(-4., 4.);
@@ -1107,8 +1116,9 @@ impl View {
                         pixo_ui::rgb(0xff398d).a(alpha));
                 }
             }
-            ui.cv.fill_rrect(lit, 4., tint.a(0.21));
-            ui.cv.fill_rrect(rect(center - width * 0.3, lit.bottom() - 1., width * 0.6, 1.7), 0.85, tint);
+            ui.cv.fill_rrect(lit, 4., tint.a(0.19));
+            let mark = width * 0.59 + ((pos - end).abs() * 3.).min(3.);
+            ui.cv.fill_rrect(rect(center - mark * 0.5, lit.bottom() - 0.5, mark, 2.), 1., tint);
         }
         let mut go = None;
         if !ui.input.down[LEFT] || ui.st.active == 0 {
@@ -1121,10 +1131,12 @@ impl View {
                 ui.cursor(Cursor::Hand);
             }
             let on = *number == self.page;
-            let hot = ui.fade(mix(id("bar.hot"), *number as u64), resp.hovered || on, 0.12);
-            let (rest, lit_o) = if neon { (0.88, 1.0) } else { (0.8, 1.0) };
-            let color = if on { self.th.ink.mix(accent, if neon { 0.45 } else { 0.15 }) } else { self.th.ink };
-            ui.cv.text(pages::GLYPHS[*number], cell, &TextStyle::icon(12.0, color.fade(rest + (lit_o - rest) * hot)));
+            let hot = ui.feedback(resp.id, &resp, 0.72);
+            let active = ui.fade(mix(id("bar.hot"), *number as u64), on, 0.09);
+            let color = self.th.ink.mix(accent, active * if neon { 0.42 } else { 0.18 });
+            let ink = color.fade(0.84 + 0.16 * active.max(hot));
+            let lift = if ui.st.reduce_motion { 0. } else { hot * 0.85 };
+            ui.cv.text(pages::GLYPHS[*number], cell.offset(0., -lift), &TextStyle::icon(12.5, ink));
             let name = if *number == 0 { "Home" } else { pages::NAMES[*number] };
             ui.tip(&resp, cell, pixo_core::loc::tr(name));
             if resp.pressed {
@@ -1141,7 +1153,9 @@ impl View {
             let more = rect(row.right()-dot_w,row.y,dot_w,row.h);
             let resp = ui.interact(id("bar.all"),more.inset_xy(0.,-2.));
             if resp.hovered { ui.cursor(Cursor::Hand); }
-            let alpha = if resp.hovered || selected.is_none() { 1. } else { 0.76 };
+            let hot = ui.feedback(resp.id, &resp, 0.72);
+            let active = ui.fade(id("bar.more.active"), selected.is_none(), 0.09);
+            let alpha = 0.84 + 0.16 * active.max(hot);
             ui.cv.text("\u{E712}", more, &TextStyle::icon(14.,self.th.ink.fade(alpha)));
             ui.tip(&resp, more, pixo_core::loc::tr("All pages"));
             if resp.clicked || resp.right_clicked {
@@ -1160,7 +1174,14 @@ impl View {
     fn draw_closed(&mut self, ui: &mut Ui, body: Rect, now: &LocalTime) {
         if self.mode == Mode::Drop {
             if body.h >= 38. {
-                ui.cv.text(&pixo_core::loc::t("Drop here to save to Clipboard"), body, &self.th.text(14.).semibold().center().middle().trim());
+                let mut label = body.inset_xy(12., 0.);
+                if self.settings.closed_face() && body.h >= 62. {
+                    let slot = rect(body.cx() - 21., body.cy() - 27., 42., 30.);
+                    let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
+                    crate::face::draw(ui, &self.th, slot, false, 0., hat, &self.face);
+                    label = rect(label.x, body.cy() + 3., label.w, 24.);
+                }
+                ui.cv.text(&pixo_core::loc::t("Drop here to save to Clipboard"), label, &self.th.text(14.).semibold().center().middle().trim());
             }
             return;
         }
@@ -1210,7 +1231,7 @@ impl View {
                 let icon = rect(body.x + 11., body.y, 20., body.h);
                 if let Some(image)=&n.app_icon {
                     ui.cv.image(image,icon.place(20.,20.,0.5,0.5),4.,1.,pixo_ui::Fit::Contain);
-                } else if self.settings.closed_face() && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}") {
+                } else if self.settings.closed_face() && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}" | "\u{E896}" | "\u{E7BA}") {
                     // Decorative only. The alert retains the entire click target.
                     let slot = rect(body.x, body.y, 42., body.h);
                     let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
@@ -1323,25 +1344,36 @@ impl View {
 
     /// The hint for what's under the pointer, drawn over everything.
     fn draw_tip(&mut self, ui: &mut Ui, win: Size) {
-        let Some(tip) = ui.st.tip.clone() else { return };
+        let Some((tip, level)) = ui.visible_hint() else { return };
+        let tip = tip.clone();
         let th = &self.th;
-        let st = TextStyle::new(11.5, th.ink.fade(0.92)).font(th.font_body).line_height(16.0).wrap();
         let body = self.body(win.w);
         if body.w < 64. || body.h < 38. { return; }
-        let m = ui.cv.measure(&tip.text, &st, (body.w - 44.).min(280.));
-        let (w, h) = (m.w.ceil() + 20.0, m.h.ceil() + 13.0);
+        if level < 1. { ui.animate(); }
+        let preview = self.navigation_hint(tip.id, body);
+        let st = if preview.is_some() { th.text(12.).semibold().middle().trim() }
+            else { th.text(11.5).line_height(16.).wrap() };
+        let extra = preview.as_ref().map_or(0., |hint| hint.width(ui, th));
+        let m = ui.cv.measure(&tip.text, &st, (body.w - 44. - extra).clamp(1., 280.));
+        let w = (m.w.ceil() + 20. + extra).min(body.w - 24.);
+        let h = if preview.is_some() { 31. } else { (m.h.ceil() + 13.).min(body.h - 10.) };
         let (left, top) = (body.x + 12., body.y + 4.);
         let x = (tip.anchor.cx() - w / 2.).clamp(left, (body.right() - w - 12.).max(left));
         let above = tip.anchor.y - h - 6.;
         let below = tip.anchor.bottom() + 6.;
         let y = if above >= top { above } else { below.min(body.bottom() - h - 6.).max(top) };
         let r = rect(x.round(), y.round(), w, h);
-        let a = ui.fade(mix(id("tip"), tip.id), true, 0.12);
-        ui.push_alpha(a);
-        let rad = if th.is_neon() { 0.0 } else { th.radius(10.0) };
+        ui.push_alpha(level);
+        let rad = if th.is_neon() { 4.0 } else { th.radius(8.0) };
         ui.cv.fill_rrect(r, rad, th.sheet);
         ui.cv.stroke_rrect(r, rad, th.sheet_edge, 1.0);
-        ui.cv.text(&tip.text, rect(r.x + 10.0, r.y + 6.0, m.w.ceil() + 1.0, m.h.ceil() + 1.0), &st);
+        let mut text = r.inset_xy(10., 6.);
+        if let Some(hint) = preview {
+            text = hint.draw(ui, th, r, extra);
+        }
+        ui.push_clip(text);
+        ui.cv.text(&tip.text, text, &st);
+        ui.pop();
         ui.pop();
     }
 }

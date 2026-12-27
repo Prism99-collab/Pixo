@@ -192,21 +192,30 @@ impl ClipboardPage {
                     "Downloads, screenshots and desktop",
                 ),
             };
-            ui.cv.text(
-                glyph,
-                rect(r.x, r.cy() - 43., r.w, 28.),
-                &TextStyle::icon(21., th.accent),
-            );
+            // One companion per page. Keep the second column's file icon.
+            if list == List::History && !self.clips.unreadable {
+                pixo_kit::companion::illustration(ui, cx, rect(r.cx() - 29., r.cy() - 43., 58., 30.), glyph);
+            } else {
+                ui.cv.text(
+                    glyph,
+                    rect(r.x, r.cy() - 43., r.w, 28.),
+                    &TextStyle::icon(21., th.accent),
+                );
+            }
             ui.cv.text(
                 &t(title),
                 rect(r.x, r.cy() - 7., r.w, 21.),
                 &th.title(12.).center().middle().trim(),
             );
-            ui.cv.text(
-                &t(hint),
-                rect(r.x, r.cy() + 15., r.w, 18.),
-                &th.text_dim(10.5).center().middle().trim(),
-            );
+            let help = rect(r.x + 4., r.cy() + 15., r.w - 8., 27.);
+            if list == List::History && query.is_empty() && !self.clips.unreadable && !cx.settings.clip_history_on {
+                if pixo_kit::capsule(ui, th, id("clips.enable"), help, &t(hint), pixo_kit::Tone::Selected).clicked {
+                    cx.cmds.push(Cmd::OpenPrefs("Behaviour".into()));
+                }
+            } else {
+                ui.cv.text(&t(hint), help,
+                    &th.text_dim(10.5).center().wrap().line_height(13.).max_lines(2).trim());
+            }
         }
         let content_h = grid_h + count as f32 * HEIGHT;
         let width = r.w - if content_h > r.h { 8. } else { 0. };
@@ -361,6 +370,7 @@ impl ClipboardPage {
             }
         }
         if remove || (hit.right_clicked && list == List::History) {
+            ui.st.control_cue = Some("Eat");
             if let Some(clip) = item.clip {
                 if let Some(l) = &self.live {
                     l.history.remove(clip);

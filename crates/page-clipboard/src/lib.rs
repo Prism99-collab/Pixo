@@ -345,6 +345,7 @@ impl ClipboardPage {
                 return;
             }
             self.confirm = None;
+            ui.st.control_cue = Some("Clear");
             match list {
                 List::History => {
                     if let Some(l) = &self.live {

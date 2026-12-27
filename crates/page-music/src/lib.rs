@@ -614,7 +614,11 @@ impl MusicPage {
             if idle {
                 // nothing plays here: the song may be in the room
                 let h = ui.cv.measure(&note, &st, text.w).h;
-                let top = host.cy() - (h + 12.0 + 26.0) / 2.0;
+                let lead = if cx.settings.notch_face && host.h >= h + 78. { 36. } else { 0. };
+                let top = host.cy() - (h + 12.0 + 26.0 - lead) / 2.0;
+                if lead > 0. {
+                    pixo_kit::companion::illustration(ui, cx, rect(host.cx() - 30., top - lead, 60., 30.), "\u{E8D6}");
+                }
                 ui.cv.text(&note, rect(text.x, top, text.w, h + 2.0), &st.valign_top());
                 let label = t("What's this song?");
                 let w = pixo_kit::capsule_width(ui, th, &label) + 22.0;
@@ -978,6 +982,18 @@ impl MusicPage {
                     ui.cv.text(&t(state), rect(col.right()-81.,col.y,81.,20.), &th.text_dim(10.5).middle().right().trim());
                 }
                 let info = rect(col.x, col.y+25., col.w, col.h-25.);
+                if !snap.has_session() && (self.finder.is_some() || self.demo.is_some()) {
+                    let mid = col.cy() + 6.;
+                    pixo_kit::companion::illustration(ui, cx, rect(col.cx() - 30., mid - 48., 60., 32.), "\u{E8D6}");
+                    ui.cv.text(&title, rect(col.x, mid - 10., col.w, 21.), &th.title(15.).center().middle().trim());
+                    let label = t("What's this song?");
+                    let width = (pixo_kit::capsule_width(ui, th, &label) + 10.).min(col.w);
+                    let button = rect(col.cx() - width / 2., mid + 22., width, 27.);
+                    let hit = pixo_kit::capsule(ui, th, id("music.find.idle"), button, &label, pixo_kit::Tone::Selected);
+                    ui.tip(&hit, button, &t("Listens to what the PC plays, or to the room, and names the song"));
+                    if hit.clicked { self.find_start(); }
+                    return;
+                }
                 let ts = th.text(17.5).semibold().wrap().line_height(20.0).max_lines(2).trim();
                 let th_h = ui.cv.measure(&title, &ts, info.w).h.clamp(20.0, 40.0);
                 let album = if has && snap.album != title && snap.album != artist { snap.album.as_str() } else { "" };
@@ -1450,6 +1466,10 @@ impl Top for TextStyle {
 }
 
 impl Page for MusicPage {
+    fn music_beat(&self) -> f32 {
+        self.meter.beat.clamp(0., 1.)
+    }
+
     fn release_graphics(&mut self) {
         self.art_serial = None;
         self.art = None;

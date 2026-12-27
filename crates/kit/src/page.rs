@@ -143,6 +143,9 @@ pub trait Page {
     /// Enter the transient keyboard launcher without changing the saved search tab.
     fn resume_chat(&mut self,_cx:&mut Cx) {}
     fn full_chat(&self) -> bool { false }
+    // Header reactions reuse the visible page's existing work.
+    fn file_search_pending(&self) -> bool { false }
+    fn music_beat(&self) -> f32 { 0. }
     /// An explicit picker may own the pointer or keyboard outside the notch.
     fn picker_open(&self) -> bool { false }
     fn launch_search(&mut self, _cx: &mut Cx) {}

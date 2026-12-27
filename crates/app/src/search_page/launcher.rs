@@ -179,6 +179,8 @@ impl SearchPage {
             if changed {
                 self.face.typed(before, &self.query, ui.st.time);
             }
+            let pending = self.file_search_pending();
+            self.face.file_search(pending, ui.st.time);
             self.face.interact(ui, &hit);
             let now = pixo_core::time::local_now();
             let hat = crate::outfit::current(&cx.settings.face_outfit, now.month, now.day);

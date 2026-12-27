@@ -7,6 +7,7 @@
 
 use crate::mixer::{Kind, Mixer, Play, Src};
 use crate::synth::Cue;
+use crate::{ripple, voice::Voice};
 pub use crate::synth::Key;
 use crate::{engine, synth, voice, wav};
 use std::collections::VecDeque;
@@ -29,6 +30,7 @@ pub struct SoundConfig {
     pub face_voice: String,
     /// 0–200 (%), 100 = as made.
     pub ui_volume: u32,
+    pub motion_volume: u32,
     pub face_volume: u32,
     pub typing_volume: u32,
     /// The sounds switched off one by one: a key of [`names`] ("Tap", "Wheel"...) or of [`face_names`] ("face:hello").
@@ -51,6 +53,7 @@ impl Default for SoundConfig {
             kit: "theme".into(),
             face_voice: "look".into(),
             ui_volume: 100,
+            motion_volume: 100,
             face_volume: 100,
             typing_volume: 100,
             sounds_off: Vec::new(),
@@ -75,7 +78,14 @@ const fn name(key: &'static str, label: &'static str, desc: &'static str) -> Nam
     Name { key, label, desc }
 }
 
-static UI_NAMES: [Name; 24] = [
+static UI_NAMES: [Name; 27] = [
+    name("Page", "Page swipe", "Move between pages"),
+    name("Tab", "Tab change", "Switch sections inside a page"),
+    name("Scroll", "Scroll", "Moving through a list"),
+    name("Wheel", "Wheel", "Turning a value"),
+    name("Undo", "Undo", "Restore a deleted note"),
+    name("Eat", "Delete", "One thing removed"),
+    name("Clear", "Clear all", "A whole list removed"),
     name("Tap", "Tap", "Most buttons"),
     name("Press", "Press", "A page's main button"),
     name("Pick", "Pick", "Choosing something"),
@@ -84,8 +94,6 @@ static UI_NAMES: [Name; 24] = [
     name("Copy", "Copy", "Something copied"),
     name("Pin", "Pin", "Something pinned"),
     name("Unpin", "Unpin", "Something unpinned"),
-    name("Eat", "Delete", "One thing removed"),
-    name("Clear", "Clear all", "A whole list removed"),
     name("Done", "Done", "Something finished"),
     name("Oops", "Oops", "Something went wrong"),
     name("Nothing", "Nothing found", "A search with no result"),
@@ -98,11 +106,9 @@ static UI_NAMES: [Name; 24] = [
     name("Pause", "Timer pause", "The timer pauses"),
     name("Reset", "Timer reset", "The timer goes back to zero"),
     name("Timer", "Timer done", "The timer's alarm"),
-    name("Wheel", "Wheel", "Turning a value"),
-    name("Scroll", "Scroll", "Moving through a list"),
 ];
 
-static FACE_NAMES: [Name; 19] = [
+static FACE_NAMES: [Name; 21] = [
     name("face:hello", "Hello", ""),
     name("face:happy", "Happy", ""),
     name("face:love", "Love", ""),
@@ -122,6 +128,8 @@ static FACE_NAMES: [Name; 19] = [
     name("face:excited", "Excited", ""),
     name("face:gulp", "Gulp", ""),
     name("face:overload", "Overload", ""),
+    name("face:curious", "Curious", "A question in AI chat"),
+    name("face:listen", "Heard you", "Voice capture ends"),
 ];
 
 static ALERT_NAMES: [Name; 8] = [
@@ -135,14 +143,15 @@ static ALERT_NAMES: [Name; 8] = [
     name("none", "None", ""),
 ];
 
-static KITS: [Name; 4] = [
+static KITS: [Name; 5] = [
     name("theme", "Theme's", "Synth with Dusk, Soft with the others"),
     name("soft", "Soft", "Recorded taps and bells"),
+    name("ripple", "Ripple", "Short drops and soft glides"),
     name("warm", "Warm", "Mallets and bells made by Pixo"),
     name("synth", "Synth", "An 80s synth"),
 ];
 
-static VOICES: [Name; 3] = [name("look", "Its look's", "Robot with Neon, Warm with the others"), name("warm", "Warm", ""), name("robot", "Robot", "")];
+static VOICES: [Name; 5] = [name("pip", "Pip", "Bright and quick"), name("velvet", "Velvet", "Low and mellow"), name("look", "Automatic", "Robot with Neon, Warm with the others"), name("warm", "Warm", ""), name("robot", "Robot", "")];
 
 /// The interface sounds, in the order the preferences list them (the keys of `sounds_off`, [`play`] and
 /// [`preview`]; "Wheel" and "Scroll" are the two ticks: [`tick`] and [`scroll_tick`]).
@@ -203,6 +212,7 @@ fn recorded(c: Cue) -> &'static [u8] {
         Cue::Pause => wav!("Pause.wav"),
         Cue::Reset => wav!("Reset.wav"),
         Cue::Press => wav!("Press.wav"),
+        Cue::Page | Cue::Tab | Cue::Undo => recorded(Cue::Pick),
         Cue::Scan => wav!("Scan.wav"),
     }
 }
@@ -224,11 +234,13 @@ fn alert_wav(key: &str) -> Option<&'static [u8]> {
 /// A sound made in code, by what it is: made the first time it's asked for, kept while the device is open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Made {
+    Ripple(Cue),
+    Tick(bool),
     Warm(Cue),
     Synth(Cue),
     Key(Key, u8),
-    /// The feeling (its place in `voice::FEELINGS`), the robot's voice or the warm one, the variant.
-    Face(u8, bool, u8),
+    /// The feeling (its place in `voice::FEELINGS`), voice, the variant.
+    Face(u8, Voice, u8),
 }
 
 #[derive(Clone, Copy)]
@@ -239,10 +251,12 @@ enum Source {
 
 fn make(m: Made) -> Vec<f32> {
     match m {
+        Made::Ripple(c) => ripple::effect(c),
+        Made::Tick(scroll) => ripple::tick(scroll),
         Made::Warm(c) => synth::warm(c),
         Made::Synth(c) => synth::synth(c).unwrap_or_default(),
         Made::Key(k, v) => wav::parse(TICK).map(|p| synth::key(&p.to_f32(), k, v)).unwrap_or_default(),
-        Made::Face(i, robot, v) => voice::FEELINGS.get(i as usize).map(|w| voice::say(w, robot, v)).unwrap_or_default(),
+        Made::Face(i, voice, v) => voice::FEELINGS.get(i as usize).map(|w| voice::say(w, voice, v)).unwrap_or_default(),
     }
 }
 
@@ -263,7 +277,34 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-static CACHE: Mutex<Vec<(Made, Arc<[f32]>)>> = Mutex::new(Vec::new());
+// Browsing all voice variants shouldn't leave them resident for the session.
+// Playing sounds retain their own Arc even if they leave this cache.
+const CACHE_SAMPLES: usize = 4 * 1024 * 1024 / std::mem::size_of::<f32>();
+#[derive(Default)]
+struct SoundCache(Vec<(Made, Arc<[f32]>)>);
+
+impl SoundCache {
+    fn get(&mut self, key: Made) -> Option<Arc<[f32]>> {
+        let i = self.0.iter().position(|(k, _)| *k == key)?;
+        self.0[i..].rotate_left(1);
+        Some(self.0.last()?.1.clone())
+    }
+
+    fn insert(&mut self, key: Made, samples: Arc<[f32]>) {
+        if samples.len() > CACHE_SAMPLES || self.0.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let mut count = samples.len();
+        let keep = self.0.iter().rev().take_while(|(_, buf)| {
+            count += buf.len();
+            count <= CACHE_SAMPLES
+        }).count();
+        self.0.drain(..self.0.len() - keep);
+        self.0.push((key, samples));
+    }
+}
+
+static CACHE: Mutex<SoundCache> = Mutex::new(SoundCache(Vec::new()));
 
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -315,6 +356,14 @@ impl State {
         percent.min(200) as f32 / 100.0 * OUT
     }
 
+    fn ui_gain(&self, key: &str) -> f32 {
+        let gain = Self::volume(self.cfg.ui_volume);
+        match key {
+            "Page" | "Tab" | "Wheel" | "Scroll" => gain * self.cfg.motion_volume.min(100) as f32 / 100.,
+            _ => gain,
+        }
+    }
+
     fn alert_mix(&self) -> (f32, f32) {
         // Alert WAVs already include their original output level.
         (self.cfg.alert_volume.min(100) as f32 / 100., self.pitch("Alert"))
@@ -337,6 +386,9 @@ impl State {
     }
 
     fn source(&self, c: Cue) -> Source {
+        if self.cfg.kit == "ripple" || matches!(c, Cue::Page | Cue::Tab | Cue::Undo) && self.cfg.kit != "warm" {
+            return Source::Made(Made::Ripple(c));
+        }
         let synth_kit = self.cfg.kit == "synth" || self.cfg.kit == "theme" && self.cfg.theme == "g6";
         if synth_kit && matches!(c, Cue::Tap | Cue::Press | Cue::Pick | Cue::On | Cue::Off | Cue::Copy | Cue::Pin | Cue::Open | Cue::Done | Cue::Oops) {
             Source::Made(Made::Synth(c))
@@ -347,11 +399,18 @@ impl State {
         }
     }
 
-    fn robot(&self) -> bool {
+    fn tick_source(&self, scroll: bool) -> Source {
+        if self.cfg.kit == "ripple" { Source::Made(Made::Tick(scroll)) } else { Source::Wav(TICK) }
+    }
+
+    fn voice(&self) -> Voice {
         match self.cfg.face_voice.as_str() {
-            "warm" => false,
-            "robot" => true,
-            _ => self.cfg.theme == "neon",
+            "warm" => Voice::Warm,
+            "robot" => Voice::Robot,
+            "pip" => Voice::Pip,
+            "velvet" => Voice::Velvet,
+            _ if self.cfg.theme == "neon" => Voice::Robot,
+            _ => Voice::Warm,
         }
     }
 
@@ -382,7 +441,7 @@ fn start(source: Source, gain: f32, pitch: f32, kind: Kind) {
         }
         Source::Made(m) => m,
     };
-    let ready = lock(&CACHE).iter().find(|(m, _)| *m == made).map(|(_, buf)| buf.clone());
+    let ready = lock(&CACHE).get(made);
     if let Some(buf) = ready {
         engine::submit(Some(Play { src: Src::Buf(buf), gain, pitch, kind, at }));
         return;
@@ -393,11 +452,7 @@ fn start(source: Source, gain: f32, pitch: f32, kind: Kind) {
         if buf.is_empty() {
             return;
         }
-        let mut cache = lock(&CACHE);
-        if !cache.iter().any(|(m, _)| *m == made) {
-            cache.push((made, buf.clone()));
-        }
-        drop(cache);
+        lock(&CACHE).insert(made, buf.clone());
         engine::submit(Some(Play { src: Src::Buf(buf), gain, pitch, kind, at }));
     });
     if let Err(e) = maker {
@@ -407,9 +462,7 @@ fn start(source: Source, gain: f32, pitch: f32, kind: Kind) {
 
 /// The device closed: the sounds made in code go too (made again in a few ms when next needed).
 pub(crate) fn forget() {
-    let mut cache = lock(&CACHE);
-    cache.clear();
-    cache.shrink_to_fit();
+    *lock(&CACHE) = SoundCache::default();
 }
 
 /// The settings, at start and whenever they change.
@@ -503,7 +556,7 @@ pub fn play(name: &str) {
         s.last_cue[cue as usize] = Some(now);
         // Picks are already debounced per gesture. Wheel ticks and other
         // controls must not spend the next page transition's sound budget.
-        (alarm || cue == Cue::Pick || s.allow(now)).then(|| (s.source(cue), State::volume(s.cfg.ui_volume), s.pitch(name)))
+        (alarm || matches!(cue, Cue::Pick | Cue::Page | Cue::Tab) || s.allow(now)).then(|| (s.source(cue), s.ui_gain(name), s.pitch(name)))
     });
     if let Some((source, gain, pitch)) = go {
         start(source, gain, pitch, if alarm { Kind::Alarm } else { Kind::Ui });
@@ -512,9 +565,11 @@ pub fn play(name: &str) {
 
 /// A wooden tick whose pitch follows a value (0..1): the wheel on the timer, a level being set.
 pub fn tick(level: f64) {
-    let gain = with(|s| (s.cfg.ui_sounds && !s.hushed && !s.off("Wheel") && s.allow(Instant::now())).then(|| (State::volume(s.cfg.ui_volume), s.pitch("Wheel"))));
-    if let Some((gain, pitch)) = gain {
-        start(Source::Wav(TICK), gain, pitch * tick_pitch(level), Kind::Ui);
+    // A slider consuming the wheel must not also trigger the list tick.
+    UI_CUE.set(Some("Wheel"));
+    let gain = with(|s| (s.cfg.ui_sounds && !s.hushed && !s.off("Wheel") && s.allow(Instant::now())).then(|| (s.tick_source(false), s.ui_gain("Wheel"), s.pitch("Wheel"))));
+    if let Some((source, gain, pitch)) = gain {
+        start(source, gain, pitch * tick_pitch(level), Kind::Ui);
     }
 }
 
@@ -526,10 +581,10 @@ pub fn scroll_tick(place: f64) {
             return None;
         }
         s.last_scroll = Some(now);
-        Some((State::volume(s.cfg.ui_volume) * 0.55, s.pitch("Scroll")))
+        Some((s.tick_source(true), s.ui_gain("Scroll") * 0.55, s.pitch("Scroll")))
     });
-    if let Some((gain, pitch)) = gain {
-        start(Source::Wav(TICK), gain, pitch * tick_pitch(place), Kind::Ui);
+    if let Some((source, gain, pitch)) = gain {
+        start(source, gain, pitch * tick_pitch(place), Kind::Ui);
     }
 }
 
@@ -570,7 +625,7 @@ pub fn face(feeling: &str) {
             return None;
         }
         s.last_feeling = Some((i as u8, now));
-        s.allow(now).then(|| (Made::Face(i as u8, s.robot(), s.roll(voice::VARIANTS)), State::volume(s.cfg.face_volume), s.pitch(face_names()[i].key)))
+        s.allow(now).then(|| (Made::Face(i as u8, s.voice(), s.roll(voice::VARIANTS)), State::volume(s.cfg.face_volume), s.pitch(face_names()[i].key)))
     });
     if let Some((made, gain, pitch)) = go {
         start(Source::Made(made), gain, pitch, Kind::Ui);
@@ -599,17 +654,17 @@ pub fn preview(key: &str) {
     }
     let go = with(|s| {
         // Explicit auditions have their own single voice, independent of interaction traffic.
-        let ui = State::volume(s.cfg.ui_volume);
+        let ui = s.ui_gain(key);
         if key == "Typing" {
             return Some((Source::Made(Made::Key(Key::Letter, 0)), State::volume(s.cfg.typing_volume), 1.));
         }
         if let Some(feeling) = key.strip_prefix("face:") {
             let i = voice::FEELINGS.iter().position(|w| *w == feeling)?;
-            return Some((Source::Made(Made::Face(i as u8, s.robot(), s.roll(voice::VARIANTS))), State::volume(s.cfg.face_volume), 1.0));
+            return Some((Source::Made(Made::Face(i as u8, s.voice(), s.roll(voice::VARIANTS))), State::volume(s.cfg.face_volume), 1.0));
         }
         match key {
-            "Wheel" => Some((Source::Wav(TICK), ui, tick_pitch(0.5))),
-            "Scroll" => Some((Source::Wav(TICK), ui * 0.55, tick_pitch(0.5))), // as a list's tick: the wheel's, quieter
+            "Wheel" => Some((s.tick_source(false), ui, tick_pitch(0.5))),
+            "Scroll" => Some((s.tick_source(true), ui * 0.55, tick_pitch(0.5))), // as a list's tick: the wheel's, quieter
             _ => Cue::from_name(key).map(|c| (s.source(c), ui, 1.0)),
         }
     });
@@ -683,10 +738,16 @@ pub mod probe {
                 add(format!("key/{k:?} {v}"), Source::Made(Made::Key(k, v)), OUT, 1.0);
             }
         }
-        for (voice, robot) in [("warm", false), ("robot", true)] {
+        for c in Cue::ALL {
+            add(format!("ripple/{}", c.name()), Source::Made(Made::Ripple(c)), OUT, 1.);
+        }
+        for scroll in [true, false] {
+            add(format!("ripple/scroll={scroll}"), Source::Made(Made::Tick(scroll)), OUT, 1.);
+        }
+        for (voice, style) in [("warm", Voice::Warm), ("robot", Voice::Robot), ("pip", Voice::Pip), ("velvet", Voice::Velvet)] {
             for (i, w) in voice::FEELINGS.iter().enumerate() {
                 for v in 0..voice::VARIANTS {
-                    add(format!("face-{voice}/{w} {v}"), Source::Made(Made::Face(i as u8, robot, v)), OUT, 1.0);
+                    add(format!("face-{voice}/{w} {v}"), Source::Made(Made::Face(i as u8, style, v)), OUT, 1.0);
                 }
             }
         }
@@ -778,7 +839,7 @@ mod tests {
         }
         assert_eq!(face_names().len(), voice::FEELINGS.len());
         assert!(alert_names().iter().all(|n| (n.key == "none") == alert_wav(n.key).is_none()));
-        assert_eq!(kits().len() + voices().len(), 7);
+        assert_eq!(kits().len() + voices().len(), 10);
     }
 
     #[test]
@@ -799,8 +860,37 @@ mod tests {
         assert_eq!((is("theme", "", Cue::Tap), is("theme", "g6", Cue::Tap), is("theme", "g6", Cue::Eat)), ("soft", "synth", "soft"));
         assert_eq!((is("soft", "g6", Cue::Tap), is("warm", "g6", Cue::Tap), is("warm", "", Cue::Timer)), ("soft", "warm", "warm"));
         assert_eq!((is("synth", "", Cue::Done), is("synth", "", Cue::Timer), is("what", "", Cue::Tap)), ("synth", "soft", "soft"));
-        let robot = |voice: &str, theme: &str| state(SoundConfig { face_voice: voice.into(), theme: theme.into(), ..Default::default() }).robot();
+        let robot = |voice: &str, theme: &str| state(SoundConfig { face_voice: voice.into(), theme: theme.into(), ..Default::default() }).voice() == Voice::Robot;
         assert_eq!((robot("look", "neon"), robot("look", "g6"), robot("warm", "neon"), robot("robot", "")), (true, false, false, true));
+    }
+
+    #[test]
+    fn sound_cache_keeps_recent_cues_within_budget() {
+        let mut cache = SoundCache::default();
+        let buf: Arc<[f32]> = vec![0.; CACHE_SAMPLES / 2].into();
+        let keys = [Cue::Tap, Cue::Page, Cue::Tab].map(Made::Ripple);
+        cache.insert(keys[0], buf.clone());
+        cache.insert(keys[1], buf.clone());
+        assert!(cache.get(keys[0]).is_some());
+        cache.insert(keys[2], buf);
+        assert!(cache.get(keys[1]).is_none());
+        assert!(cache.get(keys[0]).is_some());
+        assert!(cache.get(keys[2]).is_some());
+    }
+
+    #[test]
+    fn motion_level_only_scales_navigation_and_ticks() {
+        let mut s = state(SoundConfig { kit: "ripple".into(), motion_volume: 25, ..Default::default() });
+        for key in ["Scroll", "Wheel", "Tab", "Page"] {
+            assert_eq!(s.ui_gain(key), s.ui_gain("Tap") * 0.25);
+        }
+        assert!(matches!(s.tick_source(true), Source::Made(Made::Tick(true))));
+        assert!(matches!(s.source(Cue::Eat), Source::Made(Made::Ripple(Cue::Eat))));
+        s.cfg.motion_volume = 0;
+        assert_eq!(s.ui_gain("Page"), 0.);
+        assert_eq!(s.ui_gain("Clear"), OUT);
+        s.cfg.ui_volume = 0;
+        assert_eq!(s.ui_gain("Tap"), 0.);
     }
 
     #[test]
@@ -821,7 +911,7 @@ mod tests {
         for rate in [44_100] {
             // (not the made sounds' own 48 kHz: every one of them goes through the resampler here)
             let all = probe::render_all(rate);
-            assert_eq!(all.len(), 23 + 23 + 10 + 10 + 8 + 114 + 7);
+            assert_eq!(all.len(), 3 * Cue::ALL.len() + 2 + 10 + 10 + 8 + 4 * voice::FEELINGS.len() * voice::VARIANTS as usize + 7);
             for r in all {
                 assert!(r.finite && r.peak > 0.005 && r.peak <= 1.0 && r.secs > 0.004 && r.secs < 3.0, "{} at {rate}: {:.3} s, peak {:.3}", r.name, r.secs, r.peak);
             }

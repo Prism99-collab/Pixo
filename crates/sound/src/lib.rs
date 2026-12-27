@@ -6,6 +6,7 @@
 
 mod engine;
 mod mixer;
+mod ripple;
 pub mod sound;
 mod synth;
 mod voice;

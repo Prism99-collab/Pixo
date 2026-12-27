@@ -191,6 +191,10 @@ impl FlowPage {
             return;
         }
         if button(ui, th, at(164., 146., 158., 32.), verb, Tone::Accent) {
+            ui.st.control_cue = Some(match &sheet {
+                Manage::Delete(ids) if ids.len() == 1 => "Eat",
+                _ => "Clear",
+            });
             if let Manage::HideChats(heads) = sheet {
                 if !self.preview {
                     for (key, timestamp) in heads {

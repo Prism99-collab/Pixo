@@ -215,6 +215,11 @@ impl Panel {
             self.volume_tracks.clear();
             ui.st.scroll(id("prefs.body")).jump(0.);
         }
+        if self.filter.is_empty() && !ui.has_focus(search) && bar.w >= 250. {
+            let key = rect(bar.right() - 62., bar.y + 6., 54., 22.);
+            ui.cv.fill_rrect(key, 5., th.ink.a(0.06));
+            ui.cv.text("Ctrl + F", key, &th.text_dim(11.).center().middle());
+        }
         if !self.filter.is_empty()
             && pixo_kit::circle_button(
                 ui,
@@ -253,7 +258,21 @@ impl Panel {
             rect(x, 62., width, 34.),
             &th.text(24.).semibold().middle(),
         );
-        if let Some(active) = look.filter(|_| query.is_empty()) {
+        if self.page == 4 && query.is_empty() {
+            let key = id("prefs.sounds.tab");
+            let active = *ui.keep(key, 0.) as usize;
+            let names = ["Mixer", "Actions", "Face", "Alerts"].map(t);
+            let labels = names.each_ref().map(String::as_str);
+            if let Some(next) = pixo_kit::tab_segment(ui, th, key, rect(x, 97., width - 10., 28.), &labels, active) {
+                if next != active {
+                    *ui.keep(key, 0.) = next as f32;
+                    ui.set_focus(0);
+                    self.volume_tracks.clear();
+                    ui.st.scroll(id("prefs.body")).jump(0.);
+                    self.menu.close();
+                }
+            }
+        } else if let Some(active) = look.filter(|_| query.is_empty()) {
             let names = ["Layout", "Idle", "Themes", "Clocks", "Music", "FPS"].map(t);
             let labels = names.each_ref().map(String::as_str);
             if let Some(next) = pixo_kit::tab_segment(ui, th, id("prefs.look"), rect(x, 97., width - 10., 28.), &labels, active) {
@@ -278,7 +297,7 @@ impl Panel {
         }
         let viewport = rect(x, 132., width, (h - 148.).max(1.));
         let body = id("prefs.body");
-        // Reserve wheel packets only on the last painted mixer tracks. The
+        // Reserve wheel packets only on the last painted slider tracks. The
         // parent scroll would otherwise consume them before controls draw.
         let adjust = ui.input.wheel != 0. && ui.contains_mouse(viewport)
             && self.volume_tracks.iter().any(|r| r.contains(ui.input.mouse));
@@ -308,6 +327,9 @@ impl Panel {
             changed: false,
         };
         form.settings(s, taken, &mut self.providers);
+        if form.visible(8, "Quick replies") || form.visible(8, "Quick reply") {
+            form.replies(s);
+        }
         form.shortcuts(s, &mut self.shortcuts, self.page_conflicts, self.desk_conflicts);
         if !query.is_empty() {
             form.pages(s);
@@ -319,17 +341,6 @@ impl Panel {
                     }
                     if form.action("Release notes and installers", "Choose x64 or ARM64 on GitHub", "View release") {
                         crate::search_page::launch(crate::updates::RELEASE);
-                    }
-                }
-                8 => {
-                    for (i, line) in s.call_replies.iter_mut().enumerate() {
-                        form.text(&format!("Quick reply {}", i + 1), line);
-                    }
-                    if s.call_replies.len() < 10
-                        && form.action("Quick replies", "Add another response", "Add")
-                    {
-                        s.call_replies.push(String::new());
-                        form.changed = true;
                     }
                 }
                 13 => form.pages(s),
@@ -383,8 +394,15 @@ impl Panel {
         if s.hover_hints && !self.menu.is_open() {
             style::hint(ui, th, r, rail);
         }
+        let menu_was_open = self.menu.is_open();
         self.menu.draw(ui, th, r);
-        self.edits.end(ui,s,changed);
+        // Menu::picked is delivered during the next draw. Keep this release's
+        // snapshot for one more frame so Undo also covers drop-down changes.
+        if !changed && menu_was_open && !self.menu.is_open() && ui.input.released[0] {
+            ui.animate();
+        } else {
+            self.edits.end(ui,s,changed);
+        }
         if changed || undone {ui.animate();}
         changed || undone
     }
@@ -488,11 +506,46 @@ impl Form<'_, '_, '_> {
             self.ui,
             self.th,
             mix(id(name), 107),
-            rect(b.x, b.y, b.w - 62., 50.),
+            rect(b.x, b.y, b.w - 56., 50.),
         )
         .clicked
         {
+            self.ui.st.control_cue = Some(if *v { "Off" } else { "On" });
             *v = !*v;
+            self.changed = true;
+        }
+    }
+    fn replies(&mut self, s: &mut Settings) {
+        self.group(8, "Quick replies");
+        let mut remove = None;
+        for (i, line) in s.call_replies.iter_mut().enumerate() {
+            let b = self.next();
+            let key = mix(id("prefs.reply"), i as u64);
+            self.ui.cv.text(
+                &(i + 1).to_string(),
+                rect(b.x + 8., b.y, 26., b.h),
+                &self.th.number(12.).center().middle().color(self.th.dim),
+            );
+            let edit = field(self.ui, self.th, key,
+                rect(b.x + 42., b.y + 8., b.w - 96., 34.), line, &t("Quick reply"));
+            self.changed |= edit.changed;
+            let trash = rect(b.right() - 46., b.y + 9., 32., 32.);
+            let hit = pixo_kit::circle_button(self.ui, self.th, mix(key, 1), trash, "\u{E74D}", 14.);
+            self.ui.tip(&hit, trash, &t("Remove quick reply"));
+            if hit.clicked { remove = Some(i); }
+        }
+        if let Some(i) = remove {
+            s.call_replies.remove(i);
+            for index in i..=s.call_replies.len() {
+                *self.ui.edit_state(mix(id("prefs.reply"), index as u64)) = Default::default();
+            }
+            self.ui.set_focus(0);
+            self.ui.st.control_cue = Some("Eat");
+            self.changed = true;
+        }
+        if s.call_replies.len() < 10 && self.action("Quick replies", "Add another response", "Add") {
+            self.ui.set_focus(mix(id("prefs.reply"), s.call_replies.len() as u64));
+            s.call_replies.push(String::new());
             self.changed = true;
         }
     }
@@ -516,6 +569,20 @@ impl Form<'_, '_, '_> {
         self.label(b, name, "", 154.);
         let key = id(name);
         let display = |v: &str| match v {
+            "look" if name == "Face voice" => t("Follow theme"),
+            "theme" if name == "Sound pack" => t("Follow theme"),
+            "mp3" | "m4a" | "pdf" | "html" | "ai" => v.to_ascii_uppercase(),
+            "chatgpt" => "ChatGPT".into(),
+            "voice" if name == "Read aloud" => t("Voice input only"),
+            "s" | "m" | "l" if name == "Lyrics size" => t(match v {
+                "s" => "Small", "m" => "Medium", _ => "Large",
+            }),
+            "2160" | "1440" | "1080" | "720" | "480" if name == "Video quality" => format!("{v}p"),
+            "beside" if name == "Save results" => t("Next to original"),
+            "folder" if name == "Save results" => t("Custom folder"),
+            "folder" if name.starts_with("After ") => t("Open folder"),
+            "open" if name.starts_with("After ") => t("Open file"),
+            "nothing" if name.starts_with("After ") => t("Do nothing"),
             "gemini" => "Gemini + Groq".into(),
             "openrouter" => "OpenRouter".into(),
             "openrouter/free" if name == "Gemini model" => t("Auto"),
@@ -587,7 +654,9 @@ impl Form<'_, '_, '_> {
     ) -> Option<f64> {
         self.label(b, name, "", 144.);
         let k = id(name);
-        let mut change = 0.;
+        let controls = rect(b.right() - 136., b.y + 10., 124., 30.);
+        self.volume_tracks.push(self.ui.to_window(controls));
+        let mut change = self.slider_steps(k, controls) as f64 * step;
         for (offset, sign, label) in [(136., -1., "−"), (44., 1., "+")] {
             if capsule(
                 self.ui,

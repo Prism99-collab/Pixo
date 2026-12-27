@@ -413,12 +413,14 @@ pub struct Settings {
     pub face_sounds: bool,
     /// Small sounds for what you do in the notch (pick, copy, pin, delete, done...).
     pub ui_sounds: bool,
-    /// Preferences → Sounds: the set the interface sounds come from (theme, soft, warm or synth).
+    /// Preferences → Sounds: the set the interface sounds come from (theme, soft, warm, synth or ripple).
     pub sound_kit: String,
-    /// The face's voice: look (follows the face's look), warm or robot.
+    /// The face's voice: look (automatic), warm, robot, pip or velvet.
     pub face_voice: String,
     /// How loud, in percent (100 = as made, up to 200).
     pub ui_volume: i32,
+    /// Page, tab, wheel and list sounds, relative to interface volume.
+    pub motion_volume: i32,
     pub face_volume: i32,
     pub typing_volume: i32,
     /// Sounds turned off one by one: an interface sound's name, or "face:" and a feeling.
@@ -781,6 +783,7 @@ impl Default for Settings {
             sound_kit: "theme".into(),
             face_voice: "look".into(),
             ui_volume: 100,
+            motion_volume: 100,
             face_volume: 100,
             typing_volume: 100,
             sounds_off: Vec::new(),
@@ -1157,12 +1160,26 @@ mod tests {
         let out = serde_json::to_value(Settings::default()).unwrap();
         let mut ours: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
         // Pixo 3's own settings, which Pixo 2 never had
-        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys", "AudioFx"].contains(k));
+        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys", "AudioFx", "MotionVolume"].contains(k));
         ours.sort();
         let mut theirs: Vec<&str> = CSHARP_NAMES.split(' ').collect();
         assert_eq!(theirs.len(), 241);
         theirs.sort();
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn sound_choices_round_trip_and_legacy_motion_uses_full_interface_level() {
+        let mut s = parse(PIXO2.as_bytes()).unwrap();
+        assert_eq!(s.motion_volume, 100);
+        s.motion_volume = 37;
+        s.face_voice = "pip".into();
+        s.sound_kit = "ripple".into();
+        let bytes = serde_json::to_vec(&s).unwrap();
+        let loaded = parse(&bytes).unwrap();
+        assert_eq!(loaded.motion_volume, 37);
+        assert_eq!(loaded.face_voice, "pip");
+        assert_eq!(loaded.sound_kit, "ripple");
     }
 
     #[test]

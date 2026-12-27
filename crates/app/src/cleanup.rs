@@ -45,7 +45,15 @@ fn memory() -> Memory {
         }
     }
 }
-type ScanResult = (Plan, Option<(usize, u64, usize)>);
+type ScanResult = (Plan, Option<(usize, u64, usize)>, Instant);
+type RamResult = (Vec<ram::App>, String, Option<bool>, Instant);
+
+// Workers may finish with the page closed. Update the status on return,
+// but don't celebrate an old result or an ordinary scan.
+fn outcome(cleaned: Option<bool>, finished: Instant) -> Option<&'static str> {
+    if finished.elapsed().as_millis() > 750 { return None; }
+    cleaned.map(|success| if success { "Done" } else { "Oops" })
+}
 
 // The mixer only lists sessions on the default playback device. Calls and
 // recordings may use a different headset, or only have a microphone open.
@@ -79,7 +87,7 @@ pub struct CleanupPage {
     graphics: bool,
     tab: usize,
     apps: Vec<ram::App>,
-    ram_job: Option<mpsc::Receiver<(Vec<ram::App>, String)>>,
+    ram_job: Option<mpsc::Receiver<RamResult>>,
     chosen: Vec<bool>,
     review: Option<Instant>,
     status: String,
@@ -167,7 +175,7 @@ impl CleanupPage {
                     let (n, b) = cache::clear(&p, selected, drive, days);
                     (n, b, total - n)
                 });
-                let _ = tx.send((cache::scan(days), result));
+                let _ = tx.send((cache::scan(days), result, Instant::now()));
                 wake();
             });
     }
@@ -206,6 +214,7 @@ impl CleanupPage {
             .spawn(move || {
                 let result = if trim {
                     let mut saved = 0;
+                    let requested = selected.len();
                     let mut skipped = 0;
                     // Re-sample just before trimming. A review can stay open for a minute.
                     let fresh = ram::scan(wider);
@@ -231,6 +240,8 @@ impl CleanupPage {
                             bytes(saved),
                             t("Skipped")
                         ),
+                        Some(skipped < requested),
+                        Instant::now(),
                     )
                 } else {
                     let mut apps = ram::scan(wider);
@@ -245,13 +256,14 @@ impl CleanupPage {
                     } else {
                         String::new()
                     };
-                    (apps, status)
+                    (apps, status, None, Instant::now())
                 };
                 let _ = tx.send(result);
                 wake();
             });
     }
-    fn poll(&mut self) {
+    fn poll(&mut self) -> Option<&'static str> {
+        let mut cue = None;
         if let Some(result) = self
             .ram_job
             .as_ref()
@@ -259,7 +271,8 @@ impl CleanupPage {
             .filter(|r| !matches!(r, Err(mpsc::TryRecvError::Empty)))
         {
             match result {
-                Ok((apps, status)) => {
+                Ok((apps, status, cleaned, finished)) => {
+                    cue = outcome(cleaned, finished);
                     self.checked = Some(Instant::now());
                     self.chosen = vec![false; apps.len()];
                     self.apps = apps;
@@ -272,11 +285,12 @@ impl CleanupPage {
             self.ram_job = None;
         }
         let Some(rx) = self.pending.as_ref() else {
-            return;
+            return cue;
         };
         match rx.try_recv() {
-            Ok((p, done)) => {
+            Ok((p, done, finished)) => {
                 self.status = if let Some((n, b, skipped)) = done {
+                    cue = outcome(Some(n > 0), finished);
                     self.enabled.fill(false);
                     format!(
                         "{} {n} · {} · {} {skipped}",
@@ -296,12 +310,13 @@ impl CleanupPage {
                 }
                 self.plan = Some(p);
             }
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => return cue,
             Err(_) => {
                 self.status = t("Scan interrupted. Try again.");
             }
         }
         self.pending = None;
+        cue
     }
 }
 
@@ -376,7 +391,10 @@ impl Page for CleanupPage {
         self.review = None;
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
-        self.poll();
+        if let Some(cue) = self.poll().filter(|_| cx.current) {
+            ui.st.control_cue = Some(cue);
+            ui.animate();
+        }
         let live = cx.current && self.wake.is_some();
         if live && self.tab == 0 {
             if ui.st.time >= self.next {
@@ -1157,6 +1175,15 @@ impl CleanupPage {
             ui.animate();
         }
     }
+}
+
+#[test]
+fn cleanup_feedback_only_for_recent_actions() {
+    let now = Instant::now();
+    assert_eq!(outcome(None, now), None);
+    assert_eq!(outcome(Some(true), now), Some("Done"));
+    assert_eq!(outcome(Some(false), now), Some("Oops"));
+    assert_eq!(outcome(Some(true), now - std::time::Duration::from_secs(3)), None);
 }
 
 #[cfg(test)]

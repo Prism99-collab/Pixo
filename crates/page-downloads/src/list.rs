@@ -326,23 +326,41 @@ impl DownloadsPage {
             y += 34.;
         }
         if self.snap.jobs.is_empty() {
+            let mode = Mode::from_key(&cx.settings.dl_kind);
             let hint = if self.snap.loaded {
-                empty(Mode::from_key(&cx.settings.dl_kind))
+                empty(mode)
             } else {
                 "Loading…"
             };
+            let glyph = match mode {
+                Mode::Auto => "\u{E896}",
+                Mode::Video => style(Kind::Video, th).0,
+                Mode::Audio => style(Kind::Audio, th).0,
+                Mode::Images => style(Kind::Images, th).0,
+                Mode::Page => style(Kind::Page, th).0,
+                Mode::File => style(Kind::File, th).0,
+            };
             let mid = (r.bottom() + y) * 0.5;
-            ui.cv.text(
-                "\u{E896}",
-                rect(r.x, mid - 27., r.w, 21.),
-                &TextStyle::icon(17., th.accent),
-            );
-            let area = rect(r.x + 5., mid + 2., r.w - 10., 25.);
+            let icon = rect(r.cx() - 31., mid - 30., 62., 30.);
+            pixo_kit::companion::illustration(ui, cx, icon, glyph);
             let label = t(hint);
-            ui.cv
-                .text(&label, area, &th.text_dim(11.).middle().center().trim());
+            let text = th.text(11.5).wrap().line_height(14.).max_lines(2).middle().center().trim();
+            let width = (ui.cv.measure(&label, &text, r.w - 10.).w + 18.).min(r.w - 10.);
+            let area = rect(r.cx() - width * 0.5, mid + 2., width, 30.);
             let hit = ui.interact(id("dl.tip"), area);
-            ui.tip(&hit, area, &label);
+            let hover = ui.fade(id("dl.tip.hover"), self.snap.loaded && hit.hovered, 0.13);
+            ui.cv.text(&label, area, &text.color(th.ink.mix(th.accent, hover * 0.4)));
+            if self.snap.loaded {
+                ui.tip(&hit, area, &t("Paste a link or type a song"));
+                if hit.hovered {
+                    ui.cursor(pixo_ui::Cursor::Hand);
+                }
+                if hit.clicked && cx.current {
+                    ui.set_focus(id("dl.url"));
+                    self.keyboard(ui, cx, true);
+                    ui.animate();
+                }
+            }
         }
         self.check_results(top, r.h, y, now);
         for i in 0..self.snap.jobs.len() {
@@ -682,6 +700,7 @@ impl DownloadsPage {
                     Action::Versions => self.versions(ui, cx, j),
                     Action::Remove => {
                         g.dismiss(j.id);
+                        ui.st.control_cue = Some("Eat");
                         self.clipboard = None;
                     }
                 }
@@ -719,6 +738,35 @@ impl DownloadsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_downloads_focus_the_input_without_submitting() {
+        pixo_ui::win::init_com();
+        let g = pixo_ui::Gfx::new(true).unwrap();
+        let off = g.offscreen(396, 113, 1.).unwrap();
+        let th = Theme::for_key("neon", 12);
+        let mut page = DownloadsPage::sample();
+        page.snap.jobs.clear();
+        let mut st = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        let mut cmds = Vec::new();
+        for i in 0..3 {
+            input.mouse_in = true;
+            input.mouse = pt(198., 72.);
+            input.down[0] = i == 1;
+            input.pressed[0] = i == 1;
+            input.released[0] = i == 2;
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, i as f64 / 30.);
+            page.list(&mut ui, &mut Cx {
+                th: &th, current: true, settings: &mut Settings::default(),
+                cmds: &mut cmds, menu: &mut Default::default(),
+            }, rect(0., 0., 396., 113.));
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+        }
+        assert_eq!(st.focus, id("dl.url"));
+        assert_eq!(cmds, [Cmd::WantKeyboard(true), Cmd::HoldOpen(true)]);
+        assert!(page.snap.jobs.is_empty());
+    }
     #[test]
     fn replacing_stop_during_a_click_cannot_trigger_a_new_action() {
         let row = id("test.download");

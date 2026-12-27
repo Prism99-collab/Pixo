@@ -46,7 +46,7 @@ pub(super) fn paint(
     // Canvas arcs start at twelve o’clock. Center smiles at 180° and brows at 0°.
     let smile = matches!(
         mood,
-        "hello" | "wave" | "happy" | "smile" | "nod" | "done" | "excited" | "spin" | "gulp"
+        "satisfied" | "hello" | "wave" | "happy" | "smile" | "nod" | "done" | "excited" | "spin" | "gulp"
     ) || playing && mood == "idle";
     for side in [-1., 1.] {
         let angle = side * 0.36 + yaw;
@@ -58,12 +58,24 @@ pub(super) fn paint(
                 "listen" => 0.65 + 0.2 * (t * 3.).sin() * side,
                 _ => 0.75,
             };
-        if matches!(mood, "love" | "happy" | "proud" | "done" | "wave") {
+        if matches!(mood, "love" | "happy" | "proud" | "done" | "wave" | "satisfied") {
             ui.cv
                 .fill_ellipse(pt(c.x + side * 5.3, c.y + 3.), 1.45, 0.78, warm.a(0.38 * e));
         }
         let eye = pt(x, y);
         match mood {
+            "concerned" => {
+                ui.cv.fill_ellipse(eye, 1.22, 1.54 * open.max(0.28), ink);
+                ui.cv.line(pt(x - side * 1.35, y - 2.95), pt(x + side * 1.28, y - 2.12),
+                    ink, &Stroke::round(0.86));
+            }
+            "confused" => {
+                let lift = if side < 0. { pulse } else { 0. };
+                ui.cv.fill_ellipse(eye, 1.3, (1.25 + lift * 0.63) * open.max(0.24), ink);
+                ui.cv.line(pt(x - 1.3, y - 2.2 - lift * 1.35), pt(x + 1.35, y - 2.6 - lift),
+                    ink, &Stroke::round(0.9));
+            }
+            "scan" => ui.cv.fill_ellipse(eye, 1.42, (1.76 + side * yaw) * open.max(0.25), ink),
             "dizzy" | "overload" => {
                 ui.cv.push_rotate(u * 690. * side, eye);
                 ui.cv
@@ -114,7 +126,9 @@ pub(super) fn paint(
     }
     let mouth = pt(c.x, c.y + 3.35);
     match mood {
-        "sad" | "overload" => ui.cv.arc(
+        "confused" => ui.cv.line(pt(mouth.x - 1.1, mouth.y + 0.35),
+            pt(mouth.x + 1., mouth.y - 0.1), ink, &Stroke::round(0.84)),
+        "sad" | "overload" | "concerned" => ui.cv.arc(
             pt(c.x, c.y + 4.3),
             1.4,
             296.,
@@ -181,9 +195,9 @@ pub(super) fn paint(
         return;
     }
     match mood {
-        "curious" | "alert" => {
+        "curious" | "confused" | "alert" => {
             let p = pt(c.x + 11., c.y - 5. - 2.1 * pulse);
-            if mood == "curious" {
+            if mood != "alert" {
                 ui.cv
                     .stroke_path(QUESTION, p, 1., th.accent.a(e), &Stroke::round(0.84));
             } else {
@@ -196,7 +210,7 @@ pub(super) fn paint(
             }
             ui.cv.fill_circle(pt(p.x, p.y + 2.16), 0.5, th.accent.a(e));
         }
-        "tired" | "overload" | "sad" => {
+        "tired" | "overload" | "sad" | "concerned" => {
             let p = if mood == "sad" {
                 pt(c.x + 4.8, c.y + 1.9 + 4.1 * u * u)
             } else {

@@ -250,6 +250,17 @@ pub struct Tip {
     pub anchor: Rect,
 }
 
+const HINT_DELAY: f64 = 0.55;
+
+// A critically damped response can still overshoot with enough inherited
+// momentum. Keep speed towards the new selection, capped below ω * distance.
+fn retarget_selection(s: &mut Spring, target: f32, response: f32) {
+    let distance = target - s.value;
+    let limit = distance * (5.0 / response);
+    s.velocity = s.velocity.clamp(limit.min(0.), limit.max(0.));
+    s.configure(response, 1.);
+}
+
 struct Kept<T> {
     v: T,
     used: u64,
@@ -486,7 +497,7 @@ impl<'a, 'g> Ui<'a, 'g> {
         // follow-up frame makes a delayed hint appear even on an idle window.
         let previous_tip = st.tip.take().map(|t| t.id);
         if let Some(t) = st.tip_next.take() {
-            let wait = 0.55 - (st.time - st.hover_since);
+            let wait = HINT_DELAY - (st.time - st.hover_since);
             if wait <= 0.0 {
                 st.tip = Some(t);
             } else {
@@ -727,6 +738,18 @@ impl<'a, 'g> Ui<'a, 'g> {
         }
     }
 
+    /// Read the current frame's anchor after drawing the controls. A delayed
+    /// hint must disappear immediately if its widget moves out of reach.
+    pub fn visible_hint(&self) -> Option<(&Tip, f32)> {
+        let tip = self.st.tip_next.as_ref()?;
+        if self.st.tip.as_ref()?.id != tip.id || self.st.active != 0 || self.input.touch {
+            return None;
+        }
+        let age = self.st.time - self.st.hover_since - HINT_DELAY;
+        let level = if self.st.reduce_motion { 1. } else { Ease::OutCubic.at((age / 0.115) as f32) };
+        Some((tip, level))
+    }
+
     pub fn cursor(&mut self, c: Cursor) {
         self.st.cursor = c;
     }
@@ -820,6 +843,16 @@ impl<'a, 'g> Ui<'a, 'g> {
         self.spring_raw(id, target, true, Some(from), |s| s.configure(response, ratio))
     }
 
+    /// Follow a selected index, retaining velocity through a run of changes.
+    pub fn selection(&mut self, id: Id, target: f32) -> f32 {
+        self.selection_with(id, target, 0.145)
+    }
+
+    /// Response in seconds, as for spring_fine. Each moving edge has its own id.
+    pub fn selection_with(&mut self, id: Id, target: f32, response: f32) -> f32 {
+        self.spring_raw(id, target, true, None, |s| retarget_selection(s, target, response.max(0.04)))
+    }
+
     /// Jumps a spring to a value now.
     pub fn spring_snap(&mut self, id: Id, value: f32) {
         if let Some(k) = self.st.springs.get_mut(&id) {
@@ -877,9 +910,7 @@ impl<'a, 'g> Ui<'a, 'g> {
         if level == 0. && !self.st.springs.contains_key(&key) {
             return 0.;
         }
-        // Preserve velocity on reversal. A press must still register when
-        // pointer-down and pointer-up arrived in the same frame.
-        let value = self.spring_raw(key, level, true, Some(0.), |s| s.configure(response, 1.));
+        let value = self.spring_raw(key, level, true, Some(0.), |s| retarget_selection(s, level, response));
         if level == 0. && value == 0. {
             self.st.springs.remove(&key);
         }
@@ -989,6 +1020,30 @@ mod tests {
     }
 
     #[test]
+    fn selection_tracks_interruptions_without_coasting_past_the_target() {
+        let mut s = Spring::new(0.);
+        for target in [18., 2., 2.1, 6., 0., 9., 1.] {
+            let before = s.value;
+            retarget_selection(&mut s, target, 0.145);
+            s.target = target;
+            s.step_fine(0.016);
+            assert!((s.value - target).abs() < (before - target).abs());
+            assert!((before.min(target)..=before.max(target)).contains(&s.value));
+        }
+        // At high initial velocity even a tiny remaining distance must settle
+        // on the near side of the destination.
+        s.velocity = 90.;
+        let target = s.value + 0.01;
+        retarget_selection(&mut s, target, 0.145);
+        s.target = target;
+        for _ in 0..20 {
+            s.step_fine(0.025);
+            assert!(s.value <= target);
+        }
+        assert_eq!(s.value, target);
+    }
+
+    #[test]
     fn feedback_eases_and_releases_idle_controls() {
         crate::win::init_com();
         let gfx = crate::Gfx::new(true).unwrap();
@@ -1022,6 +1077,7 @@ mod tests {
             let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, time);
             let r = Response { id: 1, hovered, ..Default::default() };
             ui.tip(&r, rect(0., 0., 16., 16.), "Settings");
+            assert_eq!(ui.visible_hint().is_some(), time == 0.7);
             surface.end(&gfx, ui.end()).unwrap();
             assert_eq!((state.tip.is_some(), state.animating), (visible, repaint));
         }

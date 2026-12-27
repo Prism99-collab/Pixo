@@ -519,6 +519,15 @@ impl SearchPage {
     }
 }
 impl Page for SearchPage {
+    fn file_search_pending(&self) -> bool {
+        self.tab == 0 && !self.query.trim().is_empty() && !self.error
+            && self.index.as_ref().is_some_and(|idx| {
+                idx.engine.plan().is_none_or(|plan| {
+                    plan.gen != idx.gen || plan.query != self.query || plan.pending_files
+                })
+            })
+    }
+
     fn full_chat(&self) -> bool {
         self.tab == 1 && self.full_chat && !self.chat.borrow().popped
     }
@@ -1174,6 +1183,11 @@ impl Page for SearchPage {
                 cx.cmds.push(Cmd::Close)
             } else {
                 self.error = true;
+                ui.st.control_cue = Some("Oops");
+                if self.launcher && cx.settings.notch_face {
+                    self.face.react("Oops", ui.st.time);
+                }
+                ui.animate();
             }
         }
     }
