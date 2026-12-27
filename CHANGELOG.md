@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.7.1] — 2026-12-27
+
+You’re in a Discord call, someone starts talking, and a link lands in chat. Open **Calls → Room** to see who’s speaking and read the message without leaving what you’re doing.
+
+### Inside the room
+
+- **People** shows up to nine members at a time. Scroll or use the arrows to move through the room. When someone on another page starts talking, click **Show speakers** to jump to them.
+- **Chat** fits up to four messages, even when one includes a file. Hold a row for a quick look or click to read a longer message. Press **Esc** to return to the conversation with your draft intact.
+- **Quick replies** puts a saved phrase in the reply box. Edit it if you like, check the chat name above the tabs, then press **Enter** to send through Discord.
+
+Keep the Discord desktop app open with the room visible. If the chat name looks wrong, select the conversation in Discord and click **Sync** in Pixo. The voice room and text chat can be different. If Pixo can’t confirm a send, check Discord before retrying.
+
+Speaker indicators and attachment previews depend on what Discord shows. Animated previews follow the visible media in Discord.
+
+### Get the update
+
+Open **Preferences → Updates** in Pixo, or choose **x64** for Intel and AMD PCs or **arm64** for Windows on Arm. The installers are unsigned. You can verify your download with **SHA256SUMS.txt** below.
+
 ## [3.7.0] — 2026-12-27
 
 Drag a file toward the notch and watch Pixo’s eyes follow it. Finish a download and you’ll get a little smile. In 3.7.0, the face gives you a quick hint about what’s happening, even when there’s no room for another line of text.
