@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.6.4] — 2026-12-27
+
+Pixo 3.6.4 fixes a few things that could get in the way when you switch apps or move quickly between pages.
+
+- **Music** keeps playback controls tied to the player you selected. Changing tracks quickly no longer leaves the previous cover on screen while the new one loads.
+- **Phone and file drops** handle large groups of files more efficiently. A delayed drop can’t land on a different page if you switch away.
+- **Hardware** keeps network traffic readings moving while a ping is pending and clears stale latency values.
+- **Search** refreshes its file index even when files change frequently.
+- **Appearance** makes selected tabs easier to spot, tones down Neon highlights and improves spacing on Home and Settings. Cleanup now shows exactly which items you selected.
+
+To update, open **Preferences → Updates** in Pixo. For a fresh install, choose **x64** for Intel or AMD PCs, or **arm64** for Windows on Arm.
+
 ## [3.6.3] — 2026-12-26
 
 ### What’s using your PC?
