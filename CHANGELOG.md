@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.7.0] — 2026-12-27
+
+Drag a file toward the notch and watch Pixo’s eyes follow it. Finish a download and you’ll get a little smile. In 3.7.0, the face gives you a quick hint about what’s happening, even when there’s no room for another line of text.
+
+### Try these first
+
+- **Give Pixo a new sound.** Open **Preferences → Sounds → Actions** and try **Ripple**. You can turn down swipes and scrolling without making your notifications quieter. The new Mixer, Actions, Face and Alerts tabs let you preview sounds as you adjust them.
+- **Check a reading without leaving your page.** Hover over Hardware for CPU usage or Weather for the temperature. If you’ve assigned a shortcut, Pixo shows that instead. Previews use readings already on hand.
+- **Watch the face while you work.** Pixo looks around during file searches, moves to the beat on Music and looks concerned when Hardware raises a warning.
+
+### Around the notch
+
+Tabs and page icons are easier to pick out, especially on custom backgrounds. Change direction halfway through a swipe and the selection moves smoothly from where it was. Empty pages now offer a useful next step, like creating your first window layout in Desks.
+
 ## [3.6.4] — 2026-12-27
 
 Pixo 3.6.4 fixes a few things that could get in the way when you switch apps or move quickly between pages.
