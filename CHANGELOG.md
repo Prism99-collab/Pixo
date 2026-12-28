@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.7.2] — 2026-12-28
+
+Try typing **“Open Edge and Spotify”** in Ask Pixo. You can now launch several apps in one request, then ask Pixo to **“Minimize Edge”** or **“Restore Spotify”** when you want to switch focus.
+
+### Ask Pixo
+
+- **Find an app by what it does.** Try “Open my browser” or “Open a video editor.” If Pixo offers a few matches, type the name you want. With search learning enabled, your picks help rank future matches on this PC.
+- **Jump to a folder.** “Open my downloads” goes straight to your Windows Downloads folder. App requests now use the launcher directly, so they don’t have to wait for a file search.
+- **Keep control of AI tools.** Pixo checks your web, memory and tools preferences before offering an action to the assistant and again before running it.
+
+### Around the notch
+
+- Pixo’s eyes lead and its head follows with a slight tilt. Move the pointer away and it settles back into place.
+- Sliders catch quick clicks and the last bit of a drag. Changing scroll direction feels more immediate, especially in long lyrics.
+- **Calls** keeps your latest call at the top even if it ends while history is loading. In **Weather**, picking another day in week two no longer sends you back to week one.
+- Multi-step AI requests use fewer copies of your chat and images. **Music** spends less time laying out lyrics you can’t see.
+
+### Get the update
+
+Open **Preferences → Updates** in Pixo. For a fresh install, choose **x64** for Intel or AMD PCs and **arm64** for Windows on Arm. The installers are unsigned. You can check your download against [SHA256SUMS.txt](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.2/SHA256SUMS.txt).
+
 ## [3.7.1] — 2026-12-27
 
 You’re in a Discord call, someone starts talking, and a link lands in chat. Open **Calls → Room** to see who’s speaking and read the message without leaving what you’re doing.
