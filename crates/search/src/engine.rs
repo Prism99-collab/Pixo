@@ -6,6 +6,7 @@
 //!  • Enter, Tab and the arrows never act on an old list: if the newest answer isn't drawn yet (`plan().gen` is not
 //!    what `query` returned), it's worked out on the spot first with `compute`.
 
+mod apps;
 use crate::answers::{self, Answer};
 use crate::command_scope;
 use crate::downloads::{self, DownloadSearch};

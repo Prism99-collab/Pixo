@@ -64,7 +64,7 @@ fn link(value: &str) -> Option<String> {
 pub(super) fn direct(text: &str) -> &str {
     let mut s = text.trim();
     for _ in 0..4 {
-        let Some(rest) = strip(s, &["please ", "can you ", "could you ", "would you ", "can u ", "pls ", "hey pixo, ", "pixo, ", "peux-tu ", "tu peux ", "pourrais-tu ", "please, ", "hey pixo ", "hey, ", "hey ", "yo "]) else { break };
+        let Some(rest) = strip(s, &["please ", "can you ", "could you ", "would you ", "can u ", "could u ", "would u ", "pls ", "plz ", "hey pixo! ", "pixo ", "bro ", "bro, ", "hey pixo, ", "pixo, ", "peux-tu ", "tu peux ", "pourrais-tu ", "please, ", "hey pixo ", "hey, ", "hey ", "yo "]) else { break };
         s = rest;
     }
     s

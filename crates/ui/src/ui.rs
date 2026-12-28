@@ -100,6 +100,10 @@ pub struct Input {
 }
 
 impl Input {
+    pub fn contact_cancelled(&self) -> bool {
+        self.direct.cancelled
+    }
+
     pub(crate) fn wheel_tick(&mut self, horizontal: bool, delta: f32) {
         let (total, tail) = if horizontal {
             (&mut self.wheel_h, &mut self.page_wheel_h)
@@ -387,6 +391,15 @@ impl UiState {
         // one-off scroll areas for individual files, conversations and notes.
         if self.scrolls.len() > 128 {
             prune(&mut self.scrolls, now, 3600);
+        }
+        // Conversation-specific editors own undo buffers, never the drafts.
+        // Drop stale buffers under pressure without disturbing active typing.
+        if self.edits.len() > 128 {
+            let focus = self.focus;
+            self.edits.retain(|id, state| *id == focus || now.saturating_sub(state.last_used) < 3600);
+            if self.edits.capacity() > self.edits.len().max(128) * 3 {
+                self.edits.shrink_to(128);
+            }
         }
     }
 
@@ -1176,6 +1189,20 @@ mod tests {
         state.settle();
         assert_eq!(state.scroll(10).y, 96.);
         assert_eq!(state.scroll(10).spring.velocity, 0.);
+    }
+
+    #[test]
+    fn stale_editor_buffers_are_pruned_but_recent_and_focused_survive() {
+        let mut state = UiState::default();
+        for id in 1..=150 {
+            state.edits.entry(id).or_default();
+        }
+        state.focus = 10;
+        state.frame = 5000;
+        state.edits.get_mut(&90).unwrap().last_used = 4999;
+        state.collect();
+        assert_eq!(state.edits.len(), 2);
+        assert!(state.edits.contains_key(&10) && state.edits.contains_key(&90));
     }
 
     #[test]

@@ -507,16 +507,8 @@ impl FlowPage {
                 return;
             }
         } else {
-            let wheel = ui.wheel_over(list);
-            self.offset = self
-                .offset
-                .saturating_add_signed(if wheel < 0. {
-                    1
-                } else if wheel > 0. {
-                    -1
-                } else {
-                    0
-                })
+            let wheel = pixo_kit::wheel_step(ui, id("flow.recent.scroll"), list);
+            self.offset = self.offset.saturating_add_signed(-wheel as isize)
                 .min(count.saturating_sub(visible));
             for (j, &(i, seconds)) in rows.iter().skip(self.offset).take(visible).enumerate() {
                 let item = &self.log.items[i];
@@ -560,19 +552,7 @@ impl FlowPage {
                     }
                 }
             }
-            if count > visible {
-                let h = (list.h * visible as f32 / count as f32).max(12.);
-                ui.cv.fill_rrect(
-                    rect(
-                        list.right() - 2.,
-                        list.y + (list.h - h) * self.offset as f32 / (count - visible) as f32,
-                        2.,
-                        h,
-                    ),
-                    1.,
-                    th.ink.a(0.34),
-                );
-            }
+            self.scroll_marker(ui, th, list, count, visible);
         }
         let bottom = if (activity || first_use) && has_project {
             at(130., 161., 193., 27.)
@@ -755,7 +735,9 @@ mod tests {
         };
         // The fourth item can be reached from any column in the list without
         // changing sections, including over the per-item action buttons.
-        event(&mut p, 402., 116., -1.);
+        event(&mut p, 402., 116., -0.25);
+        assert_eq!((p.tab, p.offset), (0, 0));
+        event(&mut p, 402., 116., -0.75);
         assert_eq!((p.tab, p.offset), (0, 1));
         event(&mut p, 116., 116., 1.);
         assert_eq!((p.tab, p.offset), (0, 0));

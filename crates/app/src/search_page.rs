@@ -83,6 +83,7 @@ struct SearchVisit {
 #[derive(Default)]
 pub struct SearchPage {
     pub wake: Option<Wake>,
+    pub launcher_index: Arc<std::sync::OnceLock<LauncherIndex>>,
     tab: usize,
     query: String,
     index: Option<Index>,
@@ -305,7 +306,7 @@ impl SearchPage {
         if self.tab <= 1 {
             self.notes.prepare(wake.clone());
             let idx = self.index.get_or_insert_with(|| {
-                let apps = LauncherIndex::new(wake.clone());
+                let apps = self.launcher_index.get_or_init(|| LauncherIndex::new(wake.clone())).clone();
                 let files = FileIndex::new();
                 let engine = SearchEngine::new(apps.clone(), files.clone(), wake.clone());
                 Index {

@@ -1,6 +1,26 @@
 use super::*;
 use pixo_ui::mix;
+pub(super) struct Choices {
+    language: &'static str,
+    items: Vec<(String, String)>,
+}
+
 impl ConverterPage {
+    // Invalidated when the sheet, query, exchange rates or UI language changes.
+    // Keep allocation and case folding out of every animation frame.
+    fn update_choices(&mut self, sheet: Sheet) {
+        let language = pixo_core::loc::language();
+        if self.choices.as_ref().is_some_and(|c| c.language == language) { return; }
+        let q = self.query.trim().to_lowercase();
+        let mut items = self.options(sheet);
+        let pair = self.state.pair();
+        items.retain(|(k, v)| {
+            (sheet != Sheet::Results || (k != pair[0] && k != pair[1]))
+                && (q.is_empty() || k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q))
+        });
+        self.choices = Some(Choices { language, items });
+    }
+
     fn options(&self, sheet: Sheet) -> Vec<(String, String)> {
         if sheet == Sheet::Category {
             return cv::CATEGORIES
@@ -49,16 +69,14 @@ impl ConverterPage {
         }
         if edit.changed {
             self.offset = 0;
+            self.choices = None;
         }
-        let q = self.query.trim().to_lowercase();
-        let mut items = self.options(sheet);
+        self.update_choices(sheet);
+        let Some(choices) = &self.choices else { return };
+        let items = &choices.items;
         let pair = self.state.pair();
-        items.retain(|(k, v)| {
-            (sheet != Sheet::Results || (k != pair[0] && k != pair[1]))
-                && (q.is_empty() || k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q))
-        });
         let pages = items.len().div_ceil(10).max(1);
-        let wheel = ui.wheel_over(r);
+        let wheel = pixo_kit::wheel_step(ui, id("cv.sheet.rows"), r);
         if wheel != 0. {
             self.offset = self
                 .offset
@@ -110,7 +128,7 @@ impl ConverterPage {
             let resp = capsule(
                 ui,
                 th,
-                mix(id("cv.choice"), i as u64),
+                mix(id("cv.choice"), id(key)),
                 a,
                 &text,
                 if on { Tone::Selected } else { Tone::Plain },

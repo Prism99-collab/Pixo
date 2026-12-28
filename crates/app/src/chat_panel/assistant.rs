@@ -50,27 +50,15 @@ pub(super) fn request(text: &str) -> Request<'_> {
             return Request::Web(text[prefix.len()..].trim());
         }
     }
-    for prefix in [
-        "/app ",
-        "/launch ",
-        "/open ",
-        "run ",
-        "ouvre ",
-        "lance ",
-        "start ",
-        "please open ",
-        "please launch ",
-        "open ",
-        "launch ",
-        "/find ",
-        "find files ",
-        "find file ",
-        "find my ",
-        "locate ",
-        "find me ",
-    ] {
+    const OPEN: &[&str] = &[
+        "/app ", "/launch ", "/open ", "open up ", "pull up ", "fire up ", "start up ",
+        "abre ", "inicia ", "run ", "ouvre ", "lance ", "start ", "open ", "launch ",
+    ];
+    if let Some(prefix) = OPEN.iter().find(|p| lower.starts_with(**p)) {
+        return Request::Find(super::steps::app_name(text[prefix.len()..].trim()), true);
+    }
+    for prefix in ["/find ", "find files ", "find file ", "find my ", "locate ", "find me "] {
         if lower.starts_with(prefix) {
-            let app = matches!(prefix, "run " | "ouvre " | "lance " | "/app " | "/launch " | "/open " | "open " | "launch " | "please open " | "please launch " | "start ");
             let q = text[prefix.len()..].trim();
             let q = q.split_once(" where ").map_or(q, |p| p.0);
             if prefix == "find me "
@@ -81,7 +69,7 @@ pub(super) fn request(text: &str) -> Request<'_> {
             {
                 continue;
             }
-            return Request::Find(q.trim_matches(['"', '?', ' ']), app);
+            return Request::Find(q.trim_matches(['"', '?', ' ']), false);
         }
     }
     Request::Chat
@@ -93,6 +81,7 @@ pub(super) struct Local {
     pub reversible: bool,
     pub text: String,
     pub app: bool,
+    pub app_query: Option<String>,
     pub action: Option<super::dispatch::Action>,
     pub pc_action: Option<super::pc::Action>,
     pub memory_change:Option<pixo_ai::memory::Change>,
@@ -102,6 +91,17 @@ pub(super) struct Local {
 }
 
 pub(super) fn find(engine: &SearchEngine, q: &str, app: bool) -> Local {
+    if app {
+        let entries = engine.app_candidates(q);
+        let text = if entries.is_empty() && engine.apps_loading() {
+            "The app list is still loading. Try again in a moment."
+        } else if entries.is_empty() {
+            "No matching installed app. Try its Start menu name."
+        } else {
+            "Choose an app or say “open the second one”."
+        };
+        return Local { text: text.into(), entries, app, app_query: Some(q.to_owned()), ..Default::default() };
+    }
     let plan = engine.compute(q, 0, true);
     let mut entries = Vec::new();
     for entry in plan
@@ -110,9 +110,7 @@ pub(super) fn find(engine: &SearchEngine, q: &str, app: bool) -> Local {
         .map(|(e, _)| e)
         .chain(plan.files.iter().map(|(e, _, _)| e))
     {
-        if (app && entry.kind == Kind::App)
-            || (!app && matches!(entry.kind, Kind::File | Kind::Folder))
-        {
+        if matches!(entry.kind, Kind::File | Kind::Folder) {
             if entries.iter().any(|(_, p)| p == &entry.target) {
                 continue;
             }
@@ -124,8 +122,6 @@ pub(super) fn find(engine: &SearchEngine, q: &str, app: bool) -> Local {
     }
     let text = if entries.is_empty() {
         "No matches yet. Check Search indexing and try again."
-    } else if app {
-        "Select an app to launch."
     } else {
         "Choose a file to open its folder."
     };
@@ -401,6 +397,10 @@ mod tests {
         assert_eq!(request("play New Rules on spotify"), Request::Spotify("New Rules"));
         assert_eq!(request("/memory"), Request::Memory);
         assert_eq!(request("find me a recipe"), Request::Chat);
+        assert_eq!(request("bro, could u pull up my usual browser pls?"), Request::Find("browser",true));
+        assert_eq!(request("open up VS Code for me please"), Request::Find("VS Code",true));
+        assert_eq!(request("open The Sims"), Request::Find("The Sims",true));
+        assert_eq!(request("do not open Discord"), Request::Chat);
         assert_eq!(request("send a message"), Request::Chat);
     }
     #[test]

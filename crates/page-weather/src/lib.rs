@@ -191,7 +191,12 @@ impl WeatherPage {
             self.finish_search(ui, cx);
             return;
         }
-        ui.cv.text(&t("Type a city: Pixo keeps it, and asks for its forecast only while this page is open"),rect(x,y+24.,w,18.),&th.text_dim(10.5).middle().trim());
+        let hint = if cx.settings.idle_part("weather") {
+            "Your saved city also updates the temperature on the closed notch."
+        } else {
+            "Choose a city to see its hourly and daily forecast."
+        };
+        ui.cv.text(&t(hint), rect(x, y + 24., w, 18.), &th.text_dim(10.5).middle().trim());
         let ed = field(
             ui,
             th,

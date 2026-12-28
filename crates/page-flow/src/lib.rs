@@ -241,13 +241,20 @@ impl FlowPage {
         self.filter = 0
     }
     fn scroll(&mut self, ui: &mut Ui, r: Rect, n: usize, visible: usize) {
-        let wheel = ui.wheel_over(r);
+        let key = pixo_ui::mix(id("flow.list.scroll"), (self.tab * 2 + usize::from(self.project.is_some())) as u64);
+        let wheel = pixo_kit::wheel_step(ui, key, r);
         if wheel < 0. {
-            self.offset += 1
+            self.offset = self.offset.saturating_add(1)
         } else if wheel > 0. {
             self.offset = self.offset.saturating_sub(1)
         }
         self.offset = self.offset.min(n.saturating_sub(visible))
+    }
+    fn scroll_marker(&self, ui: &mut Ui, th: &Theme, list: Rect, count: usize, visible: usize) {
+        if count <= visible { return; }
+        let h = (list.h * visible as f32 / count as f32).max(12.).min(list.h);
+        let y = list.y + (list.h - h) * self.offset as f32 / (count - visible) as f32;
+        ui.cv.fill_rrect(rect(list.right() - 2., y, 2., h), 1., th.ink.a(0.38));
     }
     fn pick(&mut self, index: usize) {
         self.project = Some(index);
@@ -365,7 +372,9 @@ impl FlowPage {
                     }
                 }
             }
-            self.scroll(ui, at(0., 93., 323., 91.), list.len(), 2);
+            let area = at(0., 93., 323., 91.);
+            self.scroll(ui, area, list.len(), 2);
+            self.scroll_marker(ui, th, area, list.len(), 2);
             for (j, i) in list.iter().skip(self.offset).take(2).enumerate() {
                 let item = &self.log.items[*i];
                 let y = 96. + j as f32 * 44.;
@@ -438,7 +447,9 @@ impl FlowPage {
             ui.animate();
             return;
         }
-        self.scroll(ui, r, list.len(), 4);
+        let area = at(0., 32., 323., 152.);
+        self.scroll(ui, area, list.len(), 4);
+        self.scroll_marker(ui, th, area, list.len(), 4);
         for (j, index) in list.iter().skip(self.offset).take(4).enumerate() {
             let p = &self.log.projects[*index];
             let y = 32. + j as f32 * 39.;

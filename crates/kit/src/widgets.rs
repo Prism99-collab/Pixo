@@ -448,26 +448,35 @@ pub fn tab_segment(ui: &mut Ui, th: &Theme, key: Id, r: Rect, labels: &[&str], s
     wheel_selection(ui, key, r, labels.len(), selected)
 }
 
-/// Accumulate partial touchpad steps, without leaking wheel events to a parent.
-pub fn wheel_selection(ui: &mut Ui, key: Id, r: Rect, count: usize, selected: usize) -> Option<usize> {
+/// One discrete choice per detent. Never advance a whole row, option or
+/// seek step for each tiny touchpad packet. Continuous controls use wheel_over.
+pub fn wheel_step(ui: &mut Ui, key: Id, r: Rect) -> f32 {
     let wheel = ui.wheel_over(r);
-    // A diagonal touchpad packet must not also turn the outer page.
-    if wheel != 0. { ui.input.wheel_h = 0.; }
-    let carry = mix(key, 0x2100);
-    if wheel == 0. || count == 0 || ui.st.active != 0 {
-        return None;
-    }
+    if wheel == 0. { return 0.; }
+    ui.input.wheel_h = 0.;
+    accumulate_step(ui, key, wheel)
+}
+
+pub fn accumulate_step(ui: &mut Ui, key: Id, wheel: f32) -> f32 {
+    if wheel == 0. || ui.st.active != 0 { return 0.; }
     let now = ui.st.time as f32;
     let last = std::mem::replace(ui.keep(mix(key, 0x2101), now), now);
-    let ticks = ui.keep(carry, 0.);
+    let ticks = ui.keep(mix(key, 0x2100), 0.);
     if now - last > 0.35 || wheel.signum() != ticks.signum() {
         *ticks = 0.;
     }
     *ticks += (wheel * 120.).round();
-    if ticks.abs() < 120. {
+    if ticks.abs() < 120. { return 0.; }
+    *ticks %= 120.;
+    wheel.signum()
+}
+
+/// Accumulate partial touchpad steps, without leaking wheel events to a parent.
+pub fn wheel_selection(ui: &mut Ui, key: Id, r: Rect, count: usize, selected: usize) -> Option<usize> {
+    let wheel = wheel_step(ui, key, r);
+    if count == 0 || wheel == 0. {
         return None;
     }
-    *ticks %= 120.;
     // Coalesced wheel bursts must not skip over intermediate tabs.
     let next = selected.saturating_add_signed(if wheel < 0. { 1 } else { -1 }).min(count - 1);
     if next == selected {

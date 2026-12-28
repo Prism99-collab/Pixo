@@ -73,8 +73,12 @@ pub struct CallsPage {
     reset_editor: bool,
     job: Option<Receiver<&'static str>>,
     history: Option<Vec<Record>>,
+    history_load: Option<Receiver<Vec<Record>>>,
+    recent_ends: Vec<Record>,
+    history_saves: store::SaveQueue,
     apps: Vec<Entry>,
-    index: Option<LauncherIndex>,
+    index: Arc<std::sync::OnceLock<LauncherIndex>>,
+    app_source: std::sync::Weak<Vec<Entry>>,
     icons: pixo_page_clipboard::icons::Cache,
     visible: bool,
     gate: Option<VoiceGate>,
@@ -174,8 +178,10 @@ impl CallsPage {
         focus: Arc<FocusService>,
         notify: Option<Arc<Notifications>>,
         media: Media,
+        index: Arc<std::sync::OnceLock<LauncherIndex>>,
     ) -> Self {
         let mut page = Self::default();
+        page.index = index;
         page.svc = Some(Arc::new(Services {
             wake,
             audio,
@@ -215,13 +221,48 @@ impl CallsPage {
         }
         self.fx = Effects::default();
     }
-    fn load(&mut self) -> &mut Vec<Record> {
-        self.history.get_or_insert_with(|| {
-            store::load(HISTORY).unwrap_or_else(|| {
-                let rows: Vec<serde_json::Value> = store::load("calls.json").unwrap_or_default();
-                legacy_records(&rows)
-            })
+    fn read_history() -> Vec<Record> {
+        store::load(HISTORY).unwrap_or_else(|| {
+            let rows: Vec<serde_json::Value> = store::load("calls.json").unwrap_or_default();
+            legacy_records(&rows)
         })
+    }
+    fn load(&mut self) {
+        if self.history.is_some() || self.history_load.is_some() { return; }
+        let Some(v) = self.svc.as_ref() else { return };
+        let wake = v.wake.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("calls-load".into()).spawn(move || {
+            if tx.send(Self::read_history()).is_ok() { wake(); }
+        }).is_ok() {
+            self.history_load = Some(rx);
+        } else {
+            self.history = Some(Self::read_history());
+        }
+    }
+    fn receive_history(&mut self, closing: bool) {
+        let Some(rx) = &self.history_load else { return };
+        let saved = if closing {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Ok(rows) => Some(rows),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => None,
+            }
+        };
+        self.history_load = None;
+        // Never overwrite unread history with just the incoming call.
+        self.history = Some(saved.unwrap_or_else(Self::read_history));
+        self.merge_recent();
+    }
+    fn merge_recent(&mut self) {
+        if self.recent_ends.is_empty() { return; }
+        if let Some(h) = &mut self.history {
+            h.splice(..0, self.recent_ends.drain(..).rev());
+            h.truncate(30);
+            if self.svc.is_some() { self.history_saves.save(HISTORY, h.clone()); }
+        }
     }
     fn poll(&mut self, s: &Settings) {
         let Some(v) = self.svc.clone() else { return };
@@ -281,18 +322,11 @@ impl CallsPage {
                     && now.saturating_sub(start) >= 10_000
                 {
                     let len = now.saturating_sub(start) / 1000;
-                    let h = self.load();
-                    h.insert(
-                        0,
-                        (
-                            program(&key).into(),
-                            name,
-                            time::now_unix() - len as i64,
-                            len,
-                        ),
-                    );
-                    h.truncate(30);
-                    store::save(HISTORY, h);
+                    self.load();
+                    self.recent_ends.push((
+                        program(&key).into(), name, time::now_unix() - len as i64, len,
+                    ));
+                    self.merge_recent();
                 }
             }
             if let Some((key, _, _)) = &active {
@@ -331,8 +365,12 @@ impl CallsPage {
         }
     }
     fn list_apps(&mut self) {
-        let Some(i) = &self.index else { return };
+        let Some(i) = self.index.get() else { return };
         let entries = i.entries();
+        // The launcher publishes partial lists while indexing, including empty
+        // ones. Rescan once per new snapshot without retaining the old list.
+        if self.app_source.as_ptr() == Arc::as_ptr(&entries) { return; }
+        self.app_source = Arc::downgrade(&entries);
         self.apps.clear();
         for name in [
             "Discord",
@@ -403,7 +441,8 @@ impl Effects {
 impl Drop for CallsPage {
     fn drop(&mut self) {
         self.stop();
-        self.restore()
+        self.restore();
+        if !self.recent_ends.is_empty() { self.receive_history(true); }
     }
 }
 impl Page for CallsPage {
@@ -413,14 +452,7 @@ impl Page for CallsPage {
         self.next = 0;
         self.poll(cx.settings);
         if let Some(v) = &self.svc {
-            if self.index.is_none() {
-                let i = LauncherIndex::new(v.wake.clone());
-                i.refresh(false);
-                self.index = Some(i)
-            }
-            if let Some(index) = &self.index {
-                index.refresh(false);
-            }
+            self.index.get_or_init(|| LauncherIndex::new(v.wake.clone())).refresh(false);
             self.list_apps();
             if cx.settings.call_history {
                 self.load();
@@ -441,9 +473,11 @@ impl Page for CallsPage {
         // Keep the current sheet until the call identity changes in poll().
     }
     fn background(&mut self, s: &mut Settings) {
+        self.receive_history(false);
         self.poll(s)
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        self.receive_history(false);
         // A new call must not inherit undo history or the old keyboard grab.
         if cx.current && std::mem::take(&mut self.reset_editor) {
             let message = id("calls.message");
@@ -527,7 +561,7 @@ impl Page for CallsPage {
             &th.title(15.).middle().trim(),
         );
         if self.sheet != Sheet::Main {
-            if self.sheet == Sheet::Recent && self.apps.is_empty() {
+            if self.sheet == Sheet::Recent {
                 self.list_apps();
             }
             if button(
@@ -825,9 +859,7 @@ impl CallsPage {
                 );
             }
         }
-        if self.apps.is_empty() {
-            self.list_apps()
-        }
+        self.list_apps();
         let demo = ["Discord", "Teams", "Zoom", "WhatsApp"];
         let count = if self.svc.is_none() {
             4
@@ -863,7 +895,9 @@ impl CallsPage {
             let tile = rect(x + 102.5 * i as f32, y + 131., 96., 36.);
             let image = rect(tile.x + 7., tile.y + 8., 20., 20.);
             pixo_kit::faded_surface(ui, tile, th.pills.unwrap_or(th.ink), 0.065, false);
-            let res = pixo_kit::row_button(ui, th, mix(id("calls.start"), j as u64), tile);
+            // An index refresh can reorder tiles between press and release.
+            let target = self.apps.get(j).map_or(label, |e| e.target.as_str());
+            let res = pixo_kit::row_button(ui, th, mix(id("calls.start"), id(target)), tile);
             ui.tip(&res, tile, label);
             if !self
                 .svc
@@ -879,8 +913,10 @@ impl CallsPage {
                 &th.text(11.).semibold().middle().trim(),
             );
             if res.clicked {
-                if let (Some(index), Some(entry)) = (&self.index, self.apps.get(j)) {
-                    index.used(entry);
+                if let (Some(index), Some(entry)) = (self.index.get(), self.apps.get(j)) {
+                    if cx.settings.search_learn || cx.settings.search_frequent {
+                        index.used(entry);
+                    }
                     actions::launch(entry.target.clone());
                     cx.cmds.push(Cmd::Close)
                 }
@@ -1303,7 +1339,9 @@ impl CallsPage {
                 if !cx.settings.call_history || self.history.as_ref().is_none_or(Vec::is_empty) {
                     pixo_kit::companion::illustration(ui, cx, rect(x + 171., y + 14., 62., 33.), "\u{E717}");
                     ui.cv.text(
-                        &t(if cx.settings.call_history {
+                        &t(if cx.settings.call_history && self.history_load.is_some() {
+                            "Loading…"
+                        } else if cx.settings.call_history {
                             "No recent calls"
                         } else {
                             "Call history is off"
@@ -1375,14 +1413,16 @@ impl CallsPage {
                 .clicked
                 {
                     h.clear();
-                    store::save(HISTORY, h);
+                    self.offset = 0;
+                    if self.svc.is_some() { self.history_saves.save(HISTORY, h.clone()); }
+                    ui.animate();
                 }
                 (h.len(), 4)
             }
             Sheet::Main => return,
         };
         let wheel = if count > slots {
-            ui.wheel_over(rect(x, y, 404., 164.))
+            pixo_kit::wheel_step(ui, id("calls.list.wheel"), rect(x, y, 404., 164.))
         } else {
             0.
         };
@@ -1530,9 +1570,24 @@ mod tests {
         assert_eq!(elapsed(3601), "1:00:01");
     }
     #[test]
+    fn calls_ending_while_history_loads_stay_first() {
+        let mut p = CallsPage::sample();
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.history_load = Some(rx);
+        let row = |n| ("App".into(), format!("Call {n}"), n, 10);
+        p.recent_ends.extend([row(31), row(32)]);
+        p.receive_history(false);
+        assert!(p.history.is_none());
+        tx.send((1..=30).rev().map(row).collect()).unwrap();
+        p.receive_history(false);
+        assert!(p.recent_ends.is_empty());
+        assert_eq!(p.history.as_ref().unwrap(), &(3..=32).rev().map(row).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn preview_is_disconnected() {
         let p = CallsPage::sample();
-        assert!(p.svc.is_none() && p.index.is_none() && p.check.is_none());
+        assert!(p.svc.is_none() && p.index.get().is_none() && p.check.is_none());
     }
 }
 

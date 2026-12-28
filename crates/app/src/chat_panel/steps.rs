@@ -8,9 +8,10 @@ enum Target {
     Control(Cmd),
     Spotify(String),
     Browser(String),
-    Application(String),
+    Application(String, Option<String>),
     Location(String),
-    Window(pixo_notify::calls::Win, bool),
+    KnownFolder(String),
+    Window(pixo_notify::calls::Win, WindowOp),
     Draft(String),
 }
 pub(super) struct Step {
@@ -31,10 +32,10 @@ impl Plan {
     }
     pub(super) fn visual(&self) -> (&'static str, Option<&str>) {
         match &self.current().target {
-            Target::Application(path) => ("\u{ECAA}", Some(path)),
+            Target::Application(path, _) => ("\u{ECAA}", Some(path)),
             Target::Window(win, _) => ("\u{E737}", Some(&win.path)),
             Target::Browser(_) => ("\u{E774}", None),
-            Target::Location(_) => ("\u{E8B7}", None),
+            Target::Location(_) | Target::KnownFolder(_) => ("\u{E8B7}", None),
             Target::Spotify(_) => ("\u{E8D6}", None),
             Target::Draft(_) => ("\u{E8BD}", None),
             Target::Control(cmd) => (match cmd {
@@ -57,7 +58,7 @@ impl Plan {
         }
     }
     fn can_advance(&self) -> bool {
-        self.typed && !matches!(self.current().target, Target::Draft(_) | Target::Window(_, true))
+        self.typed && !matches!(self.current().target, Target::Draft(_) | Target::Window(_, WindowOp::Close))
     }
     pub fn button(&self) -> &'static str {
         if matches!(self.current().target, Target::Draft(_)) {
@@ -99,19 +100,37 @@ impl Plan {
     }
 }
 
-pub(super) fn window_request(text: &str) -> Option<(&str, bool)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowOp { Close, Focus, Minimize, Maximize, Restore }
+
+impl WindowOp {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Close => "Close",
+            Self::Focus => "Switch to",
+            Self::Minimize => "Minimize",
+            Self::Maximize => "Maximize",
+            Self::Restore => "Restore",
+        }
+    }
+}
+
+pub(super) fn window_request(text: &str) -> Option<(&str, WindowOp)> {
     let (verb, app) = text.split_once(char::is_whitespace)?;
-    let close = match verb.to_ascii_lowercase().as_str() {
-        "close" | "quit" | "ferme" | "/close" => true,
-        "switch" if app.to_ascii_lowercase().starts_with("to ") => return Some((app[3..].trim(), false)),
+    let (op, app) = match verb.to_ascii_lowercase().as_str() {
+        "close" | "quit" | "ferme" | "cierra" | "/close" => (WindowOp::Close, app),
+        "minimize" | "minimise" | "réduis" | "minimiza" => (WindowOp::Minimize, app),
+        "maximize" | "maximise" | "agrandis" | "maximiza" => (WindowOp::Maximize, app),
+        "restore" | "restaure" | "restaura" => (WindowOp::Restore, app),
+        "switch" if app.to_ascii_lowercase().starts_with("to ") => (WindowOp::Focus, &app[3..]),
         _ => return None,
     };
-    let app = app.trim_matches([' ', '"', '?']);
+    let app = app_name(app).trim_matches([' ', '"', '?']);
     let app = if app.to_ascii_lowercase().ends_with(" window") {
         let name = app[..app.len()-7].trim();
         name.get(..4).filter(|s| s.eq_ignore_ascii_case("the ")).map_or(name, |_| name[4..].trim())
     } else { app };
-    (!app.is_empty()).then_some((app, close))
+    (!app.is_empty()).then_some((app, op))
 }
 
 pub(super) fn unique_window(app: &str, windows: Vec<pixo_notify::calls::Win>) -> Option<pixo_notify::calls::Win> {
@@ -122,7 +141,13 @@ pub(super) fn unique_window(app: &str, windows: Vec<pixo_notify::calls::Win>) ->
         "microsoft edge" | "edge" => "msedge",
         "microsoft teams" | "teams" => "ms-teams",
         "word" | "microsoft word" => "winword",
-        "visual studio code" | "vs code" => "code",
+        "visual studio code" | "vs code" | "vscode" => "code",
+        "adobe photoshop" => "photoshop",
+        "after effects" | "adobe after effects" => "afterfx",
+        "obs studio" | "obs" => "obs64",
+        "powerpoint" | "power point" => "powerpnt",
+        "windows terminal" => "windowsterminal",
+        "brave browser" => "brave",
         "bloc-notes" => "notepad",
         _ => stem,
     };
@@ -137,7 +162,7 @@ pub(super) fn unique_window(app: &str, windows: Vec<pixo_notify::calls::Win>) ->
     matches.next().is_none().then_some(win)
 }
 
-pub(super) fn request_window(win: &pixo_notify::calls::Win, close: bool) -> bool {
+pub(super) fn request_window(win: &pixo_notify::calls::Win, op: WindowOp) -> bool {
     use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::*};
     // Recheck the exact reviewed window. A different document or recycled handle requires a new review.
     if !pixo_notify::calls::visible_windows().iter().any(|w|
@@ -149,7 +174,16 @@ pub(super) fn request_window(win: &pixo_notify::calls::Win, close: bool) -> bool
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid != win.pid || pid == 0 || !IsWindowVisible(hwnd).as_bool() { return false; }
-        if close { return PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok(); }
+        let command = match op {
+            WindowOp::Close => return PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok(),
+            WindowOp::Minimize => Some(SC_MINIMIZE),
+            WindowOp::Maximize => Some(SC_MAXIMIZE),
+            WindowOp::Restore => Some(SC_RESTORE),
+            WindowOp::Focus => None,
+        };
+        if let Some(cmd) = command {
+            return PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0)).is_ok();
+        }
         if IsIconic(hwnd).as_bool() { let _ = ShowWindowAsync(hwnd, SW_RESTORE); }
         SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd
     }
@@ -249,12 +283,14 @@ pub(super) fn run_for_ai(
             }
             Target::Browser(url) if crate::search_page::launch(&url) => Ok(format!("Asked Windows to open {url} in the default browser")),
             Target::Browser(url) => Err(format!("Windows couldn't open {url}")),
-            Target::Application(path) => launch::app(&path, cancel).map(|status| format!("{status}: {label}")).map_err(str::to_owned),
+            Target::Application(path, _) => launch::app(&path, cancel).map(|status| format!("{status}: {label}")).map_err(str::to_owned),
             Target::Location(_) => Err(t("Choose a result in Pixo first.")),
-            Target::Window(win, true) if !approve(&format!("{} {}", t("Close"), win.title), &win.path, true) => {
+            Target::KnownFolder(path) if crate::search_page::launch(&path) => Ok(format!("Requested: {label}")),
+            Target::KnownFolder(_) => Err(t("Unable to open this location.")),
+            Target::Window(win, WindowOp::Close) if !approve(&format!("{} {}", t("Close"), win.title), &win.path, true) => {
                 Err("the user declined this action. Stop here.".to_owned())
             }
-            Target::Window(win, close) if request_window(&win, close) => Ok(format!("Requested: {label}")),
+            Target::Window(win, op) if request_window(&win, op) => Ok(format!("Requested: {label}")),
             Target::Window(..) => Err("the window changed or is gone.".to_owned()),
         };
         match done {
@@ -268,11 +304,43 @@ pub(super) fn run_for_ai(
     said.join("\n")
 }
 
-// Keep duplicate app names ambiguous. Aliases are used only after checking
-// the original name, and must also resolve to one exact launch entry.
+// Strip polite fillers only for commands, never from drafts or search terms.
+pub(super) fn app_name(text: &str) -> &str {
+    if text.starts_with('"') { return text.trim_end_matches(['?', '!']).trim_matches('"'); }
+    let lower = text.to_ascii_lowercase();
+    let mut q = text.trim_end_matches(['?', '!']).trim_end();
+    for suffix in [" please", " pls", " plz", " for me", " stp"] {
+        if lower[..q.len()].ends_with(suffix) {
+            q = q[..q.len()-suffix.len()].trim_end_matches([' ', ',']);
+        }
+    }
+    // Keep "The Sims", "My Files" and other real titles intact.
+    if let Some((article, role)) = q.split_once(' ') {
+        let role = role.strip_prefix("usual ").unwrap_or(role);
+        if matches!(article.to_ascii_lowercase().as_str(), "my" | "the" | "a" | "mon")
+            && matches!(role.to_ascii_lowercase().as_str(), "browser" | "web browser" | "navigateur" |
+                "editor" | "code editor" | "video editor" | "music player" | "music app" | "chat app" | "photo editor") {
+            return role;
+        }
+    }
+    q
+}
+
 fn app_alias(query: &str) -> Option<&'static str> {
     Some(match query.to_ascii_lowercase().as_str() {
-        "chrome" => "Google Chrome",
+        "chrome" | "googlechrome" => "Google Chrome",
+        "ps" => "Adobe Photoshop",
+        "ae" => "Adobe After Effects",
+        "premiere" => "Adobe Premiere Pro",
+        "resolve" => "DaVinci Resolve",
+        "obs" => "OBS Studio",
+        "calc" => "Calculator",
+        "terminal" => "Windows Terminal",
+        "power point" => "PowerPoint",
+        "discord app" => "Discord",
+        "whats app" => "WhatsApp",
+        "brave browser" => "Brave",
+        "ff" => "Firefox",
         "edge" => "Microsoft Edge",
         "vs code" | "vscode" => "Visual Studio Code",
         "teams" => "Microsoft Teams",
@@ -292,10 +360,10 @@ fn app_alias(query: &str) -> Option<&'static str> {
 fn exact_app(query: &str, entries: &[(String, String)]) -> Option<Step> {
     let mut matches = entries.iter().filter(|(name, _)| name.eq_ignore_ascii_case(query));
     let (name, path) = matches.next()?;
-    if matches.next().is_some() { return None; }
+    if matches.next().is_some() || path.to_ascii_lowercase().ends_with(".lnk") { return None; }
     Some(Step {
         label: format!("{} {name}\n{path}", t("Open")),
-        target: Target::Application(path.clone()),
+        target: Target::Application(path.clone(), None),
     })
 }
 
@@ -306,9 +374,11 @@ fn app_results(engine: &pixo_search::engine::SearchEngine, query: &str) -> (Loca
         return (found, step);
     }
     if let Some(alias) = app_alias(query) {
-        let other = assistant::find(engine, alias, true);
+        let mut other = assistant::find(engine, alias, true);
+        other.app_query = Some(query.to_owned());
         let step = exact_app(alias, &other.entries);
-        if step.is_some() || found.entries.is_empty() {
+        if step.is_some() || other.entries.iter().any(|(name,_)| name.to_lowercase().starts_with(&alias.to_lowercase()))
+            || (found.entries.is_empty() && !other.entries.is_empty()) {
             return (other, step);
         }
     }
@@ -330,16 +400,37 @@ pub(super) fn lookup(engine: &pixo_search::engine::SearchEngine, q: &str, app: b
 // provider message can never introduce a launch target.
 fn ordinal(text: &str, count: usize) -> Option<usize> {
     let lower = text.trim_end_matches(['.', '!', '?']).to_ascii_lowercase();
-    let q = ["open ", "launch ", "show "].iter().find_map(|v| lower.strip_prefix(v))?;
+    let q = ["open ", "launch ", "show ", "choose ", "pick ", "go with ", "ouvre ", "abre "].iter().find_map(|v| lower.strip_prefix(v))?;
     let q = q.strip_prefix("the ").unwrap_or(q);
-    let q = [" one", " result", " match"].iter().find_map(|s| q.strip_suffix(s)).unwrap_or(q);
-    if q == "last" { return count.checked_sub(1); }
+    let q = [" one", " result", " match", " app", " option"].iter().find_map(|s| q.strip_suffix(s)).unwrap_or(q);
+    if matches!(q, "last" | "dernier" | "último") { return count.checked_sub(1); }
     if matches!(q, "it" | "that") && count == 1 { return Some(0); }
+    match q {
+        "1st" | "premier" | "primero" => return Some(0),
+        "2nd" | "deuxième" | "segundo" => return Some(1),
+        "3rd" | "troisième" | "tercero" => return Some(2),
+        _ => {}
+    }
     let words = ["first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth","eleventh","twelfth"];
     words.iter().position(|s| *s == q).or_else(|| {
         let n = q.strip_prefix('#').unwrap_or(q).parse::<usize>().ok()?;
         n.checked_sub(1)
     })
+}
+
+// A correction refers only to choices still visible in this panel.
+fn named_choice(text: &str, found: &Local) -> Option<usize> {
+    if !found.app { return None; }
+    let lower = text.to_lowercase();
+    let q = ["use ", "pick ", "choose ", "go with ", "i meant ", "the "].into_iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))?;
+    let q = q.trim_end_matches(['.', '!', '?']).trim_end_matches(" one").trim_end_matches(" instead").trim();
+    if q.is_empty() || (lower.starts_with("the ") && !lower.ends_with(" one")) {return None;}
+    let mut choices = found.entries.iter().enumerate().filter(|(_, (name, _))| {
+        name.to_lowercase() == q || name.split_whitespace().any(|w| w.to_lowercase() == q)
+    });
+    let (i, _) = choices.next()?;
+    choices.next().is_none().then_some(i)
 }
 
 fn is_message(text: &str) -> bool {
@@ -355,11 +446,11 @@ fn parts(text: &str) -> Option<Vec<&str>> {
         if i < start || quoted || ch != ' ' {
             continue;
         }
-        if let Some(delim) = [" and then ", " then ", " and "]
+        if let Some(delim) = [" and then ", " then ", " puis ", " luego ", " and "]
             .iter()
             .find(|s| lower[i..].starts_with(**s))
         {
-            let tail = &lower[i + delim.len()..];
+            let tail = lower[i + delim.len()..].trim_start();
             // This is one YouTube search, not a second desktop action.
             if lower[start..i].trim().ends_with("spotify") && tail.starts_with("play ") {
                 continue;
@@ -373,7 +464,7 @@ fn parts(text: &str) -> Option<Vec<&str>> {
                     "open ",
                     "launch ",
                     "close ",
-                    "switch to ",
+                    "switch to ", "minimize ", "maximize ", "minimise ", "maximise ", "restore ",
                     "quit ",
                     "start ",
                     "search ",
@@ -401,7 +492,7 @@ fn parts(text: &str) -> Option<Vec<&str>> {
             out.push(text[start..i].trim().trim_end_matches(','));
             // Stop parsing after the cap. build() rejects seven or more.
             if out.len() >= 6 { break; }
-            start = i + delim.len();
+            start = lower.len() - tail.len();
             // Everything after a message verb belongs to the draft, including "then".
             if is_message(&text[start..]) {
                 break;
@@ -412,35 +503,78 @@ fn parts(text: &str) -> Option<Vec<&str>> {
     (out.len() > 1).then_some(out)
 }
 
+fn folder_request(text: &str) -> Option<&'static str> {
+    let lower = text.trim_end_matches(['.', '!', '?']).to_lowercase();
+    let q = ["open ", "show ", "ouvre ", "affiche ", "abre "].iter()
+        .find_map(|v| lower.strip_prefix(v))?.trim();
+    let explicit = ["my ", "the ", "mes ", "mon ", "mis ", "mi "].iter()
+        .find_map(|v| q.strip_prefix(v));
+    let q = explicit.unwrap_or(q);
+    let folder = q.strip_suffix(" folder");
+    let location = folder.unwrap_or(q);
+    match location {
+        "downloads" | "téléchargements" | "descargas" => Some("Downloads"),
+        "screenshots" | "captures d’écran" => Some("Screenshots"),
+        "documents" | "documentos" => Some("Documents"),
+        _ if explicit.is_none() && folder.is_none() => None,
+        "desktop" | "bureau" | "escritorio" => Some("Desktop"),
+        "pictures" | "images" | "photos" => Some("Pictures"),
+        "music" | "musique" | "música" => Some("Music"),
+        "videos" | "vidéos" => Some("Videos"),
+        _ => None,
+    }
+}
+
+fn app_list(text: &str) -> Option<(&str, Vec<&str>)> {
+    if text.contains(['"', '“', '”', '\\', ':']) {
+        return None;
+    }
+    let Request::Find(q, true) = assistant::request(text) else { return None };
+    if q.contains(['"', '/', '\\', ':', '@']) { return None; }
+    let lower = q.to_ascii_lowercase();
+    let mut names = Vec::new();
+    let mut start = 0;
+    for (i, _) in lower.char_indices() {
+        if i < start { continue; }
+        let Some(separator) = [", and ", ", ", " and ", " et ", " y "].into_iter()
+            .find(|s| lower[i..].starts_with(s)) else { continue };
+        names.push(q[start..i].trim());
+        start = i + separator.len();
+        if names.len() == 6 { break; }
+    }
+    names.push(q[start..].trim());
+    (names.len() > 1 && names.iter().all(|name| !name.is_empty())).then_some((q, names))
+}
+
 fn build(
     text: &str,
     engine: Option<&pixo_search::engine::SearchEngine>,
     web: bool,
     provider: &str,
 ) -> Result<Plan, String> {
-    let mut parts: Vec<String> = parts(text).unwrap_or_else(|| vec![text]).into_iter().map(str::to_owned).collect();
-    // An explicit list can omit the repeated verb. Keep compound app names intact
-    // when there is a single exact launcher match.
-    if parts.len() == 1 {
-        if let Request::Find(q, true) = assistant::request(text) {
-            let lower = q.to_ascii_lowercase();
-            if !text.contains('"') && lower.contains(" and ") && dispatch::browser(text, provider).is_none()
-                && !engine.is_some_and(|e| assistant::find(e, q, true).entries.iter().any(|(name, _)| name.eq_ignore_ascii_case(q))) {
-                let mut start = 0;
-                parts.clear();
-                for (i, _) in lower.match_indices(" and ") {
-                    parts.push(format!("open {}", q[start..i].trim()));
-                    start = i + 5;
+    let mut commands = Vec::new();
+    for piece in parts(text).unwrap_or_else(|| vec![text]) {
+        // A single explicit verb can cover several apps even inside a longer plan.
+        // Never split a draft, quoted name, URL, search, or installed compound name.
+        let list = app_list(piece).filter(|(q, _)| {
+            dispatch::browser(piece, provider).is_none() && !engine.is_some_and(|e|
+                e.app_candidates(q).iter().any(|(name, _)| name.eq_ignore_ascii_case(q)))
+        });
+        if let Some((_, names)) = list {
+            for name in names {
+                if matches!(assistant::request(name), Request::Find(_, true)) {
+                    commands.push(name.to_owned());
+                } else {
+                    commands.push(format!("open {name}"));
                 }
-                parts.push(format!("open {}", q[start..].trim()));
             }
+        } else {
+            commands.push(piece.to_owned());
         }
-    }
-    if parts.len() > 6 {
-        return Err(t("Use up to six steps."));
+        if commands.len() > 6 { return Err(t("Use up to six steps.")); }
     }
     let mut items = Vec::new();
-    for part in parts {
+    for part in commands {
         let piece = dispatch::direct(&part);
         if let Some(query) = spotify::query(piece) {
             // "the latest song of X" names no track: the AI finds it first.
@@ -468,14 +602,19 @@ fn build(
                 ),
                 target: Target::Draft(piece.to_string()),
             });
+        } else if let Some(name) = folder_request(piece) {
+            let path = agent::known_folder(name).filter(|p| p.is_absolute() && !agent::remote(p) && p.is_dir())
+                .ok_or_else(|| format!("The {name} folder is unavailable. Nothing was run."))?;
+            items.push(Step { label: format!("{} {name}", t("Open")),
+                target: Target::KnownFolder(path.to_string_lossy().into_owned()) });
         } else if let Some(page) = pixo_page(piece) {
             items.push(page);
-        } else if let Some((app, close)) = window_request(piece) {
+        } else if let Some((app, op)) = window_request(piece) {
             let win = unique_window(app, pixo_notify::calls::visible_windows())
                 .ok_or_else(|| format!("No unique visible window for “{app}”. Nothing was run."))?;
             items.push(Step {
-                label: format!("{} {app}\n{}\n{}", t(if close { "Close" } else { "Switch to" }), win.title, win.path),
-                target: Target::Window(win, close),
+                label: format!("{} {app}\n{}\n{}", t(op.label()), win.title, win.path),
+                target: Target::Window(win, op),
             });
         } else if let Some(result) = dispatch::browser(piece, provider) {
             if !web {
@@ -490,9 +629,18 @@ fn build(
             });
         } else if let Request::Find(q, true) = assistant::request(piece) {
             let engine = engine.ok_or_else(|| t("Search is still starting."))?;
-            items.push(app_results(engine, q).1.ok_or_else(|| format!(
-                "{} “{q}”. {}", t("No unique app match for"), t("Try /app with the exact name.")
-            ))?);
+            let (choices, step) = app_results(engine, q);
+            if let Some(step) = step {
+                items.push(step);
+            } else if engine.apps_loading() {
+                return Err(t("Search is still starting."));
+            } else if !choices.entries.is_empty() {
+                // A provider must not turn fuzzy matches into guesses in a longer plan.
+                let names = choices.entries.iter().take(3).map(|e| e.0.as_str()).collect::<Vec<_>>().join(", ");
+                return Err(format!("Which app did you mean by “{q}”? Try an exact name from {names}. Nothing was run."));
+            } else {
+                return Err(format!("{} “{q}”. {}", t("No unique app match for"), t("Try /app with the exact name.")));
+            }
         } else if let Some(step) = control(piece) {
             items.push(step)
         } else {
@@ -570,7 +718,7 @@ impl ChatPanel {
     pub(super) fn plan_steps(&mut self, cx: &Cx, text: &str, retry: bool) -> bool {
         let text = dispatch::direct(text);
         if let Some(found) = self.local.as_ref().filter(|list| !list.entries.is_empty()) {
-            if let Some(i) = ordinal(text, found.entries.len()) {
+            if let Some(i) = ordinal(text, found.entries.len()).or_else(|| named_choice(text, found)) {
                 if retry || !cx.current || !cx.settings.ai_tools || !cx.settings.ai_chat {
                     self.error = t("Enter a fresh command to review this action.");
                     return true;
@@ -580,7 +728,7 @@ impl ChatPanel {
                     return true;
                 };
                 let (label, target) = if found.app {
-                    (format!("{} {name}\n{path}", t("Open")), Target::Application(path.clone()))
+                    (format!("{} {name}\n{path}", t("Open")), Target::Application(path.clone(), found.app_query.clone()))
                 } else {
                     // Same action as the file row. Never execute an indexed file.
                     let Some(folder) = std::path::Path::new(path).parent().and_then(|p| p.to_str()).filter(|p| !p.is_empty()) else {
@@ -609,7 +757,7 @@ impl ChatPanel {
             return false;
         }
         let lower = text.to_ascii_lowercase();
-        if ![
+        if window_request(text).is_none() && folder_request(text).is_none() && ![
             "turn ", "enable ", "disable ", "toggle ", "wifi", "wi-fi", "bluetooth", "airplane", "flight mode",
             "hide ", "show ", "go to pixo ", "brightness", "screen brightness", "set brightness",
             "set the brightness", "increase ", "decrease ", "dim ", "brighter", "dimmer", "next song", "previous song",
@@ -619,7 +767,7 @@ impl ChatPanel {
             "ferme ",
             "switch to ",
             "run ",
-            "affiche pixo ",
+            "affiche pixo ", "pull up ", "fire up ", "abre ", "inicia ",
             "ouvre ",
             "lance ",
             "volume ",
@@ -650,9 +798,9 @@ impl ChatPanel {
         {
             return false;
         }
-        let app_list = !text.contains('"') && matches!(assistant::request(text), Request::Find(q, true) if q.to_ascii_lowercase().contains(" and "))
+        let app_list = app_list(text).is_some()
             && dispatch::browser(text, &cx.settings.ai_search_engine).is_none();
-        if parts(text).is_none() && !app_list && window_request(text).is_none() && pixo_page(text).is_none()
+        if parts(text).is_none() && !app_list && folder_request(text).is_none() && window_request(text).is_none() && pixo_page(text).is_none()
             && (matches!(assistant::request(text), Request::Find(_, true))
                 || control(text).is_none())
         {
@@ -684,7 +832,7 @@ impl ChatPanel {
         let web = cx.settings.ai_web;
         let provider = cx.settings.ai_search_engine.clone();
         let input = text.to_owned();
-        let agent = self.agent_ready(cx);
+        let agent = self.agent_allowed(cx);
         self.local = None;
         self.error.clear();
         self.dock.sheet = Sheet::None;
@@ -692,7 +840,8 @@ impl ChatPanel {
             let result = match build(&input, engine.as_deref(), web, &provider) {
                 // A step the local parser can't place ("open chrome and find me cheap flights"): the AI's tool
                 // loop gets the whole request. Refusals (messages, ambiguous windows, order) stay refusals.
-                Err(e) if agent && (e.starts_with(&t("Cannot verify step")) || e.starts_with(&t("No unique app match for"))) => Ok(Reply::Agent),
+                Err(e) if agent && (e.starts_with(&t("Cannot verify step")) || e.starts_with(&t("No unique app match for")))
+                    && keys::has_key() => Ok(Reply::Agent),
                 result => result.map(|plan| Reply::Local(plan.local())),
             };
             if !cancel.load(Ordering::Acquire) {
@@ -749,9 +898,11 @@ impl ChatPanel {
                 true
             }
             Target::Browser(url) => cx.settings.ai_web && crate::search_page::launch(url),
-            Target::Window(win, close) => request_window(win, *close),
-            Target::Location(path) => crate::search_page::launch(path),
-            Target::Application(path) => {
+            Target::Window(win, op) => request_window(win, *op),
+            Target::Location(path) | Target::KnownFolder(path) => crate::search_page::launch(path),
+            Target::Application(path, selection) => {
+                let learn = selection.clone().zip(self.engine.clone())
+                    .filter(|_| cx.settings.ai_memory && cx.settings.search_learn);
                 let Some(wake) = self.wake.clone() else {
                     self.error = t("Search is still starting.");
                     self.local = Some(plan.local());
@@ -768,6 +919,9 @@ impl ChatPanel {
                 std::thread::spawn(move || {
                     let local = match launch::app(&path, &cancel) {
                         Ok(status) => {
+                            if let Some((q, engine)) = learn.filter(|_| !cancel.load(Ordering::Acquire)) {
+                                engine.remember_app_pick(&q, &path);
+                            }
                             let name = plan.current().label.lines().next().unwrap_or_default().to_owned();
                             plan.items[plan.index].label = format!("{} · {name}", t(status));
                             plan.advance()
@@ -799,6 +953,87 @@ impl ChatPanel {
 }
 
 #[test]
+#[ignore = "Read the Windows launcher index without launching anything"]
+fn installed_app_plan_probe() {
+    use pixo_search::{engine::SearchEngine, file_index::FileIndex, launcher::{Kind, LauncherIndex}};
+    let index = LauncherIndex::new(pixo_core::no_wake());
+    index.refresh(true);
+    let start = Instant::now();
+    while index.loading_apps() && start.elapsed().as_secs() < 15 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let engine = SearchEngine::new(index.clone(), FileIndex::new(), pixo_core::no_wake());
+    let entries = index.entries();
+    let apps: Vec<_> = entries.iter().filter(|e| e.kind == Kind::App).collect();
+    let mut checked = 0;
+    for e in &apps {
+        let matches = engine.app_candidates(&e.name);
+        if matches.len() != 1 || !e.name.chars().all(|c| c.is_alphanumeric() || c == ' ') { continue; }
+        let command = format!("open {}", e.name);
+        if let Ok(plan) = build(&command, Some(&engine), false, "") {
+            if let Target::Application(path, _) = &plan.current().target {
+                assert!(path == &e.target, "Resolved an unrelated launch target");
+                checked += 1;
+            }
+        }
+    }
+    eprintln!("Indexed {} apps. Validated {checked} simple, unique launch plans.", apps.len());
+    assert!(checked>0);
+    let mut commands=Vec::new();
+    for e in &apps {
+        if !e.name.chars().all(|c|c.is_ascii_alphabetic()) {continue;}
+        if let Ok(plan)=build(&format!("open {}",e.name),Some(&engine),false,"") {
+            if matches!(&plan.current().target,Target::Application(path,_) if path == &e.target){
+                commands.push(e.name.as_str());
+                if commands.len()==2{break}
+            }
+        }
+    }
+    assert_eq!(commands.len(),2);
+    let chain=format!("open {} and {} then mute",commands[0],commands[1]);
+    let plan=build(&chain,Some(&engine),false,"").expect("two apps followed by mute");
+    assert_eq!(plan.items.len(),3);
+    assert!(matches!(plan.items[2].target,Target::Control(_)));
+}
+
+#[test]
+fn natural_app_lists_only_split_explicit_requests() {
+    assert_eq!(app_list("open Chrome, Discord, and VS Code").unwrap().1, ["Chrome","Discord","VS Code"]);
+    assert_eq!(app_list("ouvre Spotify et Discord").unwrap().1, ["Spotify","Discord"]);
+    assert_eq!(app_list("abre Edge y Teams").unwrap().1, ["Edge","Teams"]);
+    assert!(app_list("open \"Dungeons and Dragons\"").is_none());
+    assert!(app_list("open https://example.org/a,b").is_none());
+    assert!(app_list("message Morgan: open Edge and Teams").is_none());
+    assert!(parts("open Chrome then dm Sam on Discord: tea and then coffee").is_some_and(|p|p.len()==2));
+    assert!(build("open a, b, c, d, e, f, g",None,false,"").err().unwrap().contains("six"));
+}
+
+#[test]
+fn common_folders_and_window_actions_stay_distinct() {
+    assert_eq!(folder_request("open my downloads"),Some("Downloads"));
+    assert_eq!(folder_request("open the music folder"),Some("Music"));
+    assert_eq!(folder_request("open photos"),None);
+    assert_eq!(folder_request("open Pixo Downloads"),None);
+    assert_eq!(folder_request("open my downloads then close Teams"),None);
+    assert_eq!(window_request("maximize the Edge window please"),Some(("Edge",WindowOp::Maximize)));
+    assert_eq!(window_request("minimise Teams"),Some(("Teams",WindowOp::Minimize)));
+    assert_eq!(window_request("restore VS Code"),Some(("VS Code",WindowOp::Restore)));
+    assert_eq!(window_request("how would I maximize Edge?"),None);
+}
+
+#[test]
+fn app_corrections_depend_on_visible_unambiguous_choices() {
+    let mut list=Local {app:true,entries:vec![("Google Chrome".into(),"a".into()),("Chrome Beta".into(),"b".into()),("Firefox".into(),"c".into())],..Default::default()};
+    assert_eq!(named_choice("use Chrome",&list),None);
+    assert_eq!(named_choice("I meant Firefox",&list),Some(2));
+    assert_eq!(named_choice("pick Firefox and delete a file",&list),None);
+    assert_eq!(ordinal("go with the 2nd option",3),Some(1));
+    assert!(exact_app("Firefox",&[("Firefox".into(),r"C:\Desktop\Firefox.lnk".into())]).is_none());
+    list.app=false;
+    assert_eq!(named_choice("use Firefox",&list),None);
+}
+
+#[test]
 fn only_exact_unambiguous_windows_can_be_reviewed() {
     let window = || pixo_notify::calls::Win {
         hwnd: 17, pid: 18, title: "Inbox".into(), area: 250,
@@ -808,8 +1043,8 @@ fn only_exact_unambiguous_windows_can_be_reviewed() {
     assert!(unique_window("discord", vec![window(), window()]).is_none());
     assert!(unique_window("Inbox", vec![window()]).is_none());
     assert!(unique_window("disc", vec![window()]).is_none());
-    assert_eq!(window_request("close Discord"), Some(("Discord", true)));
-    assert_eq!(window_request("switch to Discord"), Some(("Discord", false)));
+    assert_eq!(window_request("close Discord"), Some(("Discord", WindowOp::Close)));
+    assert_eq!(window_request("switch to Discord"), Some(("Discord", WindowOp::Focus)));
     assert_eq!(window_request("do not close Discord"), None);
 }
 
@@ -855,7 +1090,7 @@ fn validate_every_step_before_dispatch() {
     assert!(matches!(plan.items[4].target, Target::Control(Cmd::ShowPixoPage(pixo_kit::pages::WEATHER))));
     let music = build("volume 30 then open Spotify and play Night Drive by Lumen Coast", None, false, "bing").unwrap();
     assert!(matches!(&music.items[1].target, Target::Spotify(q) if q == "Night Drive by Lumen Coast"));
-    assert_eq!(window_request("Close the Discord window"), Some(("Discord", true)));
+    assert_eq!(window_request("Close the Discord window"), Some(("Discord", WindowOp::Close)));
     assert!(parts("open YouTube and search for jazz").is_none());
     assert!(parts("open YouTube and play jazz").is_none());
     assert_eq!(parts("open YouTube and search for jazz then mute").unwrap(), ["open YouTube and search for jazz", "mute"]);

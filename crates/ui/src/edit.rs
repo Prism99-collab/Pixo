@@ -9,6 +9,7 @@ use crate::win::{clipboard_text, set_clipboard_text};
 
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
+    pub(crate) last_used: u64,
     /// Byte offsets into the text.
     pub caret: usize,
     pub anchor: usize,
@@ -276,7 +277,9 @@ fn word_at(text: &str, i: usize) -> (usize, usize) {
 
 impl Ui<'_, '_> {
     pub fn edit_state(&mut self, id: Id) -> &mut EditState {
-        self.st.edits.entry(id).or_default()
+        let state = self.st.edits.entry(id).or_default();
+        state.last_used = self.st.frame;
+        state
     }
 
     /// A text box in `r`. The app draws the box's chrome; this draws the text, selection and caret.
@@ -308,7 +311,7 @@ impl Ui<'_, '_> {
         let max_w = if style.multiline { r.w } else { f32::INFINITY };
         let line_h = if style.multiline { 0. } else { self.cv.g.line_height(&style.text) };
         let time = self.st.time;
-        let mut st = std::mem::take(self.st.edits.entry(id).or_default());
+        let mut st = std::mem::take(self.edit_state(id));
         if secret {
             // A persistent editor ID may be reused after leaving the provider card.
             st.history = Default::default();

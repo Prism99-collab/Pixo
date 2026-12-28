@@ -27,6 +27,92 @@ pub fn save<T: Serialize>(name: &str, value: &T) -> bool {
     save_path(&crate::paths::data(name), value)
 }
 
+/// One queue per saved document. Keep only the latest pending snapshot while
+/// Windows flushes a write. No worker stays alive when the queue is empty.
+#[derive(Default)]
+pub struct SaveQueue {
+    worker: Option<std::thread::JoinHandle<()>>,
+    pending: Arc<Mutex<PendingSave>>,
+}
+
+#[derive(Default)]
+struct PendingSave {
+    running: bool,
+    latest: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl SaveQueue {
+    pub fn save<T: Serialize + Send + 'static>(&mut self, name: &'static str, snapshot: T) {
+        self.replace_after(std::time::Duration::ZERO, move || { save(name, &snapshot); });
+    }
+
+    /// Group changes arriving together before taking the next snapshot.
+    /// The callback must not retain its own queue.
+    pub fn replace_after(&mut self, delay: std::time::Duration, job: impl FnOnce() + Send + 'static) {
+        let mut state = lock(&self.pending);
+        state.latest = Some(Box::new(job));
+        if state.running { return; }
+        state.running = true;
+        let pending = self.pending.clone();
+        let drain = move || loop {
+            if !delay.is_zero() { std::thread::park_timeout(delay); }
+            let job = {
+                let mut state = lock(&pending);
+                let Some(job) = state.latest.take() else {
+                    state.running = false;
+                    return;
+                };
+                job
+            };
+            job();
+            let mut state = lock(&pending);
+            if state.latest.is_none() {
+                state.running = false;
+                return;
+            }
+        };
+        match std::thread::Builder::new().name("pixo-save".into()).spawn(drain) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(_) => {
+                state.running = false;
+                let job = state.latest.take();
+                drop(state);
+                if let Some(job) = job { job(); }
+            }
+        }
+    }
+}
+
+impl Drop for SaveQueue {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+    }
+}
+
+#[test]
+fn queued_snapshots_keep_newest_and_drain_at_shutdown() {
+    use std::sync::mpsc::channel;
+    let (begun, running) = channel();
+    let (release, wait) = channel();
+    let (tx, results) = channel();
+    let mut q = SaveQueue::default();
+    q.replace_after(std::time::Duration::ZERO, move || {
+        begun.send(()).unwrap();
+        wait.recv().unwrap();
+    });
+    running.recv().unwrap();
+    for n in 1..=3 {
+        let tx = tx.clone();
+        q.replace_after(std::time::Duration::ZERO, move || tx.send(n).unwrap());
+    }
+    release.send(()).unwrap();
+    drop(q);
+    assert_eq!(results.try_iter().collect::<Vec<_>>(), vec![3]);
+}
+
 pub fn read_text(name: &str) -> Option<String> {
     read_text_path(&crate::paths::data(name))
 }

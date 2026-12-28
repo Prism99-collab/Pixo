@@ -427,7 +427,7 @@ impl Job {
             return format!("Error: Pixo never types or presses keys in {}: typed text runs commands there. Use run_powershell, which the user reviews.", app_name(&win));
         }
         let front = || {
-            if !foreground(hwnd) && !steps::request_window(&win, false) {
+            if !foreground(hwnd) && !steps::request_window(&win, steps::WindowOp::Focus) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(180));

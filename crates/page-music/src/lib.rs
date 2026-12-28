@@ -100,7 +100,38 @@ struct Layout {
     key: (u64, u32, u32, bool),
     /// (top, height) of each line.
     lines: Vec<(f32, f32)>,
+    plain: Vec<std::ops::Range<usize>>,
     total: f32,
+}
+
+impl Layout {
+    fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let start = self.lines.partition_point(|&(y, h)| y + h < top);
+        let end = self.lines.partition_point(|&(y, _)| y <= bottom);
+        start..end
+    }
+}
+
+// Offsets only. Splitting the entire document per animation frame was
+// particularly costly for long, untimed transcripts.
+fn plain_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut start = 0;
+    text.split('\n').map(|line| {
+        let range = start..start + line.trim_end_matches('\r').len();
+        start += line.len() + 1;
+        range
+    }).collect()
+}
+
+#[test]
+fn untimed_layout_preserves_unicode_blank_lines_and_visible_bounds() {
+    let s = "a\r\n\n日🌙\n";
+    let spans = plain_ranges(s);
+    assert_eq!(spans.iter().map(|r| &s[r.clone()]).collect::<Vec<_>>(), ["a", "", "日🌙", ""]);
+    let layout = Layout { lines: vec![(0., 20.), (22., 12.), (36., 12.)], ..Default::default() };
+    assert_eq!(layout.visible(21., 35.), 1..2);
+    assert_eq!(layout.visible(20., 36.), 0..3);
+    assert_eq!(layout.visible(50., 60.), 3..3);
 }
 
 pub struct MusicPage {
@@ -490,6 +521,9 @@ impl MusicPage {
 
     fn set_words(&mut self, w: Words) {
         self.words = w;
+        self.shift = 0.;
+        self.shift_now = 0.;
+        self.layout = Layout::default();
         self.ly_rev += 1;
         self.line = -2;
         self.browsing = false;
@@ -645,21 +679,15 @@ impl MusicPage {
         if stage {
             style = style.center();
         }
-        let plain: Vec<&str> = if synced { Vec::new() } else { ly.plain.split('\n').map(|l| l.trim_end_matches('\r')).collect() };
-        let text_of = |i: usize| -> &str {
-            let s = if synced { ly.synced[i].text.as_str() } else { plain[i] };
-            if s.is_empty() && synced {
-                "\u{266A}"
-            } else if s.is_empty() {
-                " "
-            } else {
-                s
-            }
-        };
-        let count = if synced { ly.synced.len() } else { plain.len() };
-
-        // where each line sits: measured when the song, the width or the size changes
         let key = (self.ly_rev, host.w.to_bits(), size.to_bits(), stage);
+        if !synced && self.layout.key != key {
+            self.layout.plain = plain_ranges(&ly.plain);
+        }
+        let text_of = |i: usize| -> &str {
+            let s = if synced { ly.synced[i].text.as_str() } else { &ly.plain[self.layout.plain[i].clone()] };
+            if !s.is_empty() { s } else if synced { "\u{266A}" } else { " " }
+        };
+        let count = if synced { ly.synced.len() } else { self.layout.plain.len() };
         if self.layout.key != key || self.layout.lines.len() != count {
             let mut y = if synced { 0.0 } else { 6.0 + 15.0 + 8.0 }; // (untimed: a note sits above the words)
             let mut lines = Vec::with_capacity(count);
@@ -668,14 +696,20 @@ impl MusicPage {
                 lines.push((y, h));
                 y += h + gap;
             }
-            self.layout = Layout { key, lines, total: y + if synced { 60.0 } else { 40.0 } }; // (room after the last line, so it can come to the middle)
+            self.layout.key = key;
+            self.layout.lines = lines;
+            self.layout.total = y + if synced { 60.0 } else { 40.0 };
+            if !synced || self.browsing {
+                self.shift = logic::wheel_y(self.shift, 0., host.h, self.layout.total);
+            }
             self.shift_jump = true;
         }
 
         // the wheel looks back and forth
         let wheel = ui.wheel_over(host);
         if wheel != 0.0 {
-            self.shift = logic::wheel_y(self.shift_now, wheel, host.h, self.layout.total);
+            let queued = if synced && !self.browsing { self.shift_now } else { self.shift };
+            self.shift = logic::scroll_target(self.shift_now, queued, wheel, host.h, self.layout.total);
             self.shift_secs = 0.2;
             if synced {
                 self.browsing = true;
@@ -723,12 +757,9 @@ impl MusicPage {
         let small = dim / now;
         let (can_seek, line) = (snap.can_seek, self.line);
         let mut jump = None;
-        for i in 0..count {
+        for i in self.layout.visible(host.y - y0 - 8., host.bottom() - y0 + 8.) {
             let (top, h) = self.layout.lines[i];
             let r = rect(host.x, y0 + top, host.w, h);
-            if r.bottom() < host.y - 8.0 || r.y > host.bottom() + 8.0 {
-                continue;
-            }
             if !synced {
                 ui.cv.push_alpha(0.8);
                 ui.cv.text(text_of(i), r, &style);
@@ -1161,7 +1192,7 @@ impl MusicPage {
         // the wheel steps a few seconds (before the bar sees it: its own wheel moves by a share of the song)
         let step = logic::seek_step(cx.settings.music_seek_step);
         if can {
-            let wheel = ui.wheel_over(bar.inset_xy(0.0, -6.0));
+            let wheel = pixo_kit::wheel_step(ui, id("music.seek.step"), bar.inset_xy(0.0, -6.0));
             if wheel != 0.0 {
                 self.seek(logic::wheel_seek(pos, dur, wheel, step));
             }
@@ -1282,7 +1313,7 @@ impl MusicPage {
                 self.vol_before = level;
             }
             let b = rect(row.x - 7.0, cy - 14.0, 28.0, 28.0);
-            let wheel = ui.wheel_over(b);
+            let wheel = pixo_kit::wheel_step(ui, id("music.vol.mute"), b);
             let resp = Self::button(ui, th, id("music.vol.mute"), b, logic::vol_glyph(level), 13.0, soft, &t("Mute this app · the wheel changes its volume"), true);
             if wheel != 0.0 {
                 self.set_volume(&app, level + if wheel > 0.0 { 0.05 } else { -0.05 });

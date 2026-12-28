@@ -339,7 +339,7 @@ impl DownloadsPage {
             if let Some(label) = option_for(cx.settings, effective) {
                 let b = rect(r.right() - 91., r.y + 39., 91., 27.);
                 let hit = capsule(ui, th, id("dl.option"), b, &label, Tone::Plain);
-                let wheel = ui.wheel_over(b);
+                let wheel = pixo_kit::wheel_step(ui, id("dl.option"), b);
                 if hit.clicked || hit.right_clicked || wheel != 0. {
                     cycle_for(cx.settings, effective, hit.clicked || wheel < 0.);
                     cx.cmds.push(Cmd::SettingsChanged);

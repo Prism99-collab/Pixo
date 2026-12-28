@@ -133,6 +133,23 @@ fn hours_for<'a>(f: &'a Forecast, day: Option<&data::Day>) -> &'a [data::Hour] {
     };
     &remaining[..n]
 }
+// Keep small or flat ranges visible, even at the high end of the scale.
+fn temperature_band(track: Rect, low: f32, high: f32) -> Rect {
+    let width = (high - low).max(3.).min(track.w);
+    let left = ((low + high - width) * 0.5).clamp(track.x, (track.right() - width).max(track.x));
+    rect(left, track.y, width, track.h)
+}
+
+#[test]
+fn temperature_ranges_stay_inside_their_track() {
+    let track = rect(10., 0., 50., 4.);
+    for (lo, hi) in [(10., 10.), (59., 60.), (60., 60.), (11., 43.)] {
+        let bar = temperature_band(track, lo, hi);
+        assert!(bar.x >= track.x && bar.right() <= track.right());
+        assert!(bar.w >= 3.);
+    }
+}
+
 impl WeatherPage {
     pub(super) fn forecast(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
@@ -143,7 +160,7 @@ impl WeatherPage {
             .as_ref()
             .and_then(|v| f.days.iter().position(|d| d.date == *v));
         let chosen = selected.and_then(|i| f.days.get(i));
-        let place = &self.state.place.as_ref().unwrap().name;
+        let Some(place) = self.state.place.as_ref().map(|p| &p.name) else { return };
         let fh = self.state.fahrenheit.unwrap_or(self.default_f);
         let deg = |n: f64| format!("{:.0}°", if fh { n * 1.8 + 32. } else { n });
         let now = &f.current;
@@ -386,7 +403,7 @@ impl WeatherPage {
         self.offset = self.offset.min(max_offset);
         let arrows = !self.overview && max_offset > 0;
         if arrows {
-            let wheel = ui.wheel_over(rect(x, y, w, 61.));
+            let wheel = pixo_kit::wheel_step(ui, id("wx.hours.scroll"), rect(x, y, w, 61.));
             let mut delta = if wheel < 0. {
                 1
             } else if wheel > 0. {
@@ -423,26 +440,16 @@ impl WeatherPage {
                 ui.animate();
             }
         }
-        let hours = if self.overview {
-            window.iter().step_by(3).take(8).collect::<Vec<_>>()
-        } else {
-            window
-                .iter()
-                .skip(self.offset)
-                .take(WINDOW)
-                .collect::<Vec<_>>()
-        };
-        let low = hours.iter().map(|h| h.temp).fold(f64::INFINITY, f64::min);
-        let hi = hours
-            .iter()
-            .map(|h| h.temp)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let (start, stride, count) = if self.overview { (0, 3, 8) } else { (self.offset, 1, WINDOW) };
+        let hours = window.iter().skip(start).step_by(stride).take(count);
+        let (low, hi) = hours.clone().fold((f64::INFINITY, f64::NEG_INFINITY),
+            |(lo, hi), h| (lo.min(h.temp), hi.max(h.temp)));
         let margin = if arrows { 19. } else { 0. };
         let width = (w - 2. * margin) / hours.len().max(1) as f32;
         let mut prev: Option<pixo_ui::Point> = None;
-        for (i, h) in hours.iter().enumerate() {
+        for (i, h) in hours.clone().enumerate() {
             let cell = rect(x + margin + width * i as f32, y, width, 60.);
-            let hit = row_button(ui, th, mix(id("wx.hours"), i as u64), cell);
+            let hit = row_button(ui, th, mix(id("wx.hours"), id(&h.at)), cell);
             let active = self.hour.as_ref() == Some(&h.at);
             if active {
                 ui.cv.fill_rrect(cell, 5., th.accent.fade(0.16));
@@ -473,10 +480,10 @@ impl WeatherPage {
                 rect(cell.x, y, width, 13.),
                 &th.text_dim(10.).center().middle().trim(),
             );
-            icon(ui, cell.cx(), y + 22., 1., h.code, h.is_day);
+            icon(ui, cell.cx(), y + 23., 0.91, h.code, h.is_day);
             let p = pt(
                 cell.cx(),
-                y + 45. - ((h.temp - low) / (hi - low).max(1.)) as f32 * 11.,
+                y + 45. - ((h.temp - low) / (hi - low).max(1.)) as f32 * 10.,
             );
             if let Some(a) = prev {
                 // Local coordinates keep the curve cache stable while the page slides.
@@ -497,19 +504,12 @@ impl WeatherPage {
                 rect(cell.x, y + 47., width, 14.),
                 &th.number(10.).center().middle(),
             );
-            ui.tip(
-                &hit,
-                cell,
-                &format!(
-                    "{} · {} · {}% {}",
-                    deg(h.temp),
-                    t(label(h.code)),
-                    h.rain,
-                    t("rain")
-                ),
-            );
+            if hit.hovered {
+                ui.tip(&hit, cell, &format!("{} · {} · {}% {}",
+                    deg(h.temp), t(label(h.code)), h.rain, t("rain")));
+            }
         }
-        if hours.is_empty() {
+        if hours.len() == 0 {
             ui.cv.text(
                 &t("No hourly data"),
                 rect(x, y, w, 60.),
@@ -562,7 +562,7 @@ impl WeatherPage {
         for (i, d) in days.enumerate() {
             let row = rect(x, y + top + i as f32 * rh, w, rh);
             let active = selected == Some(first + i);
-            let h = ui.interact(mix(id("wx.days"), i as u64), row);
+            let h = ui.interact(mix(id("wx.days"), id(&d.date)), row);
             {
                 if h.hovered {
                     ui.cursor(Cursor::Hand);
@@ -575,21 +575,15 @@ impl WeatherPage {
                     self.offset = 0;
                     self.hour = None;
                     ui.animate();
-                    self.selected = if active { None } else { Some(d.date.clone()) };
+                    // A second click in week two must not silently switch tabs.
+                    self.selected = if active && first == 0 { None } else { Some(d.date.clone()) };
                     pixo_sound::play("Tap");
                 }
             }
-            ui.tip(
-                &h,
-                row,
-                &format!(
-                    "{} · {} · {}% {}",
-                    d.date.get(..10).unwrap_or(""),
-                    t(label(d.code)),
-                    d.rain,
-                    t("rain")
-                ),
-            );
+            if h.hovered {
+                ui.tip(&h, row, &format!("{} · {} · {}% {}",
+                    d.date.get(..10).unwrap_or(""), t(label(d.code)), d.rain, t("rain")));
+            }
             let day = if first + i == 0 {
                 t_key("Today (daily forecast)", "Today")
             } else {
@@ -623,7 +617,7 @@ impl WeatherPage {
             let at =
                 |a: f64| track.x + track.w * ((a - min) / (max - min).max(1.)).clamp(0., 1.) as f32;
             ui.cv.fill_rrect(
-                rect(at(d.min), track.y, (at(d.max) - at(d.min)).max(3.), 4.),
+                temperature_band(track, at(d.min), at(d.max)),
                 2.,
                 Paint::horizontal(&[stop(0., rgb(0x6cb4ff)), stop(1., rgb(0xf5c451))]),
             );
@@ -688,6 +682,7 @@ mod tests {
             (215., 34.),
             (401., 78.),
             (323., 78.),
+            (208., 99.),
             (81., 110.),
         ]
         .into_iter()
@@ -713,7 +708,7 @@ mod tests {
                 1 => assert_eq!(page.offset, 6),
                 2 => assert_eq!(page.hour.as_deref(), Some("2026-05-02T06:00")),
                 3 => assert!(page.overview && page.hour.is_none()),
-                4 => assert_eq!(page.selected.as_deref(), Some("2026-05-08")),
+                4 | 5 => assert_eq!(page.selected.as_deref(), Some("2026-05-08")),
                 _ => assert!(page.selected.is_none()),
             }
         }

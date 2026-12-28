@@ -418,10 +418,21 @@ pub fn draw(
     };
     let yaw_key = if state.chat.is_some() { id("chat.face.yaw") } else { id("face.yaw") };
     if reduced { ui.spring_snap(yaw_key, 0.); }
-    let yaw = if state.chat.is_some() {
-        ui.spring_fine(yaw_key, gaze, 0.22, 0.93)
+    let yaw = ui.spring_fine(yaw_key, gaze, 0.22, 0.93);
+    // Eyes lead, then the head catches up. Use the same mouse and idle glance
+    // targets so the notch can still sleep between blinks. Keep the welcome
+    // and conversation spring shared through the docking transition.
+    let head_key = if state.chat.is_some() {
+        id("chat.face.turn")
     } else {
-        ui.spring_with(yaw_key, gaze, 0.24, 0.88)
+        id("face.turn")
+    };
+    let turn = if reduced {
+        ui.spring_snap(head_key, 0.);
+        0.
+    } else {
+        ui.spring_fine(head_key, (gaze / 0.4).clamp(-1., 1.), 0.39, 0.91)
+            .clamp(-1., 1.)
     };
     let pitch = if let Some((_, y)) = state.drag.filter(|_| !reduced) {
         let target = ((y - ui.to_window(body).cy()) / 32.).clamp(-1., 1.);
@@ -444,6 +455,7 @@ pub fn draw(
     } else {
         yaw
     };
+    if reduced { ui.spring_snap(id("face.beat"), 0.); }
     let beat = ui.spring_with(
         id("face.beat"),
         if playing && !reduced {
@@ -475,11 +487,23 @@ pub fn draw(
         let cycle = time.rem_euclid(4.6) as f32 * std::f32::consts::TAU / 4.6;
         0.36 * (cycle + 0.18 * cycle.sin()).sin()
     } else { 0. };
-    let center = pt(
-        body.cx(),
-        (body.cy() + 0.9 - beat * 1.6 - (1.3 * bounce + breath) * intensity)
-            .max(body.y + if hat == "none" { 8. } else { 12.5 }),
-    );
+    // Reuse existing blink, orbit and speech frames. No free-running idle
+    // oscillator on the small face. Keep turns clear of adjacent text.
+    let speech = if !reduced && matches!(mood, "talk" | "listen") {
+        state.speech.unwrap_or_else(|| {
+            let phase = time.rem_euclid(1.2) as f32 * std::f32::consts::TAU / 1.2;
+            0.5 + 0.5 * phase.sin()
+        })
+    } else { 0. };
+    let lean = turn * intensity;
+    let drift = 0.84 * lean + 0.42 * breath * intensity;
+    let dip = 0.43 * pitch + (0.34 * (1. - open) - 0.44 * speech) * intensity;
+    let top = if hat == "none" { 8. } else { 13. };
+    let fit = (body.h / (top + 9.)).min(1.);
+    let min_y = body.y + top * fit;
+    let max_y = (body.bottom() - 9. * fit).max(min_y);
+    let y = body.cy() + 0.9 - beat * 1.6 - (1.3 * bounce + breath) * intensity + dip;
+    let center = pt(body.cx() + drift * fit, y.clamp(min_y, max_y));
     let squeeze = if !reduced && mood == "gulp" {
         (a * 2.55).sin() * (1. - u).powi(2) * 1.15
     } else if !reduced && matches!(mood, "nod" | "blink" | "flash") {
@@ -499,13 +523,16 @@ pub fn draw(
     } else {
         match mood {
             "hello" => (a * 2.).sin() * 13. * pulse,
+            "wave" => (a * 1.5).sin() * 6. * pulse,
+            "done" | "happy" => -4. * pulse,
+            "talk" => 2.5 * speech,
             "dizzy" | "overload" => (a * 3.).sin() * 12. * pulse,
             "wink" => 8. * pulse,
             "proud" => -9. * pulse,
             "listen" => 5. * (time as f32 * 3.).sin(),
             "idle" if playing => beat * 6.,
             "spin" => 360. * u * u * (3. - 2. * u),
-            "curious" => 18. * pulse,
+            "curious" => 11. * pulse,
             "sad" => -11. * pulse,
             "confused" => 12. * pulse,
             "concerned" => -5. * pulse,
@@ -522,10 +549,12 @@ pub fn draw(
     };
     let squeeze = squeeze * intensity;
     let shrink = shrink * intensity;
-    ui.cv.push_rotate(tilt * intensity, center);
+    // Let a deliberate expression lead rather than stacking two large tilts.
+    let roll = tilt * intensity + lean * (6. - tilt.abs()).max(0.);
+    ui.cv.push_rotate(roll, center);
     ui.cv.push_scale(
-        1. + 0.21 * squeeze + breath * intensity * 0.025,
-        1. - 0.27 * squeeze - shrink + breath * intensity * 0.036,
+        fit * (1. + 0.21 * squeeze + breath * intensity * 0.025 - 0.044 * lean * lean),
+        fit * (1. - 0.27 * squeeze - shrink + breath * intensity * 0.036),
         center,
     );
     let neon = th.is_neon();
@@ -705,6 +734,59 @@ mod tests {
         }
         assert_ne!(render("Wave", 0.44, false).0, render("Wave", 0.67, false).0);
         assert_eq!(render("Wave", 0.44, true).0, render("Wave", 0.67, true).0);
+    }
+
+    #[test]
+    fn head_turn_moves_the_silhouette_and_settles_in_both_sizes() {
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(128, 120, 1.).unwrap();
+        let th = Theme::for_key("neon", 12);
+        for chat in [false, true] {
+            let mut face = Reactions::default();
+            if chat {
+                let mut settings = pixo_core::settings::Settings::default();
+                settings.ai_expression = 100;
+                face.configure_chat(&settings);
+            }
+            let render = |right: bool, reduced: bool, hat: &str| {
+                let mut state = pixo_ui::UiState::default();
+                state.reduce_motion = reduced;
+                let mut input = pixo_ui::Input::default();
+                input.mouse_in = true;
+                input.mouse = pt(if right { 480. } else { -352. }, 60.);
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 0.5);
+                ui.push_zoom(4., pt(64., 60.));
+                let slot = if chat {
+                    rect(9., 37., 110., 46.)
+                } else {
+                    rect(52., 51., 24., 18.)
+                };
+                draw(&mut ui, &th, slot, false, 0., hat, &face);
+                ui.pop();
+                surface.end(&gfx, ui.end()).unwrap();
+                assert!(!state.animating, "a stationary glance should sleep");
+                let mut area = 0.;
+                let mut sum = 0.;
+                for (i, p) in surface.pixels(&gfx).unwrap().chunks_exact(4).enumerate() {
+                    let alpha = p[3] as f32;
+                    sum += (i % 128) as f32 * alpha;
+                    area += alpha;
+                    if !chat && alpha > 35. {
+                        assert!((24..96).contains(&(i / 128)), "{hat} or chin clipped");
+                        assert!((16..112).contains(&(i % 128)), "{hat} out of bounds");
+                    }
+                }
+                sum / area
+            };
+            // Opaque eyes move within the face. Alpha changes only when the
+            // entire silhouette moves, independently of its expression.
+            for hat in ["none", "witch", "party", "santa", "crown", "cap", "beanie"] {
+                let shift = render(true, false, hat) - render(false, false, hat);
+                assert!((2.0..10.0).contains(&shift), "unexpected {hat} shift {shift}");
+                assert_eq!(render(true, true, hat), render(false, true, hat));
+            }
+        }
     }
 
     #[test]

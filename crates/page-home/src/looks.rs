@@ -3,7 +3,7 @@
 
 use pixo_kit::theme::{NEON_CYAN, NEON_YELLOW};
 use pixo_kit::{Slide, Theme};
-use pixo_ui::{mix, pt, rect, stop, Color, Cursor, Ease, Id, Paint, Rect, Stroke, Ui};
+use pixo_ui::{mix, pt, rect, stop, Color, Ease, Id, Paint, Rect, Stroke, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -71,26 +71,7 @@ pub fn ramp(accent: Color, t: f32, light: bool) -> Color {
 /// A slider over 0..1 in one of Home's looks. `r` is the box it may use; `track`: the Sun's track height.
 pub fn level_slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, look: Look, track: f32) -> Slide {
     let resp = ui.drag_interact(sid, r);
-    let mut out = Slide { dragging: resp.held, hovered: resp.hovered, ..Slide::default() };
-    if resp.hovered || resp.held {
-        ui.cursor(Cursor::Hand);
-    }
-    if resp.held && r.w > 0.0 {
-        let v = ((ui.mouse().x - r.x) / r.w).clamp(0.0, 1.0);
-        if (v - *value).abs() > f32::EPSILON {
-            *value = v;
-            out.changed = true;
-        }
-    }
-    if resp.released {
-        out.committed = true;
-    }
-    let wheel = ui.wheel_over(r);
-    if wheel != 0.0 {
-        *value = (*value + wheel * 0.04).clamp(0.0, 1.0);
-        out.changed = true;
-        out.committed = true;
-    }
+    let out = pixo_kit::slider_input(ui, &resp, r, r, value);
     let v = value.clamp(0.0, 1.0);
     let hot = resp.hovered || resp.held;
     let grow = ui.tween(mix(sid, 1), if resp.held { 3.0 } else if resp.hovered { 1.5 } else { 0.0 }, 0.22, Ease::OutCubic);

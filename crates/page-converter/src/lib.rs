@@ -22,12 +22,15 @@ pub struct ConverterPage {
     wake: Wake,
     live: bool,
     loaded: bool,
+    loading: Option<Receiver<(State, Rates)>>,
+    saves: store::SaveQueue,
     state: State,
     input: String,
     rates: Rates,
     pending: Option<Receiver<Option<Rates>>>,
     failed: bool,
     sheet: Option<Sheet>,
+    choices: Option<sheet::Choices>,
     query: String,
     offset: usize,
     typing: bool,
@@ -40,12 +43,15 @@ impl ConverterPage {
             wake,
             live: true,
             loaded: false,
+            loading: None,
+            saves: Default::default(),
             state: State::default(),
             input: "100".into(),
             rates: Rates::default(),
             pending: None,
             failed: false,
             sheet: None,
+            choices: None,
             query: String::new(),
             offset: 0,
             typing: false,
@@ -61,8 +67,16 @@ impl ConverterPage {
     }
     fn save(&mut self) {
         if self.saved_at.take().is_some() && self.live {
-            store::save("converter.json", &self.state);
+            self.saves.save("converter.json", self.state.clone());
         }
+    }
+    fn accept_saved(&mut self, (state, rates): (State, Rates)) {
+        self.loading = None;
+        self.loaded = true;
+        self.input.clone_from(&state.value);
+        self.state = state;
+        self.rates = rates;
+        self.refresh(false);
     }
     fn refresh(&mut self, forced: bool) {
         if self.live
@@ -94,6 +108,7 @@ impl ConverterPage {
             self.keyboard(ui, cx, false);
         }
         self.sheet = sheet;
+        self.choices = None;
         self.query.clear();
         self.offset = 0;
     }
@@ -150,7 +165,7 @@ impl ConverterPage {
             if capsule(ui, th, id("cv.category"), head, &label, Tone::Plain).clicked {
                 self.open(ui, cx, Some(Sheet::Category));
             }
-            let wheel = ui.wheel_over(head);
+            let wheel = pixo_kit::wheel_step(ui, id("cv.category"), head);
             if wheel != 0. {
                 let n = cv::CATEGORIES.len();
                 let i = cv::CATEGORIES
@@ -208,9 +223,10 @@ impl ConverterPage {
         // Windows routes Shift+wheel to the horizontal axis for page navigation.
         // Claim it here only over the amount, reversing the horizontal sign.
         let wheel = if cx.current && ui.input.shift && ui.contains_mouse(entry) {
-            -std::mem::take(&mut ui.input.wheel_h)
+            let ticks = -std::mem::take(&mut ui.input.wheel_h);
+            pixo_kit::accumulate_step(ui, id("cv.tens"), ticks)
         } else {
-            ui.wheel_over(entry)
+            pixo_kit::wheel_step(ui, id("cv.ones"), entry)
         };
         if wheel != 0. {
             let step = if ui.input.shift { 10. } else { 1. };
@@ -368,24 +384,50 @@ impl ConverterPage {
 }
 impl Page for ConverterPage {
     fn shown(&mut self, _: &mut Cx) {
-        if !self.loaded {
-            self.state = store::load("converter.json").unwrap_or_default();
-            self.state.normalize();
-            self.input.clone_from(&self.state.value);
-            self.rates = store::load("fx.json").unwrap_or_default();
-            self.loaded = true;
+        if self.loaded {
+            self.refresh(false);
+        } else if self.loading.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = self.wake.clone();
+            let load = || {
+                let mut state: State = store::load("converter.json").unwrap_or_default();
+                state.normalize();
+                (state, store::load("fx.json").unwrap_or_default())
+            };
+            if std::thread::Builder::new().name("converter-load".into()).spawn(move || {
+                if tx.send(load()).is_ok() { wake(); }
+            }).is_ok() {
+                self.loading = Some(rx);
+            } else {
+                self.accept_saved(load());
+            }
         }
-        self.refresh(false);
     }
     fn hidden(&mut self) {
         self.typing = false;
         self.save();
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Ok(data) => self.accept_saved(data),
+                Err(TryRecvError::Empty) => {
+                    ui.cv.text(&t("Loading…"), r, &cx.th.text_dim(12.).middle().center());
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.loading = None;
+                    self.shown(cx);
+                    ui.animate();
+                    return;
+                }
+            }
+        }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Some(rates)) => {
                     self.rates = rates;
+                    self.choices = None;
                     self.pending = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -413,6 +455,33 @@ impl Page for ConverterPage {
         }
     }
 }
+#[test]
+fn pending_load_survives_reopening_and_only_applies_once() {
+    let mut page = ConverterPage::sample();
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.loaded = false;
+    page.loading = Some(rx);
+    page.hidden();
+    let mut settings = Default::default();
+    let mut menu = Default::default();
+    let mut cmds = Vec::new();
+    let mut cx = Cx {
+        settings: &mut settings, th: &pixo_kit::Theme::for_key("mono", 12),
+        menu: &mut menu, cmds: &mut cmds, current: true,
+    };
+    page.shown(&mut cx);
+    let mut state = State::default();
+    state.value = "42".into();
+    tx.send((state, Rates::default())).unwrap();
+    let saved = page.loading.as_ref().unwrap().try_recv().unwrap();
+    page.accept_saved(saved);
+    assert!(page.loading.is_none() && page.loaded);
+    assert_eq!(page.input, "42");
+    page.input = "53".into();
+    page.shown(&mut cx);
+    assert_eq!(page.input, "53");
+}
+
 #[test]
 fn amount_wheel_and_sheet_focus_stay_local() {
     pixo_ui::win::init_com();

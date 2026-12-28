@@ -211,6 +211,18 @@ pub fn follow_y(top: f32, h: f32, host_h: f32, anchor: f32) -> f32 {
     (host_h * anchor - (top + h / 2.0)).round()
 }
 
+/// Keep all travel in a burst, dropping unfinished motion on reversal.
+pub fn scroll_target(shown: f32, target: f32, wheel: f32, height: f32, total: f32) -> f32 {
+    let base = if (target - shown) * wheel < 0. { shown } else { target };
+    wheel_y(base, wheel, height, total)
+}
+
+#[test]
+fn repeated_scroll_keeps_distance_but_reverses_from_visible_position() {
+    assert_eq!(scroll_target(-10., -54., -1., 100., 500.), -108.);
+    assert_eq!(scroll_target(-30., -108., 0.5, 100., 500.), -3.);
+}
+
 /// The wheel over the words: `notches` up shows earlier lines; the column never leaves the view.
 pub fn wheel_y(cur: f32, notches: f32, host_h: f32, total: f32) -> f32 {
     let (lo, hi) = ((host_h * 0.4 - total).min(0.0), host_h * 0.4);

@@ -79,17 +79,22 @@ fn threads(entries: &[Entry], settings: &Settings, now: i64) -> Vec<usize> {
 pub(super) struct ChatBody {
     text: String,
     latest: usize,
+    // Derived from the selected notification, not from the latest sender
+    // in a group. Rebuilt when either the detail or the history changes.
+    source: pixo_notify::text::Sense,
 }
 impl ChatBody {
-    fn build(entries: &[Entry], app: &str, thread: &str) -> Option<Self> {
+    fn build(entries: &[Entry], selected: &Entry, thread: &str) -> Option<Self> {
+        let app = &selected.app;
         let cutoff = (now_unix() - 3 * 86400) * 1000;
         let mut items: Vec<_> = entries.iter().enumerate().filter(|(_, e)| {
-            e.at_ms >= cutoff && e.app == app && from_person(e) && key(e) == thread
+            e.at_ms >= cutoff && &e.app == app && from_person(e) && key(e) == thread
         }).collect();
         items.sort_by_key(|(_, e)| std::cmp::Reverse(e.at_ms));
         let latest = items.first()?.0;
         let text = items.into_iter().take(6).rev().map(|(_, e)| e.body.as_str()).collect::<Vec<_>>().join("\n");
-        Some(Self { text, latest })
+        let source = sense(app, &selected.title, &selected.body, &selected.title, &selected.body, None);
+        Some(Self { text, latest, source })
     }
 }
 
@@ -292,7 +297,6 @@ impl FlowPage {
             .detail
             .as_ref()
             .and_then(|s| self.entries.iter().find(|e| e.id == *s))
-            .cloned()
         {
             if circle_button(
                 ui,
@@ -326,9 +330,9 @@ impl FlowPage {
             );
             if button(ui, th, at(246., 0., 76., 25.), "Clear", Tone::Plain) {
                 if chats {
-                    let k = key(&entry);
+                    let k = key(entry);
                     let latest = self.thread_indices.iter().map(|&i| &self.entries[i])
-                        .find(|e| key(e) == k).unwrap_or(&entry);
+                        .find(|e| key(e) == k).unwrap_or(entry);
                     cx.settings.chats_cleared.insert(k, format_at(latest.at_ms));
                     cx.cmds.push(Cmd::SettingsChanged)
                 } else if let Some(h) = &self.history {
@@ -352,9 +356,9 @@ impl FlowPage {
                 &th.text_dim(11.).middle().trim(),
             );
             if chats {
-                let thread = key(&entry);
+                let Some(thread) = self.reply_key.as_ref() else { return };
                 if self.chat_body.is_none() {
-                    self.chat_body = ChatBody::build(&self.entries, &entry.app, &thread);
+                    self.chat_body = ChatBody::build(&self.entries, entry, thread);
                 }
                 let latest = self.chat_body.as_ref().map(|c| c.latest);
                 let body = self.chat_body.as_ref().map_or(entry.body.as_str(), |c| c.text.as_str());
@@ -364,7 +368,7 @@ impl FlowPage {
                     self.results_dirty = true;
                     ui.animate();
                 }
-                let newest = latest.map_or(&entry, |i| &self.entries[i]);
+                let newest = latest.map_or(entry, |i| &self.entries[i]);
                 let prompts = if newest.body.contains('?') {
                     ["Yes", "Let me check", "Not yet"]
                 } else {
@@ -387,7 +391,14 @@ impl FlowPage {
                     ui.set_focus(field_id);
                 }
                 let browser = pixo_notify::text::web_chat_url(&entry.app);
-                let source = sense(&entry.app, &entry.title, &entry.body, &entry.title, &entry.body, None);
+                let fallback;
+                let source = match self.chat_body.as_ref() {
+                    Some(body) => &body.source,
+                    None => {
+                        fallback = sense(&entry.app, &entry.title, &entry.body, &entry.title, &entry.body, None);
+                        &fallback
+                    }
+                };
                 let room = !pixo_notify::discord::is_row(&entry.id) && entry.app.eq_ignore_ascii_case("Discord")
                     && pixo_notify::reply::discord_room(&entry.title).is_some();
                 // A Discord toast for a person or a group DM ("Sam (Sam, Lina, Omar)") is
@@ -463,6 +474,9 @@ impl FlowPage {
                         self.dispatch = Some(rx);
                         self.status = t("Checking recipient…");
                         let body = self.reply.clone();
+                        let entry = entry.clone();
+                        let thread = thread.clone();
+                        let sender = source.sender.clone();
                         std::thread::spawn(move || {
                             let label = if room {
                                 pixo_notify::reply::send_discord_room(&entry.title, &body)
@@ -473,8 +487,8 @@ impl FlowPage {
                             } else if let Some(group) = &discord_group {
                                 pixo_notify::reply::send_discord_chat(group, true, &body, &|| true)
                             } else if discord_toast {
-                                pixo_notify::reply::send_discord_chat(&source.sender, false, &body, &|| true)
-                            } else {pixo_notify::reply::send(&entry.app, &source.sender, &body)};
+                                pixo_notify::reply::send_discord_chat(&sender, false, &body, &|| true)
+                            } else {pixo_notify::reply::send(&entry.app, &sender, &body)};
                             let _ = tx.send((label, thread, body));
                             wake();
                         });
@@ -603,7 +617,9 @@ impl FlowPage {
                 return;
             }
         }
-        self.scroll(ui, r, self.results.len(), 3);
+        let area = at(0., 33., 323., 151.);
+        self.scroll(ui, area, self.results.len(), 3);
+        self.scroll_marker(ui, th, area, self.results.len(), 3);
         for (j, &index) in self.results.iter().skip(self.offset).take(3).enumerate() {
             let e = if waiting {
                 &self.waiting[index]
@@ -777,7 +793,7 @@ mod tests {
             app: "Teams".into(), title: "Maya".into(), body: "Another conversation".into(),
             id: "other".into(), at_ms: now,
         });
-        let body = ChatBody::build(&entries, "Teams", &key(&entries[0])).unwrap();
+        let body = ChatBody::build(&entries, &entries[0], &key(&entries[0])).unwrap();
         assert_eq!(body.latest, 3);
         assert_eq!(body.text.lines().collect::<Vec<_>>(), [
             "Message 2", "Message 3", "Message 4", "Message 5", "Message 6", "Message 7",

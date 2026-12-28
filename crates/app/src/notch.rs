@@ -321,6 +321,7 @@ impl Notch {
         let mut search=crate::search_page::SearchPage::new(waker());
         search.sources(clipboard.history(), clipboard.shelf());
         let chat=search.chat.clone();
+        let launcher_index = search.launcher_index.clone();
         chat.borrow_mut().web_link=services.web_link.clone();
         view.set_page(pixo_kit::pages::SEARCH,Box::new(search));
         view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
@@ -337,7 +338,7 @@ impl Notch {
         view.set_page(pixo_kit::pages::FLOW, Box::new(flow));
         view.set_page(pixo_kit::pages::AI_USAGE, Box::new(pixo_page_usage::UsagePage::new(waker())));
         view.set_page(pixo_kit::pages::CALLS, Box::new(pixo_page_calls::CallsPage::new(
-            waker(), services.audio.clone(), services.focus.clone(), notify, services.media.clone(),
+            waker(), services.audio.clone(), services.focus.clone(), notify, services.media.clone(), launcher_index,
         )));
         view.set_page(pixo_kit::pages::PHONE, Box::new(crate::phone::PhonePage::new(waker())));
         view.set_page(pixo_kit::pages::TERMINAL, Box::new(pixo_page_terminal::TerminalPage::new(waker())));

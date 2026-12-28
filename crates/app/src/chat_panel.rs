@@ -359,7 +359,7 @@ impl ChatPanel {
         }
         if !matches!(request, Request::Chat | Request::Web(_)) {
             let engine = self.engine.clone();
-            let agent = self.agent_ready(cx);
+            let agent = self.agent_allowed(cx);
             let fresh = retry.is_none();
             let (tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -395,7 +395,8 @@ impl ChatPanel {
                             result = steps::lookup(&e, q, app, fresh);
                             result.app = app;
                             // "open the newest Rihanna song" is no app name: the AI takes it.
-                            if app && agent && result.entries.is_empty() && result.action.is_none() {
+                            if app && agent && result.entries.is_empty() && result.action.is_none()
+                                && !e.apps_loading() && keys::has_key() {
                                 let _ = tx.send(Ok(Reply::Agent));
                                 wake();
                                 return;
@@ -425,8 +426,8 @@ impl ChatPanel {
     }
 
     /// The tool loop can take a request the local parser couldn't place.
-    fn agent_ready(&self, cx: &Cx) -> bool {
-        cx.settings.ai_chat && cx.settings.ai_tools && keys::has_key() && !self.attachment.active()
+    fn agent_allowed(&self, cx: &Cx) -> bool {
+        cx.settings.ai_chat && cx.settings.ai_tools && !self.attachment.active()
     }
 
     fn provider_turn(
@@ -963,6 +964,10 @@ impl ChatPanel {
                     };
                     if !target.is_some_and(crate::search_page::launch) {
                         self.error = t("Unable to open this location.");
+                    } else if result.app && cx.settings.ai_memory && cx.settings.search_learn {
+                        if let (Some(engine), Some(query)) = (&self.engine, &result.app_query) {
+                            engine.remember_app_pick(query, path);
+                        }
                     }
                 }
                 ui.cv.text(

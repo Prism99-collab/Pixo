@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Recent, FOLDERID_Videos};
 
@@ -79,8 +79,10 @@ impl Entry {
 /// How often, and when last (minutes since 1970, as Pixo 2 saved it).
 type Seen = (i32, i64);
 
-#[derive(Default)]
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
 struct Picks {
+    #[serde(rename = "Picks")]
     by_start: HashMap<String, HashMap<String, Seen>>,
     recent: Vec<String>,
 }
@@ -99,9 +101,10 @@ struct Inner {
     built_at: AtomicU64,
     building: AtomicBool,
     /// Keys in lower case: capitals in a path don't make it another thing.
-    usage: Mutex<HashMap<String, Seen>>,
-    picks: Mutex<Picks>,
-    picks_version: AtomicU32,
+    usage: Arc<Mutex<HashMap<String, Seen>>>,
+    picks: Arc<Mutex<Picks>>,
+    usage_writes: Mutex<store::SaveQueue>,
+    pick_writes: Mutex<store::SaveQueue>,
     wake: Wake,
 }
 
@@ -155,9 +158,10 @@ impl LauncherIndex {
                 desktop_apps: Mutex::default(),
                 built_at: AtomicU64::new(0),
                 building: AtomicBool::new(false),
-                usage: Mutex::new(usage),
-                picks: Mutex::new(picks),
-                picks_version: AtomicU32::new(0),
+                usage: Arc::new(Mutex::new(usage)),
+                picks: Arc::new(Mutex::new(picks)),
+                usage_writes: Mutex::default(),
+                pick_writes: Mutex::default(),
                 wake,
             }),
         }
@@ -224,14 +228,26 @@ impl LauncherIndex {
 
     /// Counts one more opening. Instant; the count is saved on a short-lived thread.
     pub fn used(&self, e: &Entry) {
-        let snapshot: HashMap<String, [i64; 2]> = {
+        {
             let mut usage = lock(&self.inner.usage);
             let u = usage.entry(e.id().to_lowercase()).or_insert((0, 0));
             *u = (u.0.saturating_add(1), minutes_now());
-            usage.iter().map(|(k, v)| (k.clone(), [v.0 as i64, v.1])).collect()
-        };
-        let _ = std::thread::Builder::new().spawn(move || {
-            store::save(USAGE_FILE, &snapshot);
+        }
+        self.save_usage();
+    }
+
+    fn save_usage(&self) {
+        if cfg!(test) { return; }
+        let usage = self.inner.usage.clone();
+        lock(&self.inner.usage_writes).replace_after(std::time::Duration::ZERO, move || {
+            let snapshot = lock(&usage).clone();
+            if snapshot.is_empty() {
+                let path = pixo_core::paths::data(USAGE_FILE);
+                let _ = std::fs::remove_file(&path);
+                store::delete_backup(&path);
+            } else {
+                store::save(USAGE_FILE, &snapshot);
+            }
         });
     }
 
@@ -254,7 +270,7 @@ impl LauncherIndex {
 
     /// Remembers that, for what was typed (and every shorter start of it), this was the one you wanted. Instant.
     pub fn picked(&self, query: &str, e: &Entry) {
-        let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+        let q: Vec<char> = query.trim().to_lowercase().chars().take(24).collect();
         if q.is_empty() {
             return;
         }
@@ -263,7 +279,7 @@ impl LauncherIndex {
             let mut picks = lock(&self.inner.picks);
             for len in 1..=q.len().min(24) {
                 let map = picks.by_start.entry(q[..len].iter().collect()).or_default();
-                let count = map.get(&key).map_or(1, |v| (v.0 + 1).min(50));
+                let count = map.get(&key).map_or(1, |v| v.0.saturating_add(1).min(50));
                 map.insert(key.clone(), (count, now));
                 if map.len() > 4 {
                     // a few per start is plenty
@@ -327,29 +343,29 @@ impl LauncherIndex {
         lock(&self.inner.picks).by_start.clear();
         lock(&self.inner.usage).clear();
         self.save_picks();
-        let _ = std::thread::Builder::new().spawn(|| {
-            let path = pixo_core::paths::data(USAGE_FILE);
-            let _ = std::fs::remove_file(&path);
-            store::delete_backup(&path);
-        });
+        self.save_usage();
     }
 
-    /// Many picks in a row are saved once, 1.2 s after the last (on a thread that sleeps till then).
+    /// Picking and recording a query normally happen in the same frame.
+    /// Capture both in one write without spawning a sleeper per change.
     fn save_picks(&self) {
-        let v = self.inner.picks_version.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let inner = self.inner.clone();
-        let _ = std::thread::Builder::new().spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
-            if inner.picks_version.load(Ordering::Acquire) != v {
-                return;
-            }
-            let data = {
-                let picks = lock(&inner.picks);
-                PicksData { picks: picks.by_start.iter().map(|(p, m)| (p.clone(), m.iter().map(|(k, v)| (k.clone(), vec![v.0 as i64, v.1])).collect())).collect(), recent: picks.recent.clone() }
-            };
-            store::save(PICKS_FILE, &data);
+        if cfg!(test) { return; }
+        let picks = self.inner.picks.clone();
+        lock(&self.inner.pick_writes).replace_after(std::time::Duration::from_millis(150), move || {
+            let snapshot = lock(&picks).clone();
+            store::save(PICKS_FILE, &snapshot);
         });
     }
+}
+
+#[test]
+fn compact_snapshot_still_reads_as_legacy_picks() {
+    let mut picks = Picks::default();
+    picks.by_start.entry("pi".into()).or_default().insert("app".into(), (3, 99999));
+    picks.recent.push("pixo".into());
+    let data: PicksData = serde_json::from_slice(&serde_json::to_vec(&picks).unwrap()).unwrap();
+    assert_eq!(data.picks["pi"]["app"], [3, 99999]);
+    assert_eq!(data.recent, ["pixo"]);
 }
 
 // ───────────────────────────── building ─────────────────────────────

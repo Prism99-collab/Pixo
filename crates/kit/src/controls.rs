@@ -24,29 +24,31 @@ pub struct Slide {
     pub hovered: bool,
 }
 
-/// A slider over 0..1. `r` is the box it may use; the track is centred in it. `live`: the wave flows.
-pub fn slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, fill: &Paint, look: SliderLook, live: bool) -> Slide {
-    let resp = ui.drag_interact(sid, r.inset_xy(0.0, -3.0));
+/// Read the last pointer position even if a quick click began and ended
+/// between frames. A cancelled touch must never commit a media seek.
+pub fn slider_input(ui: &mut Ui, resp: &pixo_ui::Response, r: Rect, wheel_area: Rect, value: &mut f32) -> Slide {
     let mut out = Slide { dragging: resp.held, hovered: resp.hovered, ..Slide::default() };
     if resp.hovered || resp.held {
         ui.cursor(Cursor::Hand);
     }
-    if resp.held && r.w > 0.0 {
-        let v = ((ui.mouse().x - r.x) / r.w).clamp(0.0, 1.0);
-        if (v - *value).abs() > f32::EPSILON {
-            *value = v;
-            out.changed = true;
-        }
+    let before = *value;
+    out.committed = resp.released && !ui.input.contact_cancelled();
+    if (resp.held || out.committed) && r.w > 0. {
+        *value = ((ui.mouse().x - r.x) / r.w).clamp(0., 1.);
     }
-    if resp.released {
-        out.committed = true;
+    let wheel = ui.wheel_over(wheel_area);
+    if wheel != 0. && !resp.held && !resp.released {
+        *value = (*value + wheel * 0.04).clamp(0., 1.);
+        out.committed = *value != before;
     }
-    let wheel = ui.wheel_over(r.inset_xy(0.0, -6.0));
-    if wheel != 0.0 {
-        *value = (*value + wheel * 0.04).clamp(0.0, 1.0);
-        out.changed = true;
-        out.committed = true;
-    }
+    out.changed = *value != before;
+    out
+}
+
+/// A slider over 0..1. `r` is the box it may use; the track is centred in it. `live`: the wave flows.
+pub fn slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, fill: &Paint, look: SliderLook, live: bool) -> Slide {
+    let resp = ui.drag_interact(sid, r.inset_xy(0.0, -3.0));
+    let out = slider_input(ui, &resp, r, r.inset_xy(0., -6.), value);
     let v = value.clamp(0.0, 1.0);
     let grow = ui.tween(mix(sid, 1), if resp.held { 3.0 } else if resp.hovered { 1.5 } else { 0.0 }, 0.22, Ease::OutCubic);
     let neon = th.family == Family::Cut;
@@ -107,6 +109,38 @@ pub fn slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, fill: 
         }
     }
     out
+}
+
+#[test]
+fn sliders_handle_quick_clicks_drag_end_and_wheel_limits() {
+    use pixo_ui::{Gfx, Input, UiState};
+    pixo_ui::win::init_com();
+    let gfx = Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(140, 40, 1.).unwrap();
+    let mut st = UiState::default();
+    let mut input = Input::default();
+    let r = rect(10., 5., 100., 20.);
+    let mut value = 0.;
+    for (frame, (x, press, down, release, wheel, expected, commit)) in [
+        (85., false, false, false, 0., 0., false),
+        (85., true, false, true, 0., 0.75, true),
+        (40., true, true, false, 0., 0.30, false),
+        (110., false, false, true, 0., 1., true),
+        (80., false, false, false, 1., 1., false),
+    ].into_iter().enumerate() {
+        input.mouse_in = true;
+        input.mouse = pt(x, 12.);
+        input.pressed[0] = press;
+        input.down[0] = down;
+        input.released[0] = release;
+        input.wheel = wheel;
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64 / 60.);
+        let hit = ui.drag_interact(9, r);
+        let slide = slider_input(&mut ui, &hit, r, r, &mut value);
+        assert_eq!((value, slide.committed), (expected, commit));
+        surface.end(&gfx, ui.end()).unwrap();
+        input.end_frame();
+    }
 }
 
 /// A thin bar showing how far something is (a download, a timer). Not interactive.
