@@ -54,6 +54,32 @@ fn run_child() {
     }
 }
 
+#[test]
+#[ignore = "requires the Windows compositor and a disposable child window"]
+fn previews_respect_window_identity() {
+    if std::env::var_os(CHILD).is_some() {
+        return run_child();
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "native_test::previews_respect_window_identity",
+            "--ignored",
+        ])
+        .env(CHILD, "preview")
+        .spawn()
+        .unwrap();
+    let mut slot = wait_for(child.id(), |_| true);
+    sleep(Duration::from_millis(200));
+    let frame = crate::thumbnails::thumbnail(&slot);
+    slot.live.as_mut().unwrap().pid = 0;
+    let wrong = crate::thumbnails::thumbnail(&slot);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(wrong.is_none());
+    assert_eq!(frame.map(|v| v.len()), Some(156 * 96 * 4));
+}
+
 fn wait_for(pid: u32, accept: impl Fn(&Slot) -> bool) -> Slot {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(1500) {
@@ -103,6 +129,7 @@ fn placement_round_trip() {
     absent.class = "AbsentTestClass".into();
     let missing = desktop::test_apply(
         Some(&Layout {
+            profile: Default::default(),
             name: "Missing".into(),
             slots: vec![absent],
         }),
@@ -112,6 +139,7 @@ fn placement_round_trip() {
     assert!(missing.undo.is_empty());
     let result = desktop::test_apply(
         Some(&Layout {
+            profile: Default::default(),
             name: "Test".into(),
             slots: vec![slot],
         }),
@@ -129,6 +157,7 @@ fn placement_round_trip() {
     // Switch from one layout to another, including an app that is minimized.
     let first = desktop::test_apply(
         Some(&Layout {
+            profile: Default::default(),
             name: "First".into(),
             slots: vec![wait_for(pid, |s| !s.minimized)],
         }),
@@ -138,6 +167,7 @@ fn placement_round_trip() {
     wait_for(other_pid, |s| s.minimized);
     let second = desktop::test_apply(
         Some(&Layout {
+            profile: Default::default(),
             name: "Second".into(),
             slots: vec![minimized],
         }),

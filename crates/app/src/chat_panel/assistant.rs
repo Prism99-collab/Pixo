@@ -77,6 +77,8 @@ pub(super) fn request(text: &str) -> Request<'_> {
 
 #[derive(Default)]
 pub(super) struct Local {
+    pub routines: Option<Vec<(String,String)>>,
+    pub last_app: Option<(String,std::time::Instant)>,
     pub receipt: Option<super::cards::Card>,
     pub reversible: bool,
     pub text: String,

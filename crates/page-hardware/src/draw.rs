@@ -179,6 +179,29 @@ pub fn well(ui: &mut Ui, th: &Theme, r: Rect) {
     fill_shape(ui, th, r, th.radius(8.0), th.surface(0.07));
 }
 
+/// Leave the trace some breathing room, especially at 0% and 100%.
+pub(super) fn plot_area(r: Rect) -> Rect {
+    r.inset_xy(4., if r.h < 32. { 3. } else { 4. })
+}
+
+pub fn grid(ui: &mut Ui, th: &Theme, r: Rect, hue: Color) {
+    let area = plot_area(r);
+    let tint = hue.mix(th.ink, 0.35);
+    ui.cv.fill_rrect(r, 6., tint.a(0.044));
+    let rows = if r.h < 32. { 2 } else { 4 };
+    for i in 1..rows {
+        let y = (area.y + area.h * i as f32 / rows as f32).round();
+        ui.cv.fill_rect(rect(area.x, y, area.w, 1.), tint.a(if i * 2 == rows { 0.13 } else { 0.07 }));
+    }
+    if r.w > 140. {
+        let cols = if r.w > 300. { 6 } else { 4 };
+        for i in 1..cols {
+            let x = (area.x + area.w * i as f32 / cols as f32).round();
+            ui.cv.fill_rect(rect(x, area.y, 1., area.h), tint.a(0.075));
+        }
+    }
+}
+
 pub struct Trace<'a> {
     pub data: &'a Series,
     /// The value at the chart's top.
@@ -194,83 +217,118 @@ pub struct Trace<'a> {
     pub dashed: bool,
 }
 
-/// A smooth line through the readings, the newest at the right edge.
-pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
-    let top = t.top.max(0.0001);
-    let y_of = |v: f32| r.bottom() - 1.5 - (r.h - 4.0) * (v / top).clamp(0.0, 1.0);
-    if let Some(limit) = t.limit.filter(|l| *l <= top) {
-        let y = y_of(limit).round() + 0.5;
-        ui.cv.line(pt(r.x + 4.0, y), pt(r.right() - 4.0, y), t.color.mix(Color::WHITE, 0.3).a(0.45), &Stroke::new(1.0).dash(&[2.0, 3.0], 0.0));
-    }
-    let Some(end) = t.data.latest else { return };
+/// Project only the visible interval plus one sample to the left. Collapse flat
+/// spans into their two endpoints without rounding or dropping brief spikes.
+fn project(t: &Trace, area: Rect, end: Reading, p: &mut [Point; SPAN]) -> usize {
     let step = t.data.previous.map_or(0, |prev| end.ms.saturating_sub(prev.ms));
     let slide = t.glide * step as f32;
-    // Give a cold start a full minute of width, then grow continuously to five.
     let window = t.window_ms.map(|v| v as f32).unwrap_or_else(||
         (end.ms.saturating_sub(t.data.first_ms) as f32 - slide).clamp(60_000., CHART_MS as f32));
-    let mut p = [pt(0., 0.); SPAN];
+    let dx = area.w / window;
+    let dy = area.h / t.top.max(0.0001);
     let mut n = 0;
     for sample in t.data.points() {
         let age = end.ms.saturating_sub(sample.ms) as f32 - slide;
-        // Keep one point before the left edge to draw the incoming segment.
-        if age > window && n > 0 { n = 0; }
-        p[n] = pt(r.right() - age * r.w / window, y_of(sample.value));
+        if age > window { n = 0; }
+        // Anchor the newest point to the visible edge and use the same
+        // interpolation as the digits. It used to slide outside the clip.
+        let v = if age <= 0. { t.data.display(end.value, t.glide) } else { sample.value };
+        let next = pt(area.right() - age.max(0.) * dx, area.bottom() - (v * dy).clamp(0., area.h));
+        if n >= 2 && p[n-2].y == next.y && p[n-1].y == next.y { n -= 1; }
+        p[n] = next;
         n += 1;
     }
-    if n == 1 {
-        ui.cv.fill_circle(pt(r.right() - 2.0, p[0].y), 1.5, t.color);
-        return;
+    n
+}
+
+pub fn marker(ui: &mut Ui, at: Point, ink: Color, radius: f32) {
+    ui.cv.fill_circle(at, radius * 1.8, ink.a(0.20));
+    ui.cv.fill_circle(at, radius, ink.mix(Color::WHITE, 0.17));
+}
+
+/// Fill and stroke the same Direct2D geometry. Put the three closing edges
+/// outside the clip so only the reading curve is outlined.
+pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
+    let area = plot_area(r);
+    let top = t.top.max(0.0001);
+    let y_of = |v: f32| area.bottom() - area.h * (v / top).clamp(0., 1.);
+    if let Some(limit) = t.limit.filter(|l| *l <= top) {
+        let y = y_of(limit);
+        ui.cv.line(pt(area.x, y), pt(area.right(), y), t.color.mix(Color::WHITE, 0.35).a(0.47),
+            &Stroke::new(1.).dash(&[2., 3.], 0.));
     }
-    // Catmull-Rom as Béziers: a curve through every reading, kept inside the chart
-    let curve = |b: &mut PathBuilder| {
-        b.move_to(p[0]);
-        for i in 0..n - 1 {
-            let (p0, p1, p2, p3) = (p[i.saturating_sub(1)], p[i], p[i + 1], p[(i + 2).min(n - 1)]);
-            let keep = |y: f32| y.clamp(p1.y.min(p2.y), p1.y.max(p2.y));
-            let dx = (p2.x - p1.x) / 3.;
-            b.cubic_to(pt(p1.x + dx, keep(p1.y + (p2.y - p0.y) / 6.0)), pt(p2.x - dx, keep(p2.y - (p3.y - p1.y) / 6.0)), p2);
-        }
-    };
-    ui.push_clip(r);
-    if t.fill {
-        if let Some(mut b) = PathBuilder::new(ui.cv.g) {
-            curve(&mut b);
-            b.line_to(pt(p[n - 1].x, r.bottom())).line_to(pt(p[0].x, r.bottom())).close();
+    let Some(end) = t.data.latest else { return };
+    let mut p = [pt(0., 0.); SPAN];
+    let n = project(t, area, end, &mut p);
+    let last = p[n-1];
+    let tint = t.thresholds.map_or(t.color, |(warm, hot)| severity(t.color, t.data.display(end.value, t.glide), warm, hot));
+    if n > 1 && last.x > p[0].x {
+        let stroke = if t.dashed { Stroke::round(1.35).dash(&[3., 2.], 0.) }
+            else { Stroke::round(if r.h >= 40. { 1.75 } else { 1.45 }) };
+        let clip = Rect::from_ltrb(area.x.max(p[0].x), r.y, last.x, area.bottom() + 1.);
+        ui.push_clip(clip);
+        let wash = || Paint::Linear {
+            from: pt(0., r.y), to: pt(0., area.bottom()), absolute: true,
+            stops: vec![stop(0., t.color.a(0.39)), stop(1., t.color.a(0.025))],
+        };
+        if n == 2 && p[0].y == last.y {
+            if t.fill {
+                ui.cv.fill_rect(Rect::from_ltrb(clip.x, last.y, last.x, clip.bottom()), wash());
+            }
+            ui.cv.line(p[0], last, tint, &stroke);
+        } else if let Some(mut b) = PathBuilder::new(ui.cv.g) {
+            b.move_to(p[0]);
+            for i in 0..n-1 {
+                let (p1, p2) = (p[i], p[i+1]);
+                if p1.y == p2.y || p2.x - p1.x < 0.7 {
+                    b.line_to(p2);
+                    continue;
+                }
+                let (p0, p3) = (p[i.saturating_sub(1)], p[(i+2).min(n-1)]);
+                let keep = |y: f32| y.clamp(p1.y.min(p2.y), p1.y.max(p2.y));
+                let dx = (p2.x - p1.x) / 3.;
+                b.cubic_to(pt(p1.x + dx, keep(p1.y + (p2.y - p0.y) / 6.)), pt(p2.x - dx, keep(p2.y - (p3.y - p1.y) / 6.)), p2);
+            }
+            if t.fill {
+                b.line_to(pt(last.x + 2., last.y)).line_to(pt(last.x + 2., r.bottom()))
+                    .line_to(pt(p[0].x - 2., r.bottom())).line_to(pt(p[0].x - 2., p[0].y)).close();
+            }
             if let Some(geo) = b.finish() {
-                let stops = vec![stop(0.0, t.color.a(0.26)), stop(1.0, t.color.a(0.02))];
-                ui.cv.fill_geom(&geo, Paint::Linear { from: pt(0.0, r.y), to: pt(0.0, r.bottom()), stops, absolute: true });
+                if t.fill { ui.cv.fill_geom(&geo, wash()); }
+                let ink = if let Some((warm, hot)) = t.thresholds.filter(|(warm, _)| geo.bounds.y <= y_of(*warm - 6.)) {
+                    let amber = pixo_ui::rgb(0xFFBA55);
+                    Paint::Linear {
+                        from: pt(0., area.bottom()), to: pt(0., area.y), absolute: true,
+                        stops: vec![stop(0., t.color), stop((warm - 6.) / top, t.color),
+                            stop(warm / top, amber), stop((hot - 3.) / top, amber),
+                            stop(hot / top, pixo_ui::rgb(0xFF5464))],
+                    }
+                } else { Paint::from(t.color) };
+                ui.cv.stroke_geom(&geo, ink, &stroke);
             }
         }
+        ui.pop();
     }
-    if let Some(mut b) = PathBuilder::new(ui.cv.g) {
-        curve(&mut b);
-        if let Some(geo) = b.finish() {
-            let stroke = if t.dashed { Stroke::round(1.5).dash(&[3., 2.], 0.) }
-                else { Stroke::round(if r.h >= 40. { 1.8 } else { 1.5 }) };
-            let ink = if let Some((warm, hot)) = t.thresholds {
-                // Color each recorded peak, not the entire history after a spike.
-                let amber = pixo_ui::rgb(0xFFBA55);
-                Paint::Linear {
-                    from: pt(0., y_of(0.)), to: pt(0., y_of(top)), absolute: true,
-                    stops: vec![stop(0., t.color), stop((warm - 6.) / top, t.color),
-                        stop(warm / top, amber), stop((hot - 3.) / top, amber),
-                        stop(hot / top, pixo_ui::rgb(0xFF5464))],
-                }
-            } else { Paint::from(t.color) };
-            ui.cv.stroke_geom(&geo, ink, &stroke);
-        }
-    }
-    ui.pop();
+    marker(ui, last, tint, if r.h < 32. || t.dashed { 1.65 } else { 2.2 });
 }
 
 /// A thin scale that fills to `v` (0..1), with a mark at `limit`. `None`: the track alone.
 pub fn meter(ui: &mut Ui, th: &Theme, id: Id, r: Rect, v: Option<f32>, color: Color, limit: Option<f32>) {
-    let rad = if th.is_neon() { 0.0 } else { r.h / 2.0 };
+    let rad = if th.is_neon() { 1. } else { r.h / 2.0 };
     ui.cv.fill_rrect(r, rad, th.track.a(th.track.a * 0.7));
     if let Some(v) = v {
-        let v = ui.spring_fine(id, v.clamp(0.0, 1.0), 0.5, 1.0).clamp(0.0, 1.0);
+        let v = ui.spring_fine(id, v.clamp(0.0, 1.0), 0.32, 1.0).clamp(0.0, 1.0);
         if v > 0.004 {
-            ui.cv.fill_rrect(rect(r.x, r.y, (r.w * v).max(r.h), r.h), rad, color);
+            // A 1% reading should not look like a full thumb-width of charge.
+            let width = (r.w * v).max(1.);
+            let bar = rect(r.x, r.y, width, r.h);
+            if r.h >= 4. && width >= 8. {
+                ui.cv.fill_rrect(bar, rad, Paint::horizontal(&[
+                    stop(0., color.a(0.63)), stop(1., color.mix(th.ink, 0.15)),
+                ]));
+            } else {
+                ui.cv.fill_rrect(bar, rad.min(width * 0.5), color);
+            }
         }
     }
     if let Some(l) = limit {
@@ -307,6 +365,44 @@ pub fn fact(ui: &mut Ui, th: &Theme, r: Rect, label: &str, value: &str, unit: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_tip_follows_readout_and_never_leaves_the_plot() {
+        let mut s = Series::default();
+        s.push_at(0, 0.);
+        s.push_at(400, 100.);
+        let area = plot_area(rect(0., 0., 100., 42.));
+        let mut points = [Point::default(); SPAN];
+        for glide in [1., 0.8, 0.5, 0.1, 0.] {
+            let t = Trace { data:&s, top:100., color:Color::WHITE, fill:true, limit:None,
+                glide, window_ms:None, thresholds:None, dashed:false };
+            let n = project(&t, area, s.latest.unwrap(), &mut points);
+            let tip = points[n-1];
+            assert_eq!(tip.x, area.right());
+            assert!((tip.y - (area.bottom() - area.h * s.display(100., glide) / 100.)).abs() < 0.001);
+            assert!(tip.y >= area.y && tip.y <= area.bottom());
+        }
+    }
+
+    #[test]
+    fn flat_history_becomes_one_segment_but_keeps_one_sample_spikes() {
+        let mut s = Series::default();
+        let area = rect(0.,0.,100.,100.);
+        let mut points = [Point::default(); SPAN];
+        for i in 0..=1200 { s.push_at(i * 250, 5.); }
+        for expected in [2, 5] {
+            let t = Trace { data:&s, top:100., color:Color::WHITE, fill:true, limit:None,
+                glide:0., window_ms:None, thresholds:None, dashed:false };
+            let n = project(&t, area, s.latest.unwrap(), &mut points);
+            assert_eq!(n, expected);
+            assert!(points[0].x <= 0.001);
+            assert_eq!(points[n-1], pt(100.,95.));
+            if n > 2 { assert_eq!(points[2].y, 0.); }
+            s.push_at(300250,100.);
+            s.push_at(300500,5.);
+            s.push_at(300750,5.);
+        }
+    }
 
     #[test]
     fn selected_range_excludes_older_spikes() {

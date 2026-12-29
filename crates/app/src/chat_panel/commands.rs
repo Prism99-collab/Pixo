@@ -134,7 +134,7 @@ impl ChatPanel {
     }
 }
 
-const COMMANDS: [(&str, &str, &str); 12] = [
+const COMMANDS: [(&str, &str, &str); 14] = [
     ("\u{E710}", "/new", "New chat"),
     ("\u{E81C}", "/chats", "History"),
     ("\u{E9D9}", "/actions", "Diagnostics"),
@@ -147,6 +147,8 @@ const COMMANDS: [(&str, &str, &str); 12] = [
     ("\u{E8C1}", "/translate", "Translate"),
     ("\u{E945}", "/groq", "Groq setup"),
     ("\u{E823}", "", "My day so far"),
+    ("\u{E823}", "/routine", "Routines"),
+    ("\u{ECAA}", "/apps", "Open apps"),
 ];
 
 impl ChatPanel {

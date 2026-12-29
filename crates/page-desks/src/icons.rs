@@ -57,6 +57,7 @@ impl Drop for Icon {
 
 #[derive(Default)]
 pub struct Icons {
+    pub(super) previews: crate::thumbnails::Previews,
     loaded: HashMap<String, (u64, Option<Identity>, Option<Image>)>,
     pub live: HashMap<String, Identity>,
     requests: Vec<(String, Option<Identity>)>,
@@ -100,6 +101,7 @@ impl Icons {
     }
 
     pub fn receive(&mut self, ui: &Ui) {
+        self.previews.receive(ui);
         if let Some(rx) = &self.pending {
             loop {
                 match rx.try_recv() {
@@ -134,6 +136,7 @@ impl Icons {
     }
 
     pub fn request(&mut self, wake: &Wake) {
+        self.previews.start(wake);
         if self.requests.is_empty() {
             return;
         }

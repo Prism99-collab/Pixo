@@ -372,6 +372,7 @@ impl Log {
                 .is_none_or(|t| {
                     t > now || now - t > 900
                         || local_from_unix(t).day != local_from_unix(now).day
+                        || local_from_unix(t).hour != local_from_unix(now).hour
                         || parse_iso(&self.recent_from).is_some_and(|cutoff| t <= cutoff)
                 })
             {
@@ -438,6 +439,16 @@ impl Log {
     }
 
     // Only for the sample page used by the screenshot renderer.
+    pub(super) fn preview_hours(&mut self) {
+        use pixo_core::time::{local_now,unix_from_local};
+        let today=local_now();
+        self.sessions.clear();
+        for (hour,minutes) in [(7,11),(8,24),(9,39),(10,34),(11,15),(13,22),(14,47),(15,35),(16,16),(18,9)]{
+            let end=unix_from_local(&pixo_core::time::LocalTime{hour,minute:50,second:0,..today});
+            self.sessions.push(Session{start:iso_utc(end-minutes*60),end:iso_utc(end),
+                secs:BTreeMap::from([(self.items[hour as usize%3].key.clone(),minutes as u32*60)])});
+        }
+    }
     pub fn preview_week(&mut self) {
         use pixo_core::time::{local_now, unix_from_local};
         let mut today = local_now();

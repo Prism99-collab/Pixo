@@ -17,7 +17,7 @@ pub(super) struct Smart {
     network: Network,
 }
 
-fn idle() -> Option<u32> {
+pub(crate) fn idle_ms() -> Option<u32> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -152,12 +152,13 @@ impl DeviceFeedback {
         s: &mut Settings,
         now: f64,
         allowed: bool,
+        idle_ms: Option<u32>,
     ) -> Option<DeviceNotice> {
         if pixo_core::paths::is_test_copy() {
             return None;
         }
         let state = &mut self.smart;
-        if !s.smart_breaks || idle().is_none_or(|ms| ms >= 300_000) {
+        if !s.smart_breaks || idle_ms.is_none_or(|ms| ms >= 300_000) {
             state.since = None;
             state.privacy = None;
         } else {

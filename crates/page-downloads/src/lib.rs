@@ -74,6 +74,7 @@ pub struct DownloadsPage {
     grab: Option<Grab>,
     wake: Wake,
     snap: Snapshot,
+    anticipated: Option<u64>,
     hint: sources::Hint,
     sources: Option<sources::Picker>,
     draft: String,
@@ -109,6 +110,7 @@ impl DownloadsPage {
             wake,
             grab,
             snap,
+            anticipated: None,
             hint: sources::Hint::default(),
             sources: None,
             draft: String::new(),
@@ -552,8 +554,48 @@ impl DownloadsPage {
         }
     }
 }
+#[test]
+fn anticipate_only_measured_transfers_once_per_running_batch() {
+    let mut page = DownloadsPage::sample();
+    assert!(!page.take_download_anticipation());
+    page.snap.jobs[0].state.done = 70_000_000;
+    page.snap.jobs[0].state.stage = Stage::Read;
+    assert!(!page.take_download_anticipation());
+    page.snap.jobs[0].state.stage = Stage::None;
+    assert!(page.take_download_anticipation());
+    page.snap.jobs[0].state.stage = Stage::Join;
+    assert!(!page.take_download_anticipation());
+    page.snap.jobs[0].state.stage = Stage::None;
+    assert!(!page.take_download_anticipation());
+    page.snap.jobs[0].status = Status::Stopped;
+    page.snap.running = 0;
+    assert!(!page.take_download_anticipation());
+    page.snap.jobs[0].status = Status::Running;
+    page.snap.running = 1;
+    assert!(page.take_download_anticipation());
+}
+
 impl Page for DownloadsPage {
     fn picker_open(&self) -> bool { self.picker.is_some() }
+
+    fn take_download_anticipation(&mut self) -> bool {
+        // Read the page's existing snapshot. A helper download or conversion
+        // reaching 90% says nothing about the file the user is waiting for.
+        if self.snap.running == 0 {
+            self.anticipated = None;
+            return false;
+        }
+        let mut near_end = None;
+        for job in self.snap.jobs.iter().filter(|j| j.status == Status::Running) {
+            // Keep the latch through multi-part transfers and conversion.
+            if Some(job.id) == self.anticipated { return false; }
+            if job.state.stage == Stage::None && job.state.fraction().is_some_and(|f| (0.9..1.).contains(&f)) {
+                near_end = Some(job.id);
+            }
+        }
+        self.anticipated = near_end;
+        near_end.is_some()
+    }
 
     fn show_download_issue(&mut self, job: u64) -> bool {
         if let Some(g) = &self.grab {

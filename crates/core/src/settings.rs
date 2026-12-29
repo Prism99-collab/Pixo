@@ -401,6 +401,15 @@ pub struct Settings {
     pub companion_like: i32,
     /// The face's hat: auto (the season's), none, beanie, cap, party, crown, santa, witch.
     pub face_outfit: String,
+    /// The notch companion's appearance is independent of the chat answer style.
+    #[serde(skip_serializing_if = "default_personality")]
+    pub face_personality: String,
+    #[serde(skip_serializing_if = "default_face_expression")]
+    pub face_expression: i32,
+    #[serde(skip_serializing_if = "default_face_frequency")]
+    pub face_frequency: i32,
+    #[serde(skip_serializing_if = "default_face_movement")]
+    pub face_movement: i32,
     /// Unused for 5 s, the idle notch and the music pill tuck in small.
     pub compact_when_resting: bool,
     /// At rest the notch floats just below the top edge as a rounded island.
@@ -774,6 +783,10 @@ impl Default for Settings {
             face_companion: true,
             companion_like: 0,
             face_outfit: "auto".into(),
+            face_personality: "companion".into(),
+            face_expression: Self::FACE_EXPRESSION,
+            face_frequency: Self::FACE_FREQUENCY,
+            face_movement: Self::FACE_MOVEMENT,
             compact_when_resting: true,
             island_look: true,
             typing_sounds: true,
@@ -874,10 +887,17 @@ fn default_idle_icon_size(v: &i32) -> bool { *v == 17 }
 fn default_idle_text_size(v: &i32) -> bool { *v == 12 }
 fn default_idle_rotate_seconds(v: &i32) -> bool { *v == 5 }
 fn default_personality(value: &str) -> bool { value == "companion" }
+fn default_face_expression(v: &i32) -> bool { *v == Settings::FACE_EXPRESSION }
+fn default_face_frequency(v: &i32) -> bool { *v == Settings::FACE_FREQUENCY }
+fn default_face_movement(v: &i32) -> bool { *v == Settings::FACE_MOVEMENT }
 fn default_chat_sounds(value: &bool) -> bool { *value }
 fn default_alert_volume(v: &i32) -> bool { *v == 100 }
 
 impl Settings {
+    pub const FACE_EXPRESSION: i32 = 85;
+    pub const FACE_FREQUENCY: i32 = 55;
+    pub const FACE_MOVEMENT: i32 = 70;
+
     pub fn idle_info(&self) -> bool {
         !self.hide_idle_info && self.closed_style != "line" && self.closed_parts.iter().any(|key|
             matches!(key.as_str(), "clock" | "date" | "battery" | "weather" | "cpu" | "devices" | "ram" | "volume" | "mic" | "focus" | "uptime" | "weekday" | "battery_time" | "watts" | "saver" | "bluetooth"))
@@ -983,6 +1003,12 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
 
 /// Settings saved by older versions, in today's words (the neon theme had another name before 1.8.1).
 fn upgrade(mut s: Settings) -> Settings {
+    if !matches!(s.face_personality.as_str(), "calm" | "companion" | "playful" | "cyber") {
+        s.face_personality = "companion".into();
+    }
+    s.face_expression = s.face_expression.clamp(0, 100);
+    s.face_frequency = s.face_frequency.clamp(0, 100);
+    s.face_movement = s.face_movement.clamp(0, 100);
     if std::mem::take(&mut s.legacy_neon) {
         s.neon = true;
     }
@@ -1195,6 +1221,24 @@ mod tests {
         s.idle_text_size = 14;
         s.idle_rotate_seconds = 9;
         assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
+    fn notch_face_settings_preserve_old_profiles_and_round_trip() {
+        let mut s = parse(PIXO2.as_bytes()).unwrap();
+        assert_eq!(s.face_personality, "companion");
+        assert_eq!((s.face_expression, s.face_frequency, s.face_movement), (85, 55, 70));
+        for personality in ["calm", "playful", "cyber", "companion"] {
+            s.face_personality = personality.into();
+            s.face_expression = 86;
+            s.face_frequency = 0;
+            s.face_movement = 100;
+            assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
+        }
+        let repaired = parse(br#"{"FacePersonality":"none","FaceExpression":-1,"FaceMovement":101,"FaceFrequency":43,"AiPersonality":"professional"}"#).unwrap();
+        assert_eq!(repaired.face_personality, "companion");
+        assert_eq!((repaired.face_expression, repaired.face_frequency, repaired.face_movement), (0,43,100));
+        assert_eq!(repaired.ai_personality, "professional");
     }
 
     #[test]

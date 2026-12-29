@@ -174,6 +174,7 @@ impl FlowPage {
         page.unread_heads.extend([0, 1]);
         match mode {
             "flow-chats" => page.switch(1),
+            "flow-day" => {page.log.preview_hours();page.dashboard.timeline = true;},
             "flow-activity" => page.dashboard.activity = true,
             "flow-projects" => {
                 page.log.projects[0].pinned = true;

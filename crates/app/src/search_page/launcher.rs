@@ -1,5 +1,7 @@
 //! The shortcut uses the full notch. Scopes belong to this visit only.
 use super::*;
+use pixo_core::loc::tr;
+use pixo_kit::Theme;
 use pixo_search::{engine::SearchPlan, launcher::Kind};
 use pixo_ui::{stop, EditStyle, Paint};
 
@@ -16,6 +18,15 @@ pub(super) enum Scope {
 
 impl Scope {
     const ORDER: [Self; 4] = [Self::All, Self::Apps, Self::Files, Self::Folders];
+
+    fn label(self) -> &'static str {
+        tr(match self {
+            Self::All => "All",
+            Self::Apps => "Apps",
+            Self::Files => "Files",
+            Self::Folders => "Folders",
+        })
+    }
 
     pub(super) fn kind(self) -> Option<Kind> {
         match self {
@@ -77,16 +88,14 @@ impl SearchPage {
     pub(super) fn launcher_header(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) -> (bool, bool) {
         let th = cx.th;
         let field = id("search.query");
-        let tint = th.pills.unwrap_or(th.accent).mix(th.ink, 0.26);
-        let track = rect(r.x, r.bottom() - 24., r.w, 24.);
-        let picked = tab_segment(
-            ui,
-            th,
-            id("launcher.scope"),
-            track,
-            &[&t("All"), &t("Apps"), &t("Files"), &t("Folders")],
-            self.scope as usize,
-        );
+        let tint = shelf::tint(th);
+        let bar = r.offset(0., -2.);
+        let open = rect(bar.right() - 40., bar.y + 5., 35., bar.h - 10.);
+        let filter = rect(open.x - 82., bar.y + 5., 78., bar.h - 10.);
+        let key = id("launcher.scope");
+        let picked = cx.menu.picked(key).or_else(|| {
+            pixo_kit::wheel_selection(ui, key, filter, Scope::ORDER.len(), self.scope as usize)
+        });
         let hotkey = (cx.current && !cx.menu.is_open())
             .then(|| (0..4).find(|i| ui.take_key(49 + *i as u16, true, false)))
             .flatten();
@@ -96,6 +105,8 @@ impl SearchPage {
             .filter(|s| *s != self.scope)
         {
             self.scope = next;
+            self.wide_preview = false;
+            ui.tween_restart(id("launcher.selection"), 0.);
             self.pending_submit = false;
             self.armed_reminder = None;
             self.selected = 0;
@@ -112,44 +123,91 @@ impl SearchPage {
             ui.animate();
         }
 
-        let bar = rect(r.x, r.y - 3., r.w, 36.);
-        let exit = rect(bar.right() - 37., bar.y + 3., 37., 30.);
-        let close = row_button(ui, th, id("launcher.close"), exit);
-        ui.cv.text("Esc", exit, &th.text_dim(11.).center().middle());
-        if close.clicked {
-            self.pending_submit = false;
-            cx.cmds.push(Cmd::Close);
-            return (false, false);
-        }
-        let input = rect(bar.x, bar.y, exit.x - bar.x - 3., bar.h);
-        fill_shape(
-            ui,
-            th,
-            input,
-            12.,
+        // One search surface. Keep the text position fixed as the filter changes.
+        let scoped = self.scope != Scope::All;
+        let focus = ui.fade(id("launcher.focus"), ui.has_focus(field), 0.16);
+        ui.cv.fill_rrect(
+            bar,
+            14.,
             Paint::horizontal(&[
-                stop(0., tint.a(0.12)),
-                stop(0.4, th.ink.a(0.06)),
-                stop(1., th.ink.a(0.04)),
+                stop(0., tint.a(0.115)),
+                stop(0.45, th.ink.a(0.055)),
+                stop(1., th.ink.a(0.08)),
             ]),
         );
-        pixo_kit::stroke_shape(ui, th, input.inset(0.5), 12., tint.a(0.24), 1.);
-        let open = rect(input.right() - 35., bar.y + 3., 32., 30.);
-        fill_shape(ui, th, open, 9., tint.a(0.16));
-        let submit = pixo_kit::circle_button(ui, th, id("search.submit"), open, "\u{E751}", 14.);
-        ui.tip(&submit, open, &t("Open"));
+        ui.cv.stroke_rrect(
+            bar.inset(0.5),
+            14.,
+            Paint::horizontal(&[
+                stop(0., tint.a(0.18 + 0.32 * focus)),
+                stop(0.65, th.ink.a(0.09)),
+                stop(1., tint.a(0.20)),
+            ]),
+            1.,
+        );
+        let hit = row_button(ui, th, key, filter);
+        let lit = ui.fade(
+            id("launcher.filtered"),
+            scoped || hit.hovered || cx.menu.is_open_for(key),
+            0.13,
+        );
+        let ink = th.dim.mix(tint, lit);
+        ui.cv
+            .fill_rect(rect(filter.x, filter.cy() - 8., 1., 16.), th.ink.a(0.14));
+        ui.cv.text(
+            self.scope.label(),
+            rect(filter.x + 4., filter.y, filter.w - 23., filter.h),
+            &th.text(11.5).semibold().color(ink).center().middle().trim(),
+        );
+        ui.cv.text(
+            "\u{E70D}",
+            rect(filter.right() - 22., filter.y, 15., filter.h),
+            &th.icon(9.).color(ink).center().middle(),
+        );
+        if hit.hovered && !cx.menu.is_open() {
+            ui.tip(&hit, filter, &format!("{}  ·  Ctrl+1–4", tr("Filter")));
+        }
+        if hit.clicked {
+            cx.menu.open(
+                ui,
+                key,
+                filter,
+                Scope::ORDER
+                    .iter()
+                    .enumerate()
+                    .map(|(i, scope)| {
+                        pixo_kit::MenuItem::new(&format!("{}     Ctrl+{}", scope.label(), i + 1))
+                            .checked(self.scope == *scope)
+                    })
+                    .collect(),
+            );
+            self.pending_submit = false;
+            ui.set_focus(field);
+        }
+        let submit = ui.interact(id("search.submit"), open);
+        if submit.hovered {
+            ui.cursor(pixo_ui::Cursor::Hand);
+        }
+        let hot = ui.feedback(submit.id, &submit, 0.68);
+        ui.cv
+            .fill_rrect(open.inset(hot), 10., tint.a(0.17 + hot * 0.16));
+        ui.cv.text(
+            "\u{E751}",
+            open.offset(hot, 0.),
+            &th.icon(15.).color(tint.mix(th.ink, 0.55)).center().middle(),
+        );
+        ui.tip(&submit, open, tr("Open"));
 
         let before = self.query.len();
-        let clear = rect(open.x - 26., bar.y + 5., 24., 26.);
-        let right = if before > 0 { clear.x } else { open.x - 4. };
-        let edit = rect(input.x + 41., bar.y, right - input.x - 41., bar.h);
-        let hint = t(match self.scope {
-            Scope::All => "Apps, files, settings, the web",
-            Scope::Apps => "Apps",
-            Scope::Files => "Files",
-            Scope::Folders => "Folders",
-        });
-        let mut style = EditStyle::new(th.text(15.)).placeholder(&hint);
+        let clear = rect(filter.x - 29., bar.y + 7., 26., 30.);
+        let right = if before > 0 { clear.x } else { filter.x - 5. };
+        let edit = rect(bar.x + 43., bar.y, right - bar.x - 43., bar.h);
+        let hint = if scoped {
+            self.scope.label()
+        } else {
+            tr("Search apps and files")
+        };
+        let mut style = EditStyle::new(th.text(15.)).placeholder(hint);
         style.placeholder_color = th.dim;
         style.selection = tint.a(0.4);
         style.caret = tint;
@@ -170,8 +228,9 @@ impl SearchPage {
                 ui.animate();
             }
         }
-        let area = rect(input.x - 1., bar.y, 42., bar.h);
+        let area = rect(bar.x, bar.y, 43., bar.h);
         if cx.settings.notch_face {
+            self.face.configure(cx.settings);
             let hit = ui.interact(id("search.face"), crate::face::bounds(area));
             if std::mem::take(&mut self.smile_on_open) {
                 self.face.react("Done", ui.st.time);
@@ -192,7 +251,10 @@ impl SearchPage {
                 &th.icon(15.).color(tint).center().middle(),
             );
         }
-        (changed, submit.clicked || result.submitted)
+        (
+            changed,
+            !cx.menu.is_open() && (submit.clicked || result.submitted),
+        )
     }
 
     pub(super) fn launcher_grid(
@@ -207,53 +269,86 @@ impl SearchPage {
         undo: bool,
     ) {
         let th = cx.th;
-        let footer = rect(body.x, body.bottom() - 19., body.w, 19.);
-        body.h -= 23.;
         if !split {
-            let bar = rect(body.x + 4., body.y, body.w - 8., 19.);
-            let title = if rows[self.selected / 8 * 8..]
-                .iter()
-                .all(|r| matches!(r.2, Action::Recent))
-            {
-                "Recent"
-            } else {
-                "Quick access"
-            };
-            ui.cv.text(
-                &t(title),
-                bar,
-                &th.text_dim(10.5).semibold().middle().trim(),
+            heading(
+                ui,
+                th,
+                body,
+                if rows[self.selected / 8 * 8..]
+                    .iter()
+                    .all(|r| matches!(r.2, Action::Recent))
+                {
+                    "Recent"
+                } else {
+                    "Quick access"
+                },
             );
-            if rows.len() > 8 {
-                let start = self.selected / 8 * 8;
-                let count = format!(
-                    "{}–{} / {}",
-                    start + 1,
-                    rows.len().min(start + 8),
-                    rows.len()
-                );
-                ui.cv
-                    .text(&count, bar, &th.text_dim(10.).tabular().middle().right());
-            }
-            body.y += 21.;
-            body.h -= 21.;
+            body.y += 30.;
+            body.h -= 30.;
         }
         self.compact_grid(ui, th, body, rows, pick, options);
-        let help = if split && self.desktop.active {
-            "Ctrl+D  Quick access    F5  Refresh    Shift+F10  Actions"
-        } else if undo {
-            "Ctrl+Z  Restore to Frequent       ↑ ↓  Select       Enter  Open"
+        let foot = rect(body.x, body.bottom() + 7., body.w - 57., 22.);
+        let mut x = foot.x + 3.;
+        if undo {
+            x = hint(ui, th, foot, x, "Ctrl Z", "Restore to Frequent");
+        } else if split && self.desktop.active {
+            x = hint(ui, th, foot, x, "Ctrl D", "Quick access");
         } else if cx.settings.ai_chat {
-            "Tab  Ask AI      ↑ ↓  Select      Enter  Open      Esc  Back"
-        } else {
-            "↑ ↓  Select       Enter  Open       Esc  Close"
-        };
-        ui.cv.text(
-            &t(help),
-            footer,
-            &th.text_dim(10.5).center().middle().trim(),
-        );
+            x = hint(ui, th, foot, x, "Tab", "Ask AI");
+        }
+        x = hint(ui, th, foot, x, "↑ ↓", "Select");
+        hint(ui, th, foot, x, "↵", "Open");
     }
+}
+
+pub(super) fn heading(ui: &mut Ui, th: &Theme, body: Rect, title: &str) {
+    ui.cv.text(
+        tr(title),
+        rect(body.x + 5., body.y, 137., 25.),
+        &th.text(13.).semibold().middle().trim(),
+    );
+}
+
+fn hint(ui: &mut Ui, th: &Theme, foot: Rect, x: f32, key: &str, label: &str) -> f32 {
+    let font = th.text(10.).semibold().center().middle();
+    let w = (ui.cv.measure(key, &font, 100.).w.ceil() + 10.).max(20.);
+    let chip = rect(x, foot.cy() - 8.5, w, 17.);
+    let style = th.text_dim(10.5).middle().trim();
+    let label = tr(label);
+    let len = ui.cv.measure(label, &style, 200.).w.ceil().min(81.);
+    if chip.right() + len + 5. > foot.right() {
+        return x;
+    }
+    ui.cv.fill_rrect(chip, 5., th.ink.a(0.085));
+    ui.cv.text(key, chip, &font);
+    ui.cv.text(
+        label,
+        rect(chip.right() + 5., foot.y, len + 1., foot.h),
+        &style,
+    );
+    chip.right() + len + 23.
+}
+
+// Only used while the shell icon is loading or unavailable.
+pub(super) fn icon_color(th: &Theme, action: &Action, glyph: &str) -> pixo_ui::Color {
+    if let Action::Open(entry) = action {
+        if entry.kind == Kind::File {
+            if let Some(ext) = std::path::Path::new(&entry.target)
+                .extension()
+                .and_then(|s| s.to_str())
+            {
+                return results::accent(th, &ext.to_ascii_lowercase());
+            }
+        }
+    }
+    th.c(pixo_ui::rgb(match glyph {
+        "\u{E8B7}" => 0xffc966,
+        "\u{E756}" | "\u{E77F}" => 0x65dfbb,
+        "\u{E8D6}" | "\u{E787}" => 0xff879e,
+        "\u{E713}" | "\u{E91B}" => 0xc2a0ff,
+        "\u{E715}" | "\u{E8EF}" | "\u{E774}" => 0x75caff,
+        _ => return shelf::tint(th),
+    }))
 }
 
 // The offscreen renderer has no index. Keep sample data independent of the PC.
@@ -326,6 +421,67 @@ mod tests {
     }
 
     #[test]
+    fn launcher_preview_and_trackpad_respect_selection_and_escape() {
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let off = gfx.offscreen(440, 272, 1.).unwrap();
+        let mut page = SearchPage::default();
+        let th = Theme::for_key("g6", 16);
+        let mut cx = Cx {
+            settings: &mut Default::default(),
+            th: &th,
+            menu: &mut Default::default(),
+            cmds: &mut vec![],
+            current: true,
+        };
+        page.launch_search(&mut cx);
+        let mut state = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        input.focused = true;
+        input.mouse_in = true;
+        input.mouse = pixo_ui::pt(105., 145.);
+        for (i, (key, wheel, selected, wide)) in [
+            (0, 0., 0, false),
+            (80, 0., 0, true),
+            (40, 0., 1, true),
+            (0, -0.5, 1, true),
+            (0, -0.5, 2, true),
+            (0, 1., 1, true),
+            (27, 0., 1, false),
+            (80, 0., 1, true),
+            (80, 0., 1, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 0 {
+                input.text = "studio".into();
+            }
+            if key != 0 {
+                input.keys.push(pixo_ui::KeyPress {
+                    vk: key,
+                    ctrl: key == 80,
+                    shift: false,
+                    alt: false,
+                    repeat: false,
+                });
+            }
+            input.wheel = wheel;
+            let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, i as f64 * 0.10);
+            page.draw(&mut ui, &mut cx, rect(0., 10., 440., 252.));
+            off.end(&gfx, ui.end()).unwrap();
+            assert_eq!(
+                (page.selected, page.wide_preview),
+                (selected, wide),
+                "frame {i}"
+            );
+            assert_eq!(page.query, "studio");
+            assert_eq!(state.focus, id("search.query"));
+            input.end_frame();
+        }
+    }
+
+    #[test]
     fn launcher_scope_shortcuts_wheel_and_escape_leave_normal_query_untouched() {
         pixo_ui::win::init_com();
         let gfx = pixo_ui::Gfx::new(true).unwrap();
@@ -345,8 +501,8 @@ mod tests {
         let mut input = pixo_ui::Input::default();
         input.focused = true;
         input.mouse_in = true;
-        input.mouse = pixo_ui::pt(153., 66.);
-        for i in 0..6 {
+        input.mouse = pixo_ui::pt(329., 35.);
+        for i in 0..10 {
             match i {
                 0 => input.text = "studio".into(),
                 1 => {
@@ -367,15 +523,19 @@ mod tests {
                     alt: false,
                     repeat: false,
                 }),
-                4 => input.down[0] = true,
+                4 | 7 => input.down[0] = true,
+                6 => input.mouse = pixo_ui::pt(330., 104.),
+                9 => {}
                 _ => {
                     input.down[0] = false;
                     input.released[0] = true;
                 }
             }
-            input.pressed[0] = i == 4;
+            input.pressed[0] = matches!(i, 4 | 7);
             let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, i as f64 * 0.1);
             page.draw(&mut ui, &mut cx, rect(0., 10., 440., 252.));
+            cx.menu.draw(&mut ui, &th, rect(0., 0., 440., 272.));
+            assert_eq!(cx.menu.is_open(), matches!(i, 5..=7), "frame {i}");
             off.end(&gfx, ui.end()).unwrap();
             assert_eq!(state.focus, id("search.query"));
             assert!(!page.pending_submit);
@@ -385,7 +545,7 @@ mod tests {
                     == match i {
                         0 => Scope::All,
                         1 => Scope::Files,
-                        5 => Scope::Apps,
+                        9 => Scope::Apps,
                         _ => Scope::Folders,
                     }
             );

@@ -138,6 +138,7 @@ pub trait Page {
 
     /// Review one failed job, without retrying it or opening a downloaded file.
     fn show_download_issue(&mut self, _id: u64) -> bool { false }
+    fn take_download_anticipation(&mut self) -> bool { false }
     /// Focus a reply only for this exact, still available history record.
     fn open_reply(&mut self, _entry_id: &str) -> bool { false }
     /// Enter the transient keyboard launcher without changing the saved search tab.

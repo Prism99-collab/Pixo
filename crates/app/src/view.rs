@@ -101,6 +101,7 @@ pub struct Song {
 
 pub struct Notice {
     pub app_icon: Option<pixo_ui::Image>,
+    pub companion: bool,
     pub glyph: String,
     pub title: String,
     pub sub: String,
@@ -108,6 +109,16 @@ pub struct Notice {
     pub toast: Option<u32>,
     pub action: Option<crate::device_feedback::Action>,
     pub clicked: bool,
+}
+
+// Preserve the sender's icon and the reply target. On narrow alerts the
+// conversation takes priority over the second, decorative face.
+fn alert_face_offset(glyph: &str, app_icon: bool, companion: bool, width: f32) -> Option<f32> {
+    if companion { return (width >= 224.).then_some(26.); }
+    match glyph {
+        "" | "\u{E715}" | "\u{E896}" | "\u{E7BA}" if !app_icon => Some(0.),
+        _ => None,
+    }
 }
 
 pub struct View {
@@ -257,11 +268,18 @@ impl View {
         (self.settings.shelf_drop && self.order.contains(&pages::CLIPBOARD)).then_some(pages::CLIPBOARD)
     }
 
-    pub fn receive_drop(&mut self, page: usize, payload: crate::transfer::Payload) {
-        if !self.go_page(page) { return; }
+    pub fn receive_drop(&mut self, page: usize, payload: crate::transfer::Payload) -> bool {
+        if !self.go_page(page) { return false; }
         match payload {
-            crate::transfer::Payload::Files(files) => self.pages[page].drop_files(files, None),
-            crate::transfer::Payload::Text(text) => self.pages[page].drop_files(Vec::new(), Some(text)),
+            crate::transfer::Payload::Files(files) => {
+                let has_files = !files.is_empty();
+                self.pages[page].drop_files(files, None);
+                has_files
+            }
+            crate::transfer::Payload::Text(text) => {
+                self.pages[page].drop_files(Vec::new(), Some(text));
+                false
+            }
         }
     }
 
@@ -496,6 +514,18 @@ impl View {
         if self.mode.is_base() { self.prepare_alert_page(pages::FLOW) } else { self.go_page(pages::FLOW) }
     }
 
+    pub fn take_download_anticipation(&mut self) -> bool {
+        self.pages[pages::DOWNLOADS].take_download_anticipation()
+    }
+
+    pub fn can_doze(&self) -> bool {
+        self.mode == Mode::Idle && self.settings.closed_face() && self.settings.face_frequency > 0
+            && !self.dodged && !self.bend.peek
+            && self.notice.is_none() && self.update_sheet.is_none()
+            && !self.live.song.as_ref().is_some_and(|song| song.playing)
+            && self.pages[pages::TOOLS].running_seconds().is_none()
+    }
+
     pub fn show_download_issue(&mut self, id: u64) -> bool {
         self.page == pages::DOWNLOADS && self.pages[pages::DOWNLOADS].show_download_issue(id)
     }
@@ -667,6 +697,10 @@ impl View {
         self.page_progress.target = 1.;
     }
 
+    pub fn page_glance(&self) -> &'static str {
+        if self.page_dir > 0. { "PageRight" } else { "PageLeft" }
+    }
+
     fn pos_of(&self, page: usize) -> usize {
         self.order.iter().position(|p| *p == page).unwrap_or(0)
     }
@@ -740,6 +774,10 @@ impl View {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, win: Size) {
+        self.face.configure(&self.settings);
+        if self.mode != Mode::Idle {
+            self.face.set_resting(false, ui.st.time);
+        }
         if ui.st.reduce_motion {
             self.shape.snap(shape::Target { w: self.shape.w.target, h: self.shape.h.target, r: self.shape.r.target });
             self.float.snap(self.float.target);
@@ -918,7 +956,7 @@ impl View {
         if self.mode == Mode::Expanded && !blocked && !ui.input.down[LEFT] {
             if let Some((delta, detents)) = ui.navigation_wheel(footer) {
                 if let Some(dir) = self.wheel_gesture.advance(delta, ui.st.time, detents) {
-                    self.turn_bar(dir);
+                    self.turn_bar(ui, dir);
                     ui.animate();
                 }
             }
@@ -1029,8 +1067,8 @@ impl View {
             let width = ui.cv.measure(title, &style, f32::INFINITY).w;
             let left = start + if used>0. {used} else {dw} + 4.;
             let right = status.right() - right_w - 4.;
-            if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+28. {
-                let center = (room.cx()-width*0.5-15.).clamp(left+13.,(right-width-15.).max(left+13.));
+            if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| n.companion || matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+32. {
+                let center = (room.cx()-width*0.5-16.).clamp(left+15.,(right-width-17.).max(left+15.));
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
                 let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
                 self.face.interact(ui,&hit);
@@ -1041,7 +1079,7 @@ impl View {
                     && self.live.song.as_ref().is_some_and(|s| s.playing);
                 let beat = if playing { current.music_beat() } else { 0. };
                 crate::face::draw(ui, &self.th, slot, playing, beat, hat, &self.face);
-                ui.cv.text(title,rect(center+14.,room.y,width+1.,room.h),&style);
+                ui.cv.text(title,rect(center+16.,room.y,width+1.,room.h),&style);
             } else {
                 // Prefer a shifted title to a zero-width slot beside the quick controls.
                 let room = if room.w < width && right > left {
@@ -1076,14 +1114,26 @@ impl View {
 
     // The bar follows the visible icons, including user-defined pin order.
     // Full-page swipes still reach every enabled page.
-    fn turn_bar(&mut self, dir: i32) {
-        let next = if let Some(index) = self.bar.iter().position(|&p| p == self.page) {
-            index.checked_add_signed(dir as isize).and_then(|i| self.bar.get(i)).copied()
-        } else {
-            // Unpinned pages light up the final "All pages" slot.
-            self.bar.last().copied().filter(|_| dir < 0)
-        };
-        if let Some(page) = next { self.go_page(page); }
+    fn turn_bar(&mut self, ui: &mut Ui, dir: i32) {
+        // Unpinned pages light up the final "All pages" slot.
+        let previous = self.page;
+        let index = self.bar.iter().position(|&p| p == previous).unwrap_or(self.bar.len());
+        let Some(&next) = index.checked_add_signed(dir as isize).and_then(|i| self.bar.get(i)) else { return };
+        if !self.go_page(next) { return; }
+
+        // A third pick can leave A → B on screen with C still queued. Then
+        // reversing to B would keep moving forward. Limit wheel travel to
+        // the last pair of icons, retaining the current slide on a reversal.
+        if self.page_progress.value < 0. || self.page_dir != dir as f32 {
+            self.page_from = previous;
+            self.page_tail = previous;
+            self.page_progress.value = 0.;
+            self.page_progress.velocity = if self.page_dir == dir as f32 {
+                self.page_progress.velocity.min(24.)
+            } else { 0. };
+            self.page_dir = dir as f32;
+            ui.spring_snap(id("bar.position"), index as f32);
+        }
     }
 
     /// The page bar: one icon per page, a sliding marker under the one in view.
@@ -1229,17 +1279,24 @@ impl View {
             Mode::Activity => {
                 let Some(n) = &mut self.notice else { return };
                 let icon = rect(body.x + 11., body.y, 20., body.h);
+                // Reserve consistent space while the alert expands and when it
+                // peeks on hover. Never move the label mid-animation.
+                let face = if self.settings.closed_face() && self.shown {
+                    alert_face_offset(&n.glyph, n.app_icon.is_some(), n.companion, self.sizes.activity.w)
+                } else { None };
                 if let Some(image)=&n.app_icon {
                     ui.cv.image(image,icon.place(20.,20.,0.5,0.5),4.,1.,pixo_ui::Fit::Contain);
-                } else if self.settings.closed_face() && self.shown && matches!(n.glyph.as_str(), "" | "\u{E715}" | "\u{E896}" | "\u{E7BA}") {
-                    // Decorative only. The alert retains the entire click target.
-                    let slot = rect(body.x, body.y, 42., body.h);
-                    let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
-                    crate::face::draw(ui, &self.th, slot, false, 0., hat, &self.face);
-                } else {
+                } else if face != Some(0.) {
                     ui.cv.text(&n.glyph, icon, &TextStyle::icon(14., self.th.accent).middle());
                 }
-                let mut label = rect(body.x + 36., body.y, body.w - 46., body.h);
+                if let Some(offset) = face {
+                    // Decorative only. The alert retains the entire click target.
+                    let slot = rect(body.x + offset, body.y, 42., body.h);
+                    let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
+                    crate::face::draw(ui, &self.th, slot, false, 0., hat, &self.face);
+                }
+                let inset = 36. + face.unwrap_or_default();
+                let mut label = rect(body.x + inset, body.y, (body.w - inset - 10.).max(0.), body.h);
                 if n.action.as_ref().is_some_and(|a|a.available(&self.order)) && !self.settings.locked {
                     // An alert replaced between press and release must not inherit the click.
                     let hit = ui.interact(id("alert.action") ^ n.until.to_bits(), body);
@@ -1442,6 +1499,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn alert_companion_reserves_space_without_displacing_the_senders_icon() {
+        assert_eq!(alert_face_offset("\u{E716}", true, true, 220.), None);
+        assert_eq!(alert_face_offset("\u{E716}", true, true, 260.), Some(26.));
+        assert_eq!(alert_face_offset("\u{E850}", false, false, 260.), None);
+        assert_eq!(alert_face_offset("\u{E896}", false, false, 260.), Some(0.));
+    }
+
+    #[test]
+    fn face_can_only_doze_in_an_unoccupied_idle_notch() {
+        let mut v = View::new(Settings { notch_face: true, hide_closed_face: false, ..Default::default() });
+        v.set_mode(Mode::Idle);
+        assert!(v.can_doze());
+        v.live.song = Some(Song { playing: true, ..Default::default() });
+        assert!(!v.can_doze());
+        v.live.song = None;
+        v.bend.peek = true;
+        assert!(!v.can_doze());
+        v.bend.peek = false;
+        v.set_mode(Mode::Expanded);
+        assert!(!v.can_doze());
+    }
+
+    #[test]
     fn mouse_swipe_only_from_blank_space_once_in_either_direction() {
         use pixo_ui::{win, Gfx, Input, UiState};
         win::init_com();
@@ -1555,6 +1635,53 @@ mod tests {
     }
 
     #[test]
+    fn footer_reverses_the_visible_slide_after_two_quick_turns() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        for dir in [1., -1.] {
+            let mut view = View::new(Settings::default());
+            view.bar = vec![pages::HOME, pages::MUSIC, pages::HARDWARE];
+            view.snap_page(if dir > 0. { view.bar[0] } else { view.bar[2] });
+            view.set_mode(Mode::Expanded);
+            let mut st = UiState::default();
+            let mut input = Input::default();
+            input.mouse_in = true;
+            input.mouse = pt(210., 266.);
+            let mut before = 0.;
+            let mut marker = 0.;
+            for (i, wheel) in [0., -dir, -dir, dir].into_iter().enumerate() {
+                // The last frame reverses within a batch of wheel messages.
+                input.wheel = if i == 3 { -dir } else { wheel };
+                input.page_wheel = wheel;
+                input.wheel_h = wheel * 0.1;
+                let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, i as f64 * 0.016);
+                view.draw_open(&mut ui, rect(0., 0., 440., 280.), &local_now());
+                // Read the marker without stepping it for a second frame.
+                ui.st.dt = 0.;
+                let slot = view.bar.iter().position(|&p| p == view.page).unwrap();
+                let current = ui.selection(id("bar.position"), slot as f32);
+                surface.end(&gfx, ui.end()).unwrap();
+                assert_eq!((input.wheel, input.page_wheel, input.wheel_h), (0., 0., 0.));
+                let position = view.page_layers().into_iter().map(|(page, offset)| {
+                    let slot = view.bar.iter().position(|&p| p == page).unwrap();
+                    slot as f32 * (1. - offset.abs())
+                }).sum::<f32>();
+                if i == 3 {
+                    assert_eq!(view.page, view.bar[1]);
+                    assert!((position - before) * dir < 0., "slide went from {before} to {position}");
+                    assert!((current - marker) * dir < 0., "marker went from {marker} to {current}");
+                    assert_eq!(view.page_dir, -dir);
+                }
+                before = position;
+                marker = current;
+                input.end_frame();
+            }
+        }
+    }
+
+    #[test]
     fn partial_ticks_change_direction_without_working_off_old_distance() {
         for vertical in [false, true] {
             let mut w = PageWheel::default();
@@ -1562,6 +1689,9 @@ mod tests {
             assert_eq!(w.advance(-0.45,0.03,vertical), None);
             assert_eq!(w.advance(-0.45,0.06,vertical), Some(-1));
             assert_eq!(w.advance(1.,0.09,vertical), Some(1));
+            assert_eq!(w.advance(-0.5,0.12,vertical), None);
+            assert_eq!(w.advance(-0.5,0.42,vertical), None);
+            assert_eq!(w.advance(-0.5,0.45,vertical), Some(-1));
         }
     }
 
@@ -1606,7 +1736,7 @@ mod tests {
         view.set_mode(Mode::Activity);
         view.notice = Some(Notice {
             glyph:String::new(), title:"Copied".into(), sub:"File".into(),
-            app_icon:None, until: 10., toast:None, action:Some(Action::Page(pages::CLIPBOARD)), clicked:false
+            app_icon:None, companion:false, until: 10., toast:None, action:Some(Action::Page(pages::CLIPBOARD)), clicked:false
         });
         for i in 0..6 {
             if i==2 {
@@ -2030,6 +2160,10 @@ mod tests {
         assert_eq!(v.page, pages::HOME, "nothing before the first page");
         v.turn_page(1);
         assert_eq!(v.page, pages::MUSIC);
+        assert_eq!(v.page_glance(), "PageRight");
+        v.page_progress.value = 0.4;
+        v.turn_page(-1);
+        assert_eq!(v.page_glance(), "PageLeft");
         assert!(v.go_page(pages::SETTINGS));
         v.turn_page(1);
         assert_eq!(v.page, pages::SETTINGS, "nothing after the last page");

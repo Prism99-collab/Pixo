@@ -3,11 +3,14 @@
 use super::*;
 use pixo_core::time::{local_from_unix, local_now, unix_from_local, LocalTime};
 use std::collections::HashMap;
+mod timeline;
 
 #[derive(Default)]
 pub(super) struct Dashboard {
     pub live: bool,
     pub activity: bool,
+    pub timeline: bool,
+    hour: Option<usize>,
     pub options: bool,
     files: bool,
     day: Option<usize>,
@@ -18,6 +21,8 @@ impl Dashboard {
     pub(super) fn reset(&mut self) {
         self.live = false;
         self.activity = false;
+        self.timeline=false;
+        self.hour=None;
         self.options = false;
         self.confirming = false;
         self.files = false;
@@ -28,6 +33,8 @@ impl Dashboard {
 #[derive(Default)]
 struct Day {
     total: u32,
+    hours: [u32;24],
+    leaders: [Option<(usize,u32)>;24],
     rows: Vec<(usize, u32)>,
 }
 
@@ -55,6 +62,8 @@ impl Week {
         for d in &mut self.days {
             d.rows.clear();
             d.total = 0;
+            d.hours.fill(0);
+            d.leaders.fill(None);
         }
         // Find each local midnight independently, including 23/25-hour days.
         let noon = unix_from_local(&LocalTime {
@@ -82,13 +91,23 @@ impl Week {
             by_key.insert(item.key.as_str(), index);
         }
         let mut totals: [HashMap<usize, u32>; 7] = Default::default();
+        let mut by_hour=HashMap::<(usize,usize,usize),u32>::new();
         for (end, items) in log.sessions() {
             if end <= cutoff || end < starts[0] || end >= starts[7] {
                 continue;
             }
             let d = starts.partition_point(|&s| s <= end) - 1;
+            let hour=local_from_unix(end).hour as usize;
             for (key, seconds) in items {
                 if let Some(&index) = by_key.get(key.as_str()) {
+                    let value=&mut self.days[d].hours[hour];
+                    *value=value.saturating_add(*seconds);
+                    let count=by_hour.entry((d,hour,index)).or_default();
+                    *count=count.saturating_add(*seconds);
+                    let best=&mut self.days[d].leaders[hour];
+                    if best.is_none_or(|(pos,duration)|*count>duration||*count==duration&&index<pos) {
+                        *best=Some((index,*count));
+                    }
                     let sum = totals[d].entry(index).or_default();
                     *sum = sum.saturating_add(*seconds);
                     self.days[d].total = self.days[d].total.saturating_add(*seconds);
@@ -129,6 +148,8 @@ impl Dashboard {
         let hit = pixo_kit::row_button(ui, th, id("flow.activity"), r);
         if hit.clicked {
             self.activity = !self.activity;
+            self.timeline=false;
+            self.hour=None;
             self.day = None;
         }
         let tint = visual::accent(th);
@@ -141,11 +162,11 @@ impl Dashboard {
             ui.cv.fill_rrect(bar, 1.3, if day.total == 0 { th.faint } else { tint });
         }
         ui.cv.text(
-            &t("Activity"), rect(r.x + 40., r.y, r.w - 61., r.h),
+            &t("Activity"), rect(r.x + 40., r.y, r.w - 42., r.h),
             &th.text(11.5).medium().middle().trim(),
         );
-        visual::mark(ui, rect(r.right() - 21., r.y, 18., r.h),
-            if selected { "\u{E70E}" } else { "\u{E70D}" }, th.dim, 10.);
+        if r.w>100. { visual::mark(ui, rect(r.right() - 21., r.y, 18., r.h),
+            if selected { "\u{E70E}" } else { "\u{E70D}" }, th.dim, 10.); }
         ui.tip(&hit, r, &format!("{} · {} {}", t("Tracked time"), t("Today"), duration(self.week.days[6].total)));
         hit.clicked
     }
@@ -385,6 +406,12 @@ impl FlowPage {
             self.work_options(ui, cx, r);
             return;
         }
+        if self.dashboard.timeline {
+            let before=self.dashboard.day;
+            self.dashboard.draw_day(ui,th,r,today,&self.log);
+            if before!=self.dashboard.day{self.offset=0;}
+            return;
+        }
         let recent = self.dashboard.day.map_or_else(|| t("Recent"), |i| day_name(today, i));
         if let Some(filter) = pixo_kit::tab_segment(
             ui, th, id("flow.files"), at(0., 0., 153., 27.),
@@ -393,8 +420,13 @@ impl FlowPage {
             self.dashboard.files = filter == 1;
             self.offset = 0;
         }
-        if self.dashboard.activity_button(ui, th, at(161., 0., 126., 27.)) {
+        if self.dashboard.activity_button(ui, th, at(158., 0., 91., 27.)) {
             self.offset = 0;
+            ui.animate();
+        }
+        if button(ui,th,at(252.,0.,39.,27.),"Day",Tone::Plain) {
+            self.dashboard.timeline=true;
+            self.dashboard.hour=None;
             ui.animate();
         }
         if action(ui, th, at(295., 0., 27., 27.), "flow.work.options", "\u{E712}", "Recent work options") {

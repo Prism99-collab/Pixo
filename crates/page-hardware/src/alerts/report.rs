@@ -237,13 +237,20 @@ impl Report {
                         th.ink.a(0.22),
                     );
                 }
+                let hot = draw::pal(th).hot;
+                let normal = match e.key.as_str() {
+                    "cpu" => crate::apps::metric(th, 0),
+                    "gpu" => crate::apps::metric(th, 1),
+                    "ram" => crate::apps::metric(th, 2),
+                    _ => crate::apps::metric(th, 3),
+                };
                 for (j, value) in plot.iter().enumerate() {
                     let Some(v) = value else { continue };
                     let h = (bar.h * (v / max).clamp(0., 1.) * progress).max(1.);
                     let color = if limit > 0. && *v >= limit {
-                        draw::pal(th).hot
+                        hot
                     } else {
-                        th.accent
+                        normal
                     };
                     ui.cv.fill_rrect(
                         rect(

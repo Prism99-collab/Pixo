@@ -118,7 +118,8 @@ impl ChatPanel {
         let th = cx.th;
         let entered = *self.appeared.get_or_insert(ui.st.time);
         let elapsed = (ui.st.time - entered).max(0.) as f32;
-        let reduced = ui.st.reduce_motion || !cx.current || cx.settings.ai_expression == 0;
+        let reduced = ui.st.reduce_motion || !cx.current || cx.settings.ai_expression == 0
+            || cx.settings.face_movement == 0 || cx.settings.face_expression == 0;
         let typing = !self.prompt.is_empty();
         let attached = self.attachment.active();
         let resume = !typing

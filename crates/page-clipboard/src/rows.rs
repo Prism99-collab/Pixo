@@ -49,7 +49,8 @@ impl Row {
             .as_deref()
             .map(|s| nice_text(&s.chars().take(320).collect::<String>()))
             .unwrap_or_else(|| t("Picture"));
-        let hint = if c.pinned { t("Pinned") } else { ago(c.at) };
+        let mut hint = if !c.collection.is_empty(){ c.collection.clone() } else if c.pinned { t("Pinned") } else { ago(c.at) };
+        if c.favorite {hint.insert_str(0,"★ ");}
         Self {
             key: mix(id("hist"), c.id),
             title,
@@ -124,11 +125,12 @@ impl ClipboardPage {
         ui.scroll_begin(key, r);
         let sc = ui.st.scroll(key);
         let top = sc.y.max(0.);
-        let pics: Vec<_> = if list == List::History && matches("Picture", &query) {
+        let pics: Vec<_> = if list == List::History {
+            self.library.search(&self.clips,&query);
             self.clips
                 .clips
                 .iter()
-                .filter(|c| c.image.is_some())
+                .enumerate().filter(|(i,c)| c.image.is_some() && self.library.includes(c) && self.library.matches(*i)).map(|(_,c)|c)
                 .take(9)
                 .cloned()
                 .collect()
@@ -149,12 +151,12 @@ impl ClipboardPage {
         };
         match list {
             List::History => {
-                for c in &self.clips.clips {
+                for (i,c) in self.clips.clips.iter().enumerate() {
                     if c.image.is_some() && pics.iter().any(|p| p.id == c.id) {
                         continue;
                     }
                     offer(
-                        matches(c.text.as_deref().unwrap_or("Picture"), &query),
+                        self.library.includes(c) && self.library.matches(i),
                         &|| Row::clip(c),
                     );
                 }
@@ -179,6 +181,7 @@ impl ClipboardPage {
                 List::History if !cx.settings.clip_history_on => {
                     ("\u{E72E}", "History is off", "Enable it in Settings")
                 }
+                List::History if self.library.filtered() => ("\u{E8B7}", "No saved clips here", "Open Collections to see all clips"),
                 List::History => ("\u{E8C8}", "Nothing copied yet", "Copy text or a picture"),
                 List::Shelf => (
                     "\u{E896}",
@@ -236,10 +239,11 @@ impl ClipboardPage {
         let th = cx.th;
         let key = item.key;
         let grid = r.h > HEIGHT;
+        let actions=if list==List::History {3}else{2};
         let content = if grid {
             rect(r.x, r.y, r.w, r.h - 20.)
         } else {
-            rect(r.x, r.y, r.w - 46., r.h)
+            rect(r.x, r.y, r.w - 23.*actions as f32, r.h)
         };
         let hit = ui.interact(key, content);
         if hit.hovered {
@@ -315,14 +319,14 @@ impl ClipboardPage {
             .collect::<String>();
         ui.tip(&hit, content, &tip);
         let (glyph, hint) = match list {
-            List::History if item.pin => ("\u{E77A}", "Unpin"),
+            List::History if item.pin => ("\u{E77A}", "Unpin and remove from favorites and collections"),
             List::History => ("\u{E718}", "Pin to keep it at the top"),
             List::Shelf => ("\u{E8C8}", "Copy, then paste anywhere with Ctrl+V"),
             List::Recent => ("\u{E838}", "Show in folder"),
         };
         let act = |ui: &mut Ui, i: u64, g: &str, h: &str| {
             let a = if grid {
-                rect(r.x + 2., content.bottom(), r.w - 4., 20.).col(i as usize, 2, 0.)
+                rect(r.x + 2., content.bottom(), r.w - 4., 20.).col(i as usize, actions, 0.)
             } else {
                 rect(content.right() + 23. * i as f32, r.cy() - 12., 23., 24.)
             };
@@ -342,6 +346,11 @@ impl ClipboardPage {
             ui.tip(&resp, a, &t(h));
             resp.clicked
         };
+        if let Some(clip)=item.clip {
+            if act(ui,2,"\u{E8B7}","Favorite or add to collection"){
+                self.open_library(ui,cx,Some(clip));return;
+            }
+        }
         let first = act(ui, 0, glyph, hint);
         let remove = act(
             ui,

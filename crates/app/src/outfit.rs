@@ -17,7 +17,7 @@ pub fn next(hat: &str) -> &'static str {
         .position(|h| *h == hat)
         .map_or("none", |i| HATS[(i + 1) % HATS.len()])
 }
-pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str) {
+pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str, swing: f32, flex: f32) {
     let white = rgb(0xfafafa);
     match hat {
         "santa" => {
@@ -29,12 +29,22 @@ pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str) {
             );
             ui.cv
                 .fill_rrect(rect(c.x - 8.5, c.y - 7.2, 16.8, 2.5), 1.25, white);
-            ui.cv.fill_ellipse(pt(c.x + 9., c.y - 7.), 1.5, 1.5, white);
+            ui.cv.fill_ellipse(
+                pt(c.x + 9. + swing * 0.25, c.y - 7. + flex * 0.58),
+                1.5,
+                1.5,
+                white,
+            );
         }
         "beanie" => {
+            ui.cv.fill_path(
+                "M -7.5 -5.5 C -7.5 -12 7.5 -12 7.5 -5.5 Z",
+                c,
+                1.,
+                rgb(0xb6354f),
+            );
             ui.cv
-                .fill_ellipse(pt(c.x, c.y - 6.), 7.5, 4.4, rgb(0xb6354f));
-            ui.cv.fill_ellipse(pt(c.x, c.y - 10.5), 1.6, 1.6, white);
+                .fill_ellipse(pt(c.x + swing * 0.58, c.y - 10.5), 1.6, 1.6, white);
             ui.cv
                 .fill_rrect(rect(c.x - 8., c.y - 6.4, 16., 2.5), 1., rgb(0xf26d72));
         }
@@ -42,7 +52,7 @@ pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str) {
             ui.cv
                 .fill_path("M -7 -4 C -7 -13 6 -13 7 -4 Z", c, 1., accent);
             ui.cv.fill_rrect(
-                rect(c.x + 1., c.y - 5., 10., 1.7),
+                rect(c.x + 1., c.y - 5. + flex * 0.29, 10., 1.7),
                 0.8,
                 accent.mix(rgb(0), 0.25),
             );
@@ -56,8 +66,12 @@ pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str) {
         "party" => {
             ui.cv
                 .fill_path("M -5 -5 L -2 -12 L 5 -6 Z", c, 1., rgb(0xfd5685));
-            ui.cv
-                .fill_ellipse(pt(c.x - 2., c.y - 11.5), 1.3, 1.3, rgb(0xffd23f));
+            ui.cv.fill_ellipse(
+                pt(c.x - 2. + swing * 0.42, c.y - 11.5),
+                1.3,
+                1.3,
+                rgb(0xffd23f),
+            );
         }
         "witch" => {
             let purple = rgb(0x9856eb);

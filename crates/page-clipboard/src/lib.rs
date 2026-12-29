@@ -1,6 +1,7 @@
 //! Clipboard and Files. No shell reads or clipboard access in preview mode.
 pub mod icons;
 mod rows;
+mod library;
 use pixo_core::{loc::t, settings::Settings, Wake};
 use pixo_kit::{circle_button, field, tab_segment, Cmd, Cx, Page};
 use pixo_search::files::{FilesService, RecentFile};
@@ -55,6 +56,7 @@ pub struct ClipboardPage {
     reading: Option<Receiver<Vec<RecentFile>>>,
     refresh_pending: bool,
     files: List,
+    library: library::Library,
     icons: icons::Cache,
     query: String,
     searching: bool,
@@ -77,6 +79,7 @@ impl ClipboardPage {
             reading: None,
             refresh_pending: false,
             files: List::Shelf,
+            library:Default::default(),
             icons: Default::default(),
             query: String::new(),
             searching: false,
@@ -106,6 +109,8 @@ impl ClipboardPage {
             image: None,
             at: now - i as i64 * 1200,
             pinned: i == 0,
+            favorite:i==0,
+            collection:if i==0 {"Studio".into()}else{String::new()},
         })
         .collect();
         p.clips = Arc::new(ClipSnapshot {
@@ -255,10 +260,13 @@ impl ClipboardPage {
                 }
             } else {
                 ui.cv.text(
-                    &t("Clipboard"),
-                    rect(r.x + 6., r.y, r.w - 58., 30.),
+                    &self.library.title(),
+                    rect(r.x + 6., r.y, r.w - 84., 30.),
                     &th.title(13.).middle().trim(),
                 );
+            }
+            if !self.searching && button(ui,r.right()-74.,"clips.collections","\u{E8B7}","Collections and favorites"){
+                self.open_library(ui,cx,None);
             }
             if button(
                 ui,
@@ -317,7 +325,7 @@ impl ClipboardPage {
                 rows::open(&pixo_core::paths::downloads_dir().to_string_lossy(), false);
             }
         }
-        if count == 0 {
+        if count == 0 || (list==List::History && self.library.filtered()) {
             return;
         }
         let armed = self
@@ -389,6 +397,7 @@ impl Page for ClipboardPage {
     fn hidden(&mut self) {
         self.confirm = None;
         self.typing = false;
+        self.library.editor=None;
         self.dragged = None;
         self.icons = Default::default();
     }
@@ -419,7 +428,7 @@ impl Page for ClipboardPage {
         self.look();
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
-        if cx.current && !self.searching && self.typing {
+        if cx.current && !self.searching && self.typing && self.library.editor.is_none() {
             ui.set_focus(0);
             self.keyboard(cx, false);
         }
@@ -444,6 +453,7 @@ impl Page for ClipboardPage {
             }
         }
         let r = r.margin(12., 0., 12., 4.);
+        if self.library.editor.is_some(){self.library_panel(ui,cx,r);return;}
         ui.cv
             .fill_rect(rect(r.cx(), r.y + 6., 1., r.h - 16.), cx.th.line);
         let left = r.col(0, 2, 14.);

@@ -747,6 +747,7 @@ mod tests {
             minimized: false,
         };
         let layout = Layout {
+            profile: Default::default(),
             name: "Focus".into(),
             slots: vec![slot.clone(), slot],
         };

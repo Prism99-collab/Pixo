@@ -4,6 +4,7 @@ mod reorder;
 mod idle;
 const IDLE_PAGE: usize = 20;
 mod clocks;
+mod faces;
 mod overlay;
 mod sounds;
 mod shortcuts;
@@ -23,9 +24,10 @@ use pixo_ui::{id, mix, rect, rgb, EditStyle, Paint, Rect, TextStyle, Ui};
 const MUSIC_PAGE: usize = 17;
 const FPS_PAGE: usize = 18;
 const CLOCKS_PAGE: usize = 19;
+const FACE_PAGE: usize = 22;
 const SIDEBAR: [usize; 17] = [0, 1, 2, 4, 21, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-const LOOK_PAGES: [usize; 6] = [2, IDLE_PAGE, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
-const SECTIONS: [(&str, &str, &str); 22] = [
+const LOOK_PAGES: [usize; 7] = [2, IDLE_PAGE, FACE_PAGE, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
+const SECTIONS: [(&str, &str, &str); 23] = [
     ("General", "\u{E713}", "Language, startup and power"),
     (
         "Updates",
@@ -60,6 +62,7 @@ const SECTIONS: [(&str, &str, &str); 22] = [
     ("Salat clock", "", "Clocks"),
     ("Idle", "", "Collapsed display"),
     ("Audio", "\u{E9E9}", "Equalizer, pitch and speaker routing"),
+    ("Face", "", "Personality, outfit and reactions"),
 ];
 
 #[derive(Default)]
@@ -78,6 +81,7 @@ pub(super) struct Panel {
     order_open: bool,
     effects_tab: usize,
     motion: crate::ambient::Motion,
+    face_demo: faces::Demo,
     resize: style::Resize,
     reorder: reorder::Preview,
     reset: bool,
@@ -112,6 +116,7 @@ impl Panel {
         self.order_open=false;
         self.reorder=Default::default();
         self.diagnostics = Default::default();
+        self.face_demo = Default::default();
         self.filter.clear();
         self.volume_tracks.clear();
         self.menu.close();
@@ -273,7 +278,7 @@ impl Panel {
                 }
             }
         } else if let Some(active) = look.filter(|_| query.is_empty()) {
-            let names = ["Layout", "Idle", "Themes", "Clocks", "Music", "FPS"].map(t);
+            let names = ["Layout", "Idle", "Face", "Themes", "Clocks", "Music", "FPS"].map(t);
             let labels = names.each_ref().map(String::as_str);
             if let Some(next) = pixo_kit::tab_segment(ui, th, id("prefs.look"), rect(x, 97., width - 10., 28.), &labels, active) {
                 if next != active {
@@ -318,6 +323,7 @@ impl Panel {
             order_open: &mut self.order_open,
             effects_tab: &mut self.effects_tab,
             motion: &mut self.motion,
+            face_demo: &mut self.face_demo,
             resize: &mut self.resize,
             reorder: &mut self.reorder,
             query: &query,
@@ -421,6 +427,7 @@ struct Form<'a, 'b, 'g> {
     order_open: &'a mut bool,
     effects_tab: &'a mut usize,
     motion: &'a mut crate::ambient::Motion,
+    face_demo: &'a mut faces::Demo,
     resize: &'a mut style::Resize,
     reorder: &'a mut reorder::Preview,
     overlay_colors: &'a mut [Option<String>; 13],

@@ -3,6 +3,7 @@
 mod launches;
 mod smart;
 pub use smart::open_downloads;
+pub(crate) use smart::idle_ms;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {

@@ -156,13 +156,15 @@ impl Incident {
 
     fn chart(&self, ui: &mut Ui, th: &Theme, r: Rect) -> f32 {
         let palette = draw::pal(th);
-        let mut rows = vec![0, 1, 2];
+        let mut rows = [0, 1, 2, 0, 0];
+        let mut count = 3;
         for i in [3, 4] {
             if self.series.iter().any(|v| v[i].is_some()) || self.event.key == METRICS[i] {
-                rows.push(i);
+                rows[count] = i;
+                count += 1;
             }
         }
-        let height = rows.len() as f32 * 28.;
+        let height = count as f32 * 28.;
         let plot = rect(r.x + 48., r.y + 19., r.w - 159., height);
         let selected = if ui.contains_mouse(plot) {
             ui.cursor(Cursor::SizeWE);
@@ -213,7 +215,7 @@ impl Incident {
             th.ink.a(0.46),
             &Stroke::new(1.),
         );
-        for (row, i) in rows.into_iter().enumerate() {
+        for (row, i) in rows.into_iter().take(count).enumerate() {
             let y = plot.y + row as f32 * 28.;
             let base = if i < 3 {
                 crate::apps::metric(th, i)
@@ -279,9 +281,15 @@ impl Incident {
                         ui.cv.line(point, p, color, &Stroke::round(1.45));
                     }
                 }
-                let radius = if selected == second { 2.6 } else { 1. };
-                ui.cv.fill_ellipse(p, radius, radius, color);
+                // Keep isolated samples visible. Only the inspected sample
+                // needs a circular marker on a continuous line.
+                if previous.is_none_or(|(prior, _)| second - prior > 6) {
+                    ui.cv.fill_circle(p, 1., color);
+                }
                 previous = Some((second, p));
+            }
+            if let Some(v) = self.series[selected][i] {
+                draw::marker(ui, pt(x_at(selected), y_at(v)), tint(v), 2.25);
             }
         }
         for (i, label) in [(0, "−60s"), (30, "−30s"), (60, "0s")] {

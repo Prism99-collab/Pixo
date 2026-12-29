@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "launcher" | "launcher-results" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "music-lyrics" | "music-stage" | "desk-profile" | "clip-library" | "routines" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-day" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "search-results" | "launcher" | "launcher-results" | "launcher-preview" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -22,7 +22,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     view.measure_parts(&g);
     let (mut input, mut st) = (Input::default(), UiState::default());
     input.mouse = pt(-100.0, -100.0);
-    if view.launcher && args.get(3).is_some_and(|s| s == "launcher-results") {
+    if (view.launcher && args.get(3).is_some_and(|s| matches!(s.as_str(),"launcher-results"|"launcher-preview")))
+        || (args.get(2).and_then(|p| p.parse().ok()) == Some(pages::SEARCH)
+            && args.get(3).is_some_and(|s| s == "search-results")) {
         input.focused = true;
         input.text = "studio".into();
     }
@@ -46,6 +48,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             input.down[0] = frame == 7;
             input.pressed[0] = frame == 7;
             input.released[0] = frame == 8;
+        }
+        if frame == 1 && view.launcher && args.get(3).is_some_and(|s| s=="launcher-preview") {
+            input.keys.push(pixo_ui::KeyPress { vk:80, ctrl:true, shift:false, alt:false, repeat:false });
         }
         let mut cv = off.begin(&g);
         cv.fill_rect(rect(0.0, 0.0, win.w, win.h), rgb(0x4A5568));
@@ -71,7 +76,8 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         settings.theme = t.clone();
     }
     settings.hidden_pages.clear();
-    if let Some(mode @ ("music-disc" | "music-cover")) = args.get(3).map(String::as_str) {
+    if let Some(mode @ ("music-disc" | "music-cover" | "music-lyrics" | "music-stage")) = args.get(3).map(String::as_str) {
+        settings.lyrics_online=true;
         settings.music_view = mode.trim_start_matches("music-").into();
         if let Some(style) = args.get(7) { settings.music_wave = style.clone(); }
     }
@@ -92,7 +98,9 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     settings.search_page_notes=fixture;
     if args.get(3).is_some_and(|s| s == "private") { settings.work_recent_hidden = true; }
     let mut view = View::new(settings);
-    view.set_page(pixo_kit::pages::SEARCH, Box::new(if fixture {crate::search_page::SearchPage::notes_fixture()}else{crate::search_page::SearchPage::default()}));
+    let search=if fixture {crate::search_page::SearchPage::notes_fixture()}else{crate::search_page::SearchPage::default()};
+    if args.get(3).is_some_and(|s|s=="routines")&&pixo_core::paths::is_test_copy(){search.chat.borrow_mut().preview_routines();}
+    view.set_page(pixo_kit::pages::SEARCH, Box::new(search));
     view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
     let mut hardware = pixo_page_hardware::HardwarePage::sample(pixo_page_hardware::Sample::Busy);
     use pixo_page_hardware::View as HardwareView;
@@ -114,6 +122,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     use pixo_page_desks::DesksPage;
     view.set_page(pages::DESKS, Box::new(match args.get(3).map(String::as_str) {
         Some("desk-edit") => DesksPage::sample_editor(),
+        Some("desk-profile") => DesksPage::sample_profile(),
         Some("desk-empty") => DesksPage::sample_empty(),
         _ => DesksPage::sample(),
     }));
@@ -138,7 +147,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     view.set_page(pages::TERMINAL, Box::new(pixo_page_terminal::TerminalPage::sample()));
     view.set_page(pages::WEATHER, Box::new(pixo_page_weather::WeatherPage::sample()));
     view.set_page(pages::SALAT, Box::new(pixo_page_weather::SalatPage::sample()));
-    view.set_page(pages::CLIPBOARD, Box::new(pixo_page_clipboard::ClipboardPage::sample()));
+    view.set_page(pages::CLIPBOARD, Box::new(if mode=="clip-library" {pixo_page_clipboard::ClipboardPage::sample_library()}else{pixo_page_clipboard::ClipboardPage::sample()}));
     let toolbox = match args.get(3).map(String::as_str) {
         Some("pictures") => pixo_page_toolbox::ToolboxPage::sample_files(&["Cover.png","Beach.jpg"]),
         Some("video") => pixo_page_toolbox::ToolboxPage::sample_files(&["Sunset.mov"]),
@@ -169,10 +178,10 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         if !view.go_page(p) { return Err(format!("page {p} is hidden")); }
         // The capture settles UI springs independently of the live page transition.
         view.snap_page(p);
-        if p == pages::SEARCH && args.get(3).is_some_and(|s| matches!(s.as_str(), "launcher" | "launcher-results")) {
+        if p == pages::SEARCH && args.get(3).is_some_and(|s| matches!(s.as_str(), "launcher" | "launcher-results" | "launcher-preview")) {
             view.open_launcher();
         }
-        if p == pages::SEARCH && args.get(3).is_some_and(|s| s == "chat") && pixo_core::paths::is_test_copy() {
+        if p == pages::SEARCH && args.get(3).is_some_and(|s| matches!(s.as_str(),"chat"|"routines")) && pixo_core::paths::is_test_copy() {
             view.settings.ai_history = false;
             view.resume_chat();
         }
@@ -282,7 +291,7 @@ fn page_layouts_and_subviews() {
     }
     // Exercise the shorter text and control boundaries at every panel scale.
     for (page, modes) in [
-        (pages::FLOW, &["flow-chats", "flow-activity", "flow-projects", "flow-inbox"][..]),
+        (pages::FLOW, &["flow-chats", "flow-activity", "flow-day", "flow-projects", "flow-inbox"][..]),
         (pages::DOWNLOADS, &["download-preview", "download-error"][..]),
         (pages::AI_USAGE, &["cost", "chart"][..]),
     ] {
@@ -296,10 +305,12 @@ fn page_layouts_and_subviews() {
         (pages::AUDIO, &["live-audio", "studio", "tone", "mix", "effects"][..]),
         (pages::CLEANUP, &["clean-ram", "clean-disk", "clean-drives"][..]),
         (pages::HARDWARE, &["hardware", "network", "apps", "io", "gpu", "report", "alerts", "overlay"][..]),
-        (pages::DESKS, &["desk-edit", "desk-empty"]),
+        (pages::DESKS, &["desk-edit", "desk-profile", "desk-empty"]),
+        (pages::MUSIC, &["music-stage","music-disc","music-lyrics"]),
+        (pages::CLIPBOARD, &["clip-library"]),
         (pages::TOOLBOX, &["pictures", "video", "empty", "options"]),
         (pages::SETTINGS, &["behaviour", "smart"]),
-        (pages::SEARCH, &["launcher", "launcher-results", "chat", "notes"]),
+        (pages::SEARCH, &["launcher", "launcher-results", "search-results", "launcher-preview", "chat", "routines", "notes"]),
         (pages::HOME, &["update-welcome", "update-offer", "update-progress"]),
     ] {
         for mode in modes {

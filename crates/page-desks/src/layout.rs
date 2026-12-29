@@ -145,8 +145,17 @@ impl Slot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Layout {
+    #[serde(default)]
+    pub profile: Profile,
     pub name: String,
     pub slots: Vec<Slot>,
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub background: Option<u32>,
+    pub live: bool,
 }
 
 impl Layout {
@@ -383,6 +392,7 @@ mod tests {
             pixo_core::time::tick_ms()
         ));
         let l = Layout {
+            profile: Default::default(),
             name: "Work".into(),
             slots: vec![dummy(0)],
         };
@@ -401,6 +411,7 @@ mod tests {
     fn one_window_cannot_fill_two_saved_positions() {
         let mut book = Book::default();
         book[0] = Some(Layout {
+            profile: Default::default(),
             name: "Work".into(),
             slots: vec![dummy(1), dummy(2)],
         });
@@ -418,6 +429,7 @@ mod tests {
     #[test]
     fn upgrade_keeps_shortcut_slots_and_rejects_wrong_lengths() {
         let work = Some(Layout {
+            profile: Default::default(),
             name: "Work".into(),
             slots: vec![dummy(0)],
         });

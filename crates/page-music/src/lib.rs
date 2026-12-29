@@ -147,6 +147,8 @@ pub struct MusicPage {
     pub(crate) art: Option<Image>,
     art_px: Option<(usize, usize, Vec<u8>)>,
     art_serial: Option<u64>,
+    palette: Option<[Color;2]>,
+    frame_position: Duration,
     soft: Option<Image>,
     soft_key: Option<(u64, i32)>,
 
@@ -236,6 +238,8 @@ impl MusicPage {
             art: None,
             art_px: None,
             art_serial: None,
+            palette:None,
+            frame_position:Duration::ZERO,
             soft: None,
             soft_key: None,
             words: Words::Idle,
@@ -417,7 +421,27 @@ impl MusicPage {
     }
 
     /// The cover's colour when it has one, else the theme's.
+    fn sync_palette(&mut self,ui:&mut Ui,th:&Theme,snap:&Snapshot) {
+        let info=&snap.art_info;
+        let has=self.art.is_some() && info.accent!=pixo_media::art::WHITE;
+        let targets=if has {
+            [info.accent,info.accent2].map(|v|{
+                let ink=th.c(rgb8(v));
+                if ink.luma()<0.38 {ink.mix(th.ink,0.4)}else{ink}
+            })
+        } else {[th.accent,th.accent.mix(th.ink,0.45)]};
+        let mut pair=self.palette.unwrap_or(targets);
+        for (color,target) in pair.iter_mut().zip(targets) {
+            let d=(color.r-target.r).abs()+(color.g-target.g).abs()+(color.b-target.b).abs();
+            if ui.st.reduce_motion||d<0.004 {*color=target;} else {
+                *color=color.mix(target,1.-(-ui.st.dt.min(0.12)*12.).exp());ui.animate();
+            }
+        }
+        self.palette=Some(pair);
+    }
+
     pub(crate) fn accent(&self, th: &Theme, snap: &Snapshot) -> Color {
+        if let Some(pair)=self.palette{return pair[0];}
         if self.art.is_some() && snap.art_info.accent != pixo_media::art::WHITE {
             let c = rgb8(snap.art_info.accent);
             if th.quiet {
@@ -484,6 +508,10 @@ impl MusicPage {
         ui.cv.push_alpha(a);
         ui.cv.push_fade(r, &mask);
         ui.cv.image(img, r, 0.0, settings.music_bg_clear.clamp(10, 100) as f32 / 100.0, Fit::Cover);
+        if let Some([base,second])=self.palette{
+            let pulse=if settings.animated_visualizer&&!ui.st.reduce_motion {self.meter.beat.clamp(0.,1.)}else{0.};
+            ui.cv.fill_rect(r,Paint::horizontal(&[stop(0.,base.a(0.09+0.08*pulse)),stop(0.55,base.a(0.02)),stop(1.,second.a(0.13+0.06*pulse))]));
+        }
         ui.cv.fill_rect(r, Paint::vertical(&[stop(0.0, argb(0x70000000)), stop(1.0, argb(0xD8000000))]));
         // Give the type a stable dark field even with a bright video frame.
         ui.cv.fill_rect(r, Paint::horizontal(&[stop(0., black(0.04)), stop(0.36, black(0.28)), stop(1., black(0.56))]));
@@ -673,7 +701,7 @@ impl MusicPage {
         let Words::Have(ly) = &self.words else { return };
         let (dim, now) = logic::sizes(&cx.settings.music_size, stage);
         let synced = !ly.synced.is_empty();
-        let gap = if stage { 7.0 } else { 5.0 };
+        let gap = if stage { 9.0 } else { 7.0 };
         let size = if synced { now } else { dim };
         let mut style = TextStyle::new(size, self.words_ink(th, snap)).font(th.font_body).semibold().wrap().line_height((size * 1.22).round());
         if stage {
@@ -771,7 +799,7 @@ impl MusicPage {
             let cur = i as i32 == line;
             if resp.hovered && can_seek {
                 ui.cursor(Cursor::Hand);
-                ui.tip(&resp, r, &t("Click: the song goes here"));
+                ui.tip(&resp,r,&format!("{}  ·  {}",logic::clock(ly.synced[i].at),t("Click to seek")));
             }
             // the line being sung at full size and full light; the next one half lit
             let (scale_to, light_to) = if cur { (1.0, 1.0) } else if resp.hovered { (small, 0.72) } else if i as i32 == line + 1 { (small, 0.55) } else { (small, 0.34) };
@@ -779,7 +807,20 @@ impl MusicPage {
             let light = ui.tween(mix(lid, 2), light_to, if resp.hovered { 0.08 } else if cur { 0.34 } else { 0.26 }, Ease::OutCubic);
             ui.cv.push_alpha(light);
             ui.cv.push_scale(scale, scale, pt(if stage { r.cx() } else { r.x }, r.cy()));
-            ui.cv.text(text_of(i), r, &style);
+            let accent=self.accent(th,snap).mix(th.ink,0.32);
+            let ink=if cur{th.ink.mix(accent,0.22)}else{th.ink};
+            ui.cv.text(text_of(i),r,&style.color(ink));
+            if cur && !self.browsing {
+                let end=ly.synced.get(i+1).map_or(snap.duration,|l|l.at);
+                let start=ly.synced[i].at;
+                let frac=logic::line_fraction(self.frame_position,self.offset,start,end);
+                let width=(r.w*0.32).min(94.);
+                let bar=rect(if stage{r.cx()-width/2.}else{r.x},r.bottom()+2.,width,2.);
+                ui.cv.fill_rrect(bar,1.,th.ink.a(0.16));
+                if frac>0. && !ui.st.reduce_motion {
+                    ui.cv.fill_rrect(rect(bar.x,bar.y,width*frac,bar.h),1.,accent);
+                }
+            }
             ui.cv.pop();
             ui.cv.pop();
             if resp.clicked && can_seek {
@@ -1130,8 +1171,7 @@ impl MusicPage {
         let still = ui.st.reduce_motion;
         let moving = !still && self.spin.step(ui.st.dt, playing);
         let lifted = ui.tween(id("music.arm"), if playing { 0.0 } else { 1.0 }, 0.52, Ease::OutBack(0.17));
-        let beating = self.run_meter(ui, playing, cx.settings.animated_visualizer);
-        if moving || beating {
+        if moving {
             ui.animate();
         }
         let color = if self.art.is_some() { self.accent(th, snap) } else if th.is_neon() { NEON_CYAN } else { th.c(rgb(0x8E8E93)) };
@@ -1143,7 +1183,9 @@ impl MusicPage {
     fn draw_visualizer(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, r: Rect) {
         let th = cx.th;
         let style = logic::wave_key(&cx.settings.music_wave);
-        let (a, b) = if th.is_neon() {
+        let (a, b) = if let Some([a,b])=self.palette.filter(|_|self.art.is_some()) {
+            if th.is_neon(){(a.mix(NEON_YELLOW,0.25),b.mix(NEON_CYAN,0.4))}else{(a,b)}
+        } else if th.is_neon() {
             (NEON_YELLOW, NEON_CYAN)
         } else if self.art.is_some() && snap.art_info.accent != pixo_media::art::WHITE {
             let (a, b) = (rgb8(snap.art_info.accent), rgb8(snap.art_info.accent2));
@@ -1157,7 +1199,7 @@ impl MusicPage {
         };
         // (the meter was fed by the record this frame; a still visualizer keeps the resting shape)
         let levels = if cx.settings.animated_visualizer { self.meter.level } else { logic::REST };
-        let phase = if cx.settings.animated_visualizer { self.phase } else { 0.0 };
+        let phase = if !cx.settings.animated_visualizer||ui.st.reduce_motion {0.} else if snap.has_timeline {self.frame_position.as_secs_f32()*3.2} else {self.phase};
         let resp = ui.interact(id("music.viz"), r);
         if resp.hovered {
             ui.cursor(Cursor::Hand);
@@ -1200,7 +1242,7 @@ impl MusicPage {
         let mut v = if self.seeking { self.seek_v } else if total > 0.0 { self.playhead.fraction(snap, pos.as_secs_f64(), ui.st.time) } else { 0.0 };
         let live = snap.playing && cx.current && !ui.st.reduce_motion && total > 0.0;
         let accent = self.accent(th, snap).mix(th.ink,0.16);
-        let fill = Paint::horizontal(&[stop(0., accent), stop(1., accent.mix(th.accent,0.55))]);
+        let fill = Paint::horizontal(&[stop(0., accent), stop(1., self.palette.map_or(th.accent, |p|p[1]).mix(th.ink,0.15))]);
         if total <= 0.0 {
             // no timeline (nothing playing, a live stream): no bar, rather than one stuck at its start
             self.seeking = false;
@@ -1518,6 +1560,11 @@ impl Page for MusicPage {
         self.sync_art(ui, &snap, cx.settings);
         let view = logic::view_of(&cx.settings.music_view, cx.settings.lyrics_online);
         let pos = snap.position_now();
+        self.frame_position=pos;
+        self.sync_palette(ui,cx.th,&snap);
+        let active=snap.has_session() && snap.playing && cx.current;
+        let use_meter=view==View::Disc || self.lyrics_disc || self.cover_pending.is_some() || self.soft.is_some();
+        if self.run_meter(ui,active,cx.settings.animated_visualizer && use_meter){ui.animate();}
         let line = self.line_now(pos);
         if line != self.line {
             if self.line == -2 {

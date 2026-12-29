@@ -151,6 +151,7 @@ mod tests {
         let mut shelf = Shelf::default();
         let mut book: Book = std::array::from_fn(|i| {
             Some(Layout {
+                profile: Default::default(),
                 name: i.to_string(),
                 slots: vec![],
             })

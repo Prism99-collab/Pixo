@@ -318,6 +318,7 @@ impl ChatPanel {
         if self.connection_command(&text) {
             return;
         }
+        if self.personal(cx, &text, retry.is_some()) { return; }
         if retry.is_none() && self.pc_request(cx, &text, wake.clone()) { return; }
         if self.plan_steps(cx,&text,retry.is_some()) {return;}
         if self.dispatch_request(cx, &text, retry.is_some()) {return;}
@@ -899,9 +900,21 @@ impl ChatPanel {
                 }
             }
             let key = id("chat.local");
+            let mut fill_prompt = None;
+            if let Some(rows) = result.routines.as_ref() {
+                let add = capsule(ui, th, id("routine.new"), rect(body.right()-172.,body.y,96.,23.), &t("New routine"), Tone::Selected);
+                if add.clicked {
+                    let mut name = "Work".to_string();
+                    for i in 2..=rows.len()+2 {
+                        if !rows.iter().any(|(key,_)| key.eq_ignore_ascii_case(&name)) { break; }
+                        name = format!("Work {i}");
+                    }
+                    fill_prompt=Some(format!("/routine {name} = volume 30 then open Pixo Hardware"));
+                }
+            }
             ui.cv.text(
-                &t("On this PC"),
-                rect(x, body.y, body.w - if result.pc_action.is_some() { 205. } else if result.reversible { 158. } else { 78. }, 23.),
+                &t(if result.routines.is_some() {"Personal routines"}else{"On this PC"}),
+                rect(x, body.y, body.w - if result.routines.is_some() {178.} else if result.pc_action.is_some() { 205. } else if result.reversible { 158. } else { 78. }, 23.),
                 &th.text(12.).semibold().middle().trim().color(th.accent),
             );
             ui.scroll_begin(key, b);
@@ -917,6 +930,26 @@ impl ChatPanel {
                 ui.cv.text(&result.text, rect(x, b.y, b.w - 12., h), &style);
                 h
             };
+            if let Some(rows)=result.routines.as_ref() {
+                top+=9.;
+                for (i,(name,steps)) in rows.iter().enumerate(){
+                    let r=rect(x,b.y+top,b.w-12.,46.);
+                    if ui.visible(r){
+                        let hit=row_button(ui,th,id("routine.row")+i as u64,rect(r.x,r.y,r.w-125.,r.h));
+                        if hit.clicked{fill_prompt=Some(format!("/routine {name} = {steps}"));}
+                        ui.tip(&hit,r,&t("Edit routine"));
+                        ui.cv.text(name,rect(r.x+4.,r.y,r.w-132.,22.),&th.text(13.).semibold().middle().trim());
+                        ui.cv.text(steps,rect(r.x+4.,r.y+22.,r.w-132.,19.),&th.text_dim(11.).middle().trim());
+                        for (verb,label,dx) in [("/run","Review",124.),("/forget","Remove",62.)] {
+                            if capsule(ui,th,id(verb)+i as u64,rect(r.right()-dx,r.y+10.,60.,26.),&t(label),Tone::Plain).clicked{
+                                fill_prompt=Some(format!("{verb} {name}"));
+                            }
+                        }
+                    }
+                    top+=50.;
+                }
+
+            }
             let mut remove = None;
             if !cx.settings.ai_memory {
                 result.memories.clear();
@@ -983,6 +1016,14 @@ impl ChatPanel {
                 top += 45.;
             }
             ui.scroll_end(key, b, top, &Paint::from(th.dim));
+            if fill_prompt.is_some() && !self.prompt.is_empty() { self.error=t("Clear your draft first."); }
+            if let Some(text)=fill_prompt.filter(|_|cx.current&&self.prompt.is_empty()){
+                self.prompt=text;
+                ui.set_focus(id("chat.prompt"));
+                ui.edit_state(id("chat.prompt")).to_end(&self.prompt);
+                if self.prompt.starts_with("/run "){self.ask(cx);}
+                ui.animate();
+            }
             return;
         }
 

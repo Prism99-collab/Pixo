@@ -157,6 +157,10 @@ impl Preview {
         }
     }
 
+    pub fn has_content(&self) -> bool {
+        self.image.is_some() || !self.text.is_empty()
+    }
+
     pub fn draw(&self, ui: &mut Ui, th: &pixo_kit::Theme, r: Rect) -> bool {
         if let Some(img) = &self.image {
             ui.cv.image(img, r, th.radius(7.), 1., Fit::Contain);

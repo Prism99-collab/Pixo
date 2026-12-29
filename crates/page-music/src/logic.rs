@@ -88,6 +88,22 @@ pub fn clock(t: Duration) -> String {
     }
 }
 
+/// Progress inside the current timed line. Duplicate timestamps have no span.
+pub fn line_fraction(pos:Duration,offset:i32,start:Duration,end:Duration)->f32 {
+    let span=end.saturating_sub(start).as_millis();
+    if span==0{return 0.;}
+    let delta=pos.as_millis() as i128+offset as i128-start.as_millis() as i128;
+    (delta as f32/span as f32).clamp(0.,1.)
+}
+
+#[test]
+fn progress_respects_lyric_timing_and_seeks(){
+    let s=Duration::from_secs;
+    assert_eq!(line_fraction(s(11),500,s(10),s(13)),0.5);
+    assert_eq!(line_fraction(s(10),-500,s(10),s(13)),0.);
+    assert_eq!(line_fraction(s(16),0,s(10),s(13)),1.);
+    assert_eq!(line_fraction(s(16),0,s(10),s(10)),0.);
+}
 /// The right-hand time: what's left ("-2:07") or the song's length.
 pub fn right_time(pos: Duration, dur: Duration, remaining: bool) -> String {
     if dur.is_zero() {

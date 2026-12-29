@@ -78,6 +78,9 @@ pub struct DesksPage {
     pub(super) icons: Icons,
     pub(super) screen: Screen,
     pub(super) name: String,
+    pub(super) style: bool,
+    pub(super) profile: crate::layout::Profile,
+    pub(super) color: String,
     pub(super) choices: Vec<(Slot, bool)>,
     original: Vec<(Bounds, bool)>,
     pub(super) arrangement: Arrangement,
@@ -110,6 +113,7 @@ impl DesksPage {
             icons: Default::default(),
             screen: Screen::Home,
             name: String::new(),
+            style:false, profile:Default::default(), color:String::new(),
             choices: vec![],
             original: vec![],
             arrangement: Arrangement::Current,
@@ -140,6 +144,7 @@ impl DesksPage {
         let mut book = Book::default();
         let samples = [
             Some(Layout {
+                profile: Default::default(),
                 name: "Code".into(),
                 slots: vec![
                     slot("Code", 0., 0., 0.6, 1.),
@@ -148,6 +153,7 @@ impl DesksPage {
                 ],
             }),
             Some(Layout {
+                profile: Default::default(),
                 name: "Writing".into(),
                 slots: vec![
                     slot("Notes", 0., 0., 0.54, 1.),
@@ -155,10 +161,12 @@ impl DesksPage {
                 ],
             }),
             Some(Layout {
+                profile: Default::default(),
                 name: "Research".into(),
                 slots: vec![slot("Browser", 0., 0., 1., 1.)],
             }),
             Some(Layout {
+                profile: Default::default(),
                 name: "Inbox".into(),
                 slots: vec![
                     slot("Mail", 0., 0., 0.62, 1.),
@@ -166,6 +174,7 @@ impl DesksPage {
                 ],
             }),
             Some(Layout {
+                profile: Default::default(),
                 name: "Review".into(),
                 slots: vec![slot("Files", 0., 0., 1., 1.)],
             }),
@@ -183,6 +192,13 @@ impl DesksPage {
     pub fn sample_editor() -> Self {
         let mut demo = Self::sample();
         demo.edit(0);
+        demo
+    }
+
+    pub fn sample_profile() -> Self {
+        let mut demo=Self::sample_editor();
+        demo.style=true;
+        demo.color="#3871F0".into();
         demo
     }
 
@@ -296,6 +312,7 @@ impl DesksPage {
 
     pub(super) fn home(&mut self) {
         self.screen = Screen::Home;
+        self.style=false;
         self.choices.clear();
         self.original.clear();
         self.arrangement = Arrangement::Current;
@@ -408,6 +425,8 @@ impl DesksPage {
             self.screen = Screen::Edit;
             self.choices = layout.slots.iter().cloned().map(|s| (s, true)).collect();
             self.name = layout.name.clone();
+            self.profile=layout.profile;
+            self.style=false;
             self.arrangement = Arrangement::Current;
             self.remember_positions();
         }
@@ -422,6 +441,7 @@ impl DesksPage {
             book[self.selected] = None;
         } else {
             let layout = Layout {
+                profile: self.profile,
                 name: self.name.trim().to_string(),
                 slots: self
                     .choices
@@ -519,6 +539,8 @@ impl DesksPage {
             }
             Ok(ResultMsg::Review(windows)) => {
                 if self.screen != Screen::Edit {
+                    self.style=false;
+                    self.profile=self.book[self.selected].as_ref().map(|l| l.profile).unwrap_or_default();
                     self.name = self.book[self.selected]
                         .as_ref()
                         .map(|x| x.name.clone())
@@ -639,7 +661,7 @@ fn desk_index(book: &Book, name: &str) -> Option<usize> {
 #[test]
 fn chat_desks_resolve_only_exact_names_or_saved_numbers() {
     let mut book = Book::default();
-    book[19] = Some(Layout { name: "Editing".into(), slots: vec![] });
+    book[19] = Some(Layout { profile:Default::default(), name: "Editing".into(), slots: vec![] });
     assert_eq!(desk_index(&book, "EDITING"), Some(19));
     assert_eq!(desk_index(&book, "20"), Some(19));
     for name in ["", "edit", "1", "0", "21"] { assert_eq!(desk_index(&book, name), None); }

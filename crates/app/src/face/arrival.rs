@@ -39,6 +39,8 @@ impl Reactions {
             return false;
         };
         if ui.st.reduce_motion
+            || self.profile.movement == 0
+            || self.profile.expression == 0
             || self.chat.is_none_or(|c| c.intensity == 0.)
             || ui.st.frame.saturating_sub(a.frame) > 2
             || ui.st.time - a.launched.unwrap_or(a.time) >= 0.32

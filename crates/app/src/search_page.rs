@@ -3,11 +3,12 @@ mod desktop;
 mod launcher;
 mod preview;
 mod results;
+mod shelf;
 mod sources;
 mod reminders;
 use crate::{chat_panel::SharedChat, note_panel::NotePanel};
 use pixo_core::{loc::t, Wake};
-use pixo_kit::{capsule, field, fill_shape, row_button, tab_segment, Cmd, Cx, Page, Tone};
+use pixo_kit::{capsule, field, fill_shape, row_button, Cmd, Cx, Page, Tone};
 use pixo_search::{
     engine::{EngineOptions, SearchEngine},
     file_index::FileIndex,
@@ -110,6 +111,8 @@ pub struct SearchPage {
     actions: Option<actions::Actions>,
     facts: actions::Details,
     preview: preview::Preview,
+    last_preview: Option<pixo_ui::Id>,
+    wide_preview: bool,
 }
 pub(crate) fn assistant_control(i:&pixo_search::intent::Intent)->Option<(String,Cmd)> {
     let (label,_,Action::Command(cmd))=command(i)? else {return None};
@@ -267,8 +270,8 @@ impl SearchPage {
             Action::QuickNote(_) | Action::Note(_) => "\u{E70B}",
             Action::Preview(glyph) => glyph,
         };
-        ui.cv
-            .text(glyph, b, &pixo_ui::TextStyle::icon(b.w * 0.8, th.accent));
+        let color = if self.launcher { launcher::icon_color(th, action, glyph) } else { th.accent };
+        ui.cv.text(glyph, b, &pixo_ui::TextStyle::icon(b.w * 0.8, color));
     }
     fn begin_overlay(&mut self) {
         if !self.launcher {
@@ -284,6 +287,8 @@ impl SearchPage {
         self.desktop.active = false;
         self.scope = launcher::Scope::All;
         self.launcher = true;
+        self.wide_preview = false;
+        self.last_preview = None;
         self.actions = None;
         self.reset_editor = true;
     }
@@ -371,13 +376,7 @@ impl SearchPage {
                     })
                     .into();
             }
-            if self.launcher {
-                return launcher::sample(q, self.scope);
-            }
-            return ["Calculator", "File Explorer", "Terminal", "Settings"]
-                .into_iter()
-                .map(|v| (v.into(), t("App"), Action::Preview("\u{ECAA}")))
-                .collect();
+            return launcher::sample(q, self.scope);
         };
         if let Some(text) = pixo_tools::notes::quick_note_text(q).filter(|_| !scoped) {
             return vec![(
@@ -568,6 +567,7 @@ impl Page for SearchPage {
             self.error = false;
         }
         self.launcher = false;
+        self.wide_preview = false;
         self.scope = launcher::Scope::All;
         self.tab = if cx.settings.search_page_notes {
             2
@@ -600,6 +600,22 @@ impl Page for SearchPage {
         }
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let filtering = self.launcher && cx.menu.is_open_for(id("launcher.scope"));
+        if filtering {
+            // A click outside the menu should only dismiss it.
+            ui.push_disabled(true);
+            self.pending_submit = false;
+            ui.input.keys.retain(|key| !matches!(key.vk, 9 | 13 | 33..=40 | 93 | 121));
+        }
+        self.draw_search(ui, cx, r);
+        if filtering {
+            ui.pop();
+        }
+    }
+}
+
+impl SearchPage {
+    fn draw_search(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let x = r.x + 22.;
         let y = r.y + 5.;
@@ -620,7 +636,25 @@ impl Page for SearchPage {
             }
             return;
         }
-        if cx.current && !cx.menu.is_open() && ui.take_key(27, false, false) {
+        let mut escape = cx.current && !cx.menu.is_open() && ui.take_key(27, false, false);
+        if self.launcher && self.tab == 0 {
+            let close = rect(x + 346., y + 219., 50., 26.);
+            let exit = row_button(ui, th, id("launcher.close"), close);
+            ui.cv.text("Esc", close, &th.text_dim(11.).semibold().middle().center());
+            ui.tip(&exit, close, pixo_core::loc::tr(if self.wide_preview {
+                "Back to results"
+            } else if self.query.is_empty() {
+                "Close"
+            } else {
+                "Clear"
+            }));
+            escape |= exit.clicked;
+        }
+        if escape && self.wide_preview {
+            self.wide_preview = false;
+            ui.set_focus(id("search.query"));
+            ui.animate();
+        } else if escape {
             if self.tab==2 && self.notes.back(ui){return;}
             if self.full_chat && self.chat.borrow_mut().back() {
                 ui.animate();
@@ -667,11 +701,12 @@ impl Page for SearchPage {
             || chat_shortcut
             || (overview || (can_open && self.tab == 0 && self.query.is_empty() && self.scope == launcher::Scope::All))
                 && ui.take_key(pixo_ui::vk::TAB, false, false);
-        let cycle = cx.current && ui.take_key(9, true, false);
+        let cycle = cx.current && !cx.menu.is_open() && ui.take_key(9, true, false);
         if to_ai || cycle {
             if cycle && self.full_chat {
                 self.chat.borrow_mut().stop_voice();
             }
+            self.wide_preview = false;
             self.full_chat = to_ai;
             self.tab = if to_ai { 1 } else { (self.tab + 1) % 3 };
             self.pending_submit = false;
@@ -772,14 +807,7 @@ impl Page for SearchPage {
                 cx.settings.search_hotkey = (*key).into();
                 cx.cmds.push(Cmd::SettingsChanged);
             }
-            let clicked = tab_segment(
-                ui,
-                th,
-                id("search.mode"),
-                rect(x, y, 358., 28.),
-                &[&t("Search"), &t("Ask AI"), &t("Notes")],
-                self.tab,
-            );
+            let clicked = shelf::modes(ui, th, rect(x, y, 358., 28.), self.tab);
             if let Some(tab) = clicked {
                 self.tab = tab;
                 self.focus_next = true;
@@ -845,7 +873,10 @@ impl Page for SearchPage {
         if self.tab == 2 {
             return self.notes.draw(ui, cx, panel);
         }
-        let has_desktop = self.index.as_ref().is_some_and(|idx| idx.desktop_hidden);
+        // The offscreen sample has no Windows index. Show the optional Desktop
+        // switch there without looking up any files on the host PC.
+        let has_desktop = self.index.as_ref()
+            .map_or(self.wake.is_none(), |idx| idx.desktop_hidden);
         if cx.settings.search_recent
             && self.scope == launcher::Scope::All
             && !(has_desktop && self.desktop.active && self.query.is_empty())
@@ -888,22 +919,14 @@ impl Page for SearchPage {
             && ui.take_key(39, false, false);
         let reveal = ui.has_focus(id("search.query")) && ui.take_key(13, true, false);
         let (changed, submit) = if self.launcher {
-            self.launcher_header(ui, cx, rect(x, y, 396., 64.))
+            ui.cv.fill_rect(rect(x + 3., y + 214., 390., 1.), th.ink.a(0.10));
+            self.launcher_header(ui, cx, rect(x, y, 396., 44.))
         } else {
-            let (changed, submitted) = input(
-                ui, cx, "search.query", rect(x, y + 36., 324., 34.),
-                &mut self.query, "Apps, files, settings, the web",
-            );
-            let open = capsule(
-                ui, th, id("search.submit"), rect(x + 330., y + 36., 66., 34.),
-                &t("Open"), Tone::Accent,
-            );
-            (changed, open.clicked || submitted)
+            self.search_bar(ui, cx, rect(x, y + 33., 396., 36.))
         };
         if changed {
-            if self.launcher {
-                ui.tween_restart(id("launcher.selection"), 0.);
-            }
+            self.wide_preview = false;
+            ui.tween_restart(id(if self.launcher { "launcher.selection" } else { "search.selection" }), 0.);
             self.recall = None;
             self.pending_submit = false;
             self.first = 0;
@@ -911,7 +934,7 @@ impl Page for SearchPage {
             self.error = false;
         }
         let mut body = if self.launcher {
-            rect(x, y + 70., 396., 174.)
+            rect(x, y + 48., 396., 165.)
         } else {
             rect(x, y + 75., 396., 132.)
         };
@@ -919,6 +942,8 @@ impl Page for SearchPage {
         let split_grid = has_desktop && grid;
         if split_grid {
             self.desktop_strip(ui, cx, &mut body);
+        } else if grid && !self.launcher {
+            shelf::quick_heading(ui, th, &mut body);
         }
         if changed
             || self
@@ -945,6 +970,7 @@ impl Page for SearchPage {
         } else if rows.is_empty() && submit && !self.query.trim().is_empty() {
             self.pending_submit = true;
         }
+        if grid || rows.is_empty() || self.error { self.wide_preview = false; }
         if rows.is_empty() || self.error {
             ui.cv.text(
                 &t(if self.error {
@@ -965,7 +991,7 @@ impl Page for SearchPage {
         }
         let submit = std::mem::take(&mut self.pending_submit) || submit;
         let max = rows.len() - 1;
-        let step = if grid { 4 } else { 1 };
+        let step = if !grid { 1 } else if self.launcher { 4 } else { shelf::COLUMNS };
         self.selected = self.selected.min(max);
         if ui.has_focus(id("search.query")) {
             if ui.take_key(34, false, false) {
@@ -997,6 +1023,7 @@ impl Page for SearchPage {
                 self.selected = self.selected.saturating_sub(1);
             }
         } else if ui.has_focus(id("search.query")) && ui.take_key(9, false, false) {
+            self.wide_preview = false;
             self.query.clone_from(&rows[self.selected].0);
             ui.edit_state(id("search.query")).to_end(&self.query);
             if let Some(idx) = &mut self.index {
@@ -1011,14 +1038,22 @@ impl Page for SearchPage {
             .first
             .min(self.selected)
             .max(self.selected.saturating_sub(3));
-        let wheel = ui.wheel_over(body);
-        if (split_grid || self.launcher && grid) && wheel != 0. {
+        let page_wheel = grid && (split_grid || self.launcher);
+        let wheel = if page_wheel {
+            ui.wheel_over(body)
+        } else {
+            pixo_kit::wheel_step(ui, id(if grid { "search.shortcuts.wheel" } else { "search.results.wheel" }), body)
+        };
+        if page_wheel && wheel != 0. {
             self.selected = self.desktop.page_wheel(ui, wheel, self.selected, max);
         } else if grid && wheel != 0. {
             self.selected = self
                 .selected
-                .saturating_add_signed(-wheel.signum() as isize * 4)
+                .saturating_add_signed(-wheel.signum() as isize * step as isize)
                 .min(max);
+        } else if self.launcher && wheel != 0. {
+            self.selected = self.selected.saturating_add_signed(-wheel.signum() as isize).min(max);
+            self.first = self.first.min(self.selected).max(self.selected.saturating_sub(3));
         } else if wheel != 0. {
             self.first = self
                 .first
@@ -1059,38 +1094,17 @@ impl Page for SearchPage {
         }
         if self.launcher && grid {
             self.launcher_grid(ui, cx, body, rows, &mut pick, &mut options, split_grid, undo_hide);
-        } else if split_grid {
-            self.compact_grid(ui, th, body, rows, &mut pick, &mut options);
         } else if grid {
-            let start = (self.selected / 4).saturating_sub(1) * 4;
-            for (i, (name, _, action)) in rows.iter().enumerate().skip(start).take(8) {
-                let j = i - start;
-                let b = rect(
-                    x + 100. * (j % 4) as f32,
-                    body.y + 64. * (j / 4) as f32,
-                    96.,
-                    59.,
-                );
-                if i == self.selected {
-                    pixo_kit::faded_surface(ui, b, th.pills.unwrap_or(th.accent), 0.19, true);
-                }
-                let resp = row_button(ui, th, id("search.tile") + i as u64, b);
-                if resp.clicked {
-                    pick = Some(i);
-                }
-                if resp.right_clicked {
-                    options = Some(i);
-                }
-                ui.tip(&resp, b, name);
-                self.draw_icon(ui, th, action, rect(b.cx() - 12., b.y + 6., 24., 24.));
-                ui.cv.text(
-                    name,
-                    rect(b.x + 5., b.y + 33., 86., 21.),
-                    &th.text(11.).middle().center().trim(),
-                );
-            }
+            self.shortcuts(ui, th, body, rows, &mut pick, &mut options, split_grid);
         } else {
+            if self.launcher && !cx.menu.is_open() && ui.take_key(80, true, false) {
+                self.wide_preview = !self.wide_preview;
+                ui.animate();
+            }
             self.results(ui, th, body, &rows, &mut pick, &mut options);
+        }
+        if self.launcher && cx.menu.is_open() {
+            return;
         }
         if let Some(i) = options {
             if let Action::Open(e) = &rows[i].2 {

@@ -1,6 +1,7 @@
 //! Only user input can build a plan. Resolve all destinations before showing
 //! the first step, and require a fresh click for each handoff.
 use super::*;
+mod routines;
 use dispatch::Action;
 use std::time::Instant;
 
@@ -73,6 +74,11 @@ impl Plan {
             return self.local();
         }
         Local {
+            last_app: match &self.current().target {
+                Target::Application(path,_) if self.items.len()==1=>Some((path.clone(),Instant::now())),
+                Target::Window(win,op) if self.items.len()==1 && !matches!(op,WindowOp::Close)=>Some((win.path.clone(),Instant::now())),
+                _=>None,
+            },
             receipt: Some(self.card()),
             text: format!("{}\n{}", t("Requested on this PC"),
                 self.items.iter().map(|step| step.label.as_str()).collect::<Vec<_>>().join("\n")),

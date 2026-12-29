@@ -157,7 +157,9 @@ impl Form<'_, '_, '_> {
             let now=pixo_core::time::local_now();
             if s.closed_face() {
                 let hat=crate::outfit::current(&s.face_outfit,now.month,now.day);
-                crate::face::draw(self.ui,self.th,body,false,0.,hat,&Default::default());
+                let mut face = crate::face::Reactions::default();
+                face.configure(s);
+                crate::face::draw(self.ui, self.th, body, false, 0., hat, &face);
             }
             if s.idle_info() {
                 let live=crate::view::Live {battery:Some((0.82,false)),cpu:Some(24.),..Default::default()};
@@ -460,7 +462,8 @@ impl Form<'_, '_, '_> {
                 format!("{value:.1} s")
             } else if duration {
                 format!("{value:.2} s")
-            } else if name.contains("(%)") || matches!(name, "Background blur" | "Background clarity") {
+            } else if name.contains("(%)") || matches!(name, "Background blur" | "Background clarity"
+                | "Face expression intensity" | "Reaction frequency" | "Head movement") {
                 format!("{value:.0}%")
             } else if matches!(name, "Custom notch width" | "Custom notch height" | "Line length" | "Line thickness" | "Island gap" | "Line gap") {
                 format!("{value} px")

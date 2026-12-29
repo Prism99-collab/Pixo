@@ -78,6 +78,8 @@ pub struct Clip {
     /// Unix seconds.
     pub at: i64,
     pub pinned: bool,
+    pub favorite: bool,
+    pub collection: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -251,6 +253,10 @@ struct Entry {
     #[serde(with = "iso")]
     at: i64,
     pinned: bool,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    favorite: bool,
+    #[serde(skip_serializing_if="String::is_empty")]
+    collection: String,
     /// A picture's fingerprint (its pixels, without transparency): the same picture copied again is the same entry.
     hash: Option<String>,
 }
@@ -335,8 +341,8 @@ impl Store {
         let text: String = text.chars().take(TEXT_MAX).collect();
         let key = clip_key(&text);
         let same = self.clips.iter().position(|(_, c)| c.text.as_ref().is_some_and(|t| *t == text || clip_key(t) == key));
-        let pinned = same.is_some_and(|i| self.clips.remove(i).1.pinned);
-        self.push_front(Entry { text: Some(text), at: now, pinned, ..Default::default() });
+        let previous = same.map(|i| self.clips.remove(i).1).unwrap_or_default();
+        self.push_front(Entry { text: Some(text), at: now, ..previous });
         true
     }
 
@@ -380,6 +386,7 @@ impl Store {
     fn set_pinned(&mut self, id: u64, pinned: Option<bool>) -> Option<bool> {
         let c = &mut self.clips.iter_mut().find(|(cid, _)| *cid == id)?.1;
         c.pinned = pinned.unwrap_or(!c.pinned);
+        if !c.pinned { c.favorite = false; c.collection.clear(); }
         Some(c.pinned)
     }
 
@@ -408,7 +415,7 @@ impl Store {
     }
 
     fn view(&self) -> Vec<Clip> {
-        let clip = |(id, c): &(u64, Entry)| Clip { id: *id, text: c.text.clone(), image: c.image.as_deref().and_then(image_path), at: c.at, pinned: c.pinned };
+        let clip = |(id, c): &(u64, Entry)| Clip { id: *id, text: c.text.clone(), image: c.image.as_deref().and_then(image_path), at: c.at, pinned: c.pinned, favorite:c.favorite, collection:c.collection.clone() };
         self.clips.iter().filter(|(_, c)| c.pinned).chain(self.clips.iter().filter(|(_, c)| !c.pinned)).map(clip).collect()
     }
 }
@@ -777,6 +784,20 @@ impl ClipboardHistory {
         lock(&self.inner.state).ignore_until = time::tick_ms() + ms;
     }
 
+    /// Saving to a collection explicitly pins the existing clip. Never duplicate
+    /// clipboard contents into a second file or bypass the history setting.
+    pub fn organize(&self, id:u64, favorite:bool, collection:&str) -> bool {
+        let mut state=lock(&self.inner.state);
+        let Some((_,clip))=state.store.clips.iter_mut().find(|(key,_)| *key==id) else { return false };
+        if collection.chars().count()>24 || collection.chars().any(char::is_control){ return false; }
+        clip.favorite=favorite;
+        clip.collection=collection.trim().to_owned();
+        clip.pinned=true;
+        drop(state);
+        self.inner.changed();
+        true
+    }
+
     /// Pins or unpins (`None`: the other way round); the new state. Instant.
     pub fn set_pinned(&self, id: u64, pinned: Option<bool>) -> Option<bool> {
         let done = lock(&self.inner.state).store.set_pinned(id, pinned);
@@ -1141,6 +1162,23 @@ mod tests {
         s.set_hashes(vec![(a, "1x1:same".into()), (b, "1x1:same".into()), (c, "1x1:same".into())]);
         assert_eq!(s.clips.len(), before - 1);
         assert!(s.clips.iter().any(|(id, _)| *id == c) && s.clips.iter().any(|(id, _)| *id == b) && !s.clips.iter().any(|(id, _)| *id == a));
+    }
+
+    #[test]
+    fn saved_metadata_stays_with_the_snippet_after_recopy_and_reload() {
+        let mut s = Store::default();
+        s.add_text("hello", T);
+        let item = &mut s.clips[0].1;
+        item.pinned=true;
+        item.favorite=true;
+        item.collection="Work".into();
+        s.add_text("hello",T+2);
+        let bytes=serde_json::to_vec(&s.clips[0].1).unwrap();
+        let row:Entry=serde_json::from_slice(&bytes).unwrap();
+        assert!(row.favorite && row.pinned && row.collection=="Work");
+        assert_eq!(s.clear(),0);
+        assert!(s.set_pinned(s.clips[0].0,Some(false))==Some(false));
+        assert_eq!(s.clear(),1);
     }
 
     #[test]

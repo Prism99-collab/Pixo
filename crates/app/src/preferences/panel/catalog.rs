@@ -259,19 +259,7 @@ impl Form<'_, '_, '_> {
                 &["classic", "horizon", "mercury", "eclipse"],
             );
         }
-        if self.visible(2, "Face outfit") {
-            self.choice("Face outfit", &mut s.face_outfit,
-                &["auto", "none", "beanie", "cap", "party", "crown", "santa", "witch"]);
-            if self.area.w >= 400. {
-                let date = pixo_core::time::local_now();
-                let hat = crate::outfit::current(&s.face_outfit, date.month, date.day);
-                let b = rect(self.area.right() - 216., self.y - 42., 42., 32.);
-                crate::face::draw(self.ui, self.th, b, false, 0., hat, &Default::default());
-            }
-        }
-        if self.visible(2, "Show Pixo’s face") {
-            self.toggle("Show Pixo’s face", "", &mut s.notch_face);
-        }
+        self.face_settings(s);
 
         self.group(2, "Activity and navigation");
         if self.visible(2, "Battery on Home") {

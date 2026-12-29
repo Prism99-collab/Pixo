@@ -5,7 +5,7 @@ use pixo_hw::{Battery, DriveKind, Gpu};
 use pixo_kit::{capsule, capsule_width, Cmd, Cx, Theme, Tone};
 use pixo_ui::{id, mix, pt, rect, Color, Cursor, Rect, Ui};
 
-use crate::draw::{fact, meter, pal, readout, severity, trace, well, Pal, Series, Trace};
+use crate::draw::{fact, grid, meter, pal, readout, severity, trace, well, Pal, Series, Trace};
 use crate::fmt::{self, heat_level, load_level, Level, DASH};
 use crate::{head, HardwarePage, View};
 
@@ -20,10 +20,7 @@ fn fahrenheit(cx: &Cx) -> bool {
 
 /// A chart on its plate: one filled trace.
 fn chart(ui: &mut Ui, th: &Theme, r: Rect, s: &Series, top: f32, color: Color, limit: Option<f32>, glide: f32) {
-    well(ui, th, r);
-    for i in 1..4 {
-        ui.cv.fill_rect(rect(r.x + 3., (r.y + r.h * i as f32 / 4.).round(), r.w - 6., 1.), th.ink.a(0.075));
-    }
+    grid(ui, th, r, color);
     trace(ui, r, &Trace { data: s, top, color, fill: true, limit, glide, window_ms: None, thresholds: Some((75.,90.)), dashed: false });
 }
 
@@ -248,6 +245,7 @@ impl HardwarePage {
                     let w = ui.cv.text(&ping, header, &th.text_dim(10.).middle().right()).w;
                     ui.cv.text(&a.name, rect(x,y,96.-w,16.), &label);
                     let top = 1024_f32.max(self.hist.down.peak_in(60000).max(self.hist.up.peak_in(60000))*1.1);
+                    grid(ui, th, plot, down);
                     for (data,color,dashed) in [(&self.hist.down,down,false),(&self.hist.up,up,true)] {
                         trace(ui, plot, &Trace { data, top, color, fill: !dashed, limit: None, glide,
                             window_ms: Some(60000), thresholds: None, dashed });
@@ -275,7 +273,7 @@ impl HardwarePage {
                 };
                 ui.cv.text(&name, rect(x,y,56.,16.), &label);
                 ui.cv.text(&pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| DASH.into()),header,&num.color(ink));
-                meter(ui, th, id("hw.ov.capacity"), rect(x,y+29.,100.,6.),pct.map(|v| v/100.),ink,None);
+                meter(ui, th, id("hw.ov.capacity"), rect(x,y+29.,100.,7.),pct.map(|v| v/100.),ink,None);
                 ui.cv.text(&detail,footer,&label);
                 target
             } else {
@@ -283,6 +281,7 @@ impl HardwarePage {
                     let ink = crate::apps::metric(th,3);
                     ui.cv.text(&t("System"),rect(x,y,53.,16.),&label);
                     ui.cv.text(&fmt::deg_unit(z.celsius,f),header,&num.color(severity(ink,z.celsius,80.,92.)));
+                    grid(ui, th, plot, ink);
                     trace(ui,plot,&Trace { data:&self.hist.thermal, top:110.,color:ink,fill:true,limit:None,glide,
                         window_ms:None,thresholds:Some((80.,92.)),dashed:false });
                     ui.cv.text(&t("Thermal zone"),footer,&label);
@@ -339,20 +338,27 @@ impl HardwarePage {
         let row_h = (area.h - if labels { 13.0 } else { 0.0 } - (rows as f32 - 1.0) * 4.0) / rows as f32;
         let cell = area.w / per_row as f32;
         let gap = if cell > 12.0 { 5.0 } else if cell > 6.0 { 2.0 } else { 1.0 };
-        let bar_w = (cell - gap).min(26.0);
-        let rad = if th.is_neon() { 0.0 } else { (bar_w / 2.0).min(3.0) };
+        let bar_w = (cell - gap).max(cell * 0.6).min(21.);
+        let rad = (bar_w / 2.).min(2.);
         for (i, v) in s.cores.iter().enumerate() {
             let (row, col) = (i / per_row, i % per_row);
             let b = rect((area.x + col as f32 * cell + (cell - bar_w) / 2.0).round(), area.y + row as f32 * (row_h + 4.0), bar_w, row_h);
-            let k = ui.spring_fine(mix(id("hw.core"), i as u64), (v / 100.0).clamp(0.0, 1.0), 0.5, 1.0).clamp(0.0, 1.0);
-            ui.cv.fill_rrect(b, rad, th.track.a(th.track.a * 0.55));
-            let h = (b.h * k).max(1.5);
-            ui.cv.fill_rrect(rect(b.x, b.bottom() - h, b.w, h), rad.min(h / 2.0), p.level_fill(load_level(*v)));
+            let k = ui.spring_fine(mix(id("hw.core"), i as u64), (v / 100.0).clamp(0.0, 1.0), 0.32, 1.0).clamp(0.0, 1.0);
+            ui.cv.fill_rrect(b, rad, th.track.a(th.track.a * 0.40));
+            let h = b.h * k;
+            if h > 0. {
+                let color = p.level_fill(load_level(*v));
+                let cap = h.min(2.5);
+                if h > cap {
+                    ui.cv.fill_rrect(rect(b.x, b.bottom() - h, b.w, h), rad, color.a(0.38));
+                }
+                ui.cv.fill_rrect(rect(b.x, b.bottom() - h, b.w, cap), rad.min(cap * 0.5), color);
+            }
             if labels {
                 ui.cv.text(&(i + 1).to_string(), rect(b.x - 6.0, b.bottom() + 2.0, b.w + 12.0, 11.0), &th.text_faint(8.5).tabular().center());
             }
             let resp = ui.interact(mix(id("hw.core.tip"), i as u64), rect(area.x + col as f32 * cell, b.y, cell, b.h));
-            ui.tip(&resp, b, &format!("{} {} · {v:.0}%", t("Processor"), i + 1));
+            if resp.hovered { ui.tip(&resp, b, &format!("{} {} · {v:.0}%", t("Processor"), i + 1)); }
         }
     }
 
@@ -413,9 +419,9 @@ impl HardwarePage {
         ui.cv.text(&temp, rect(c.x + 100.0, c.y + 146.0, c.w - 100.0, 14.0), &th.text(10.5).tabular().right().color(if g.temp_c.is_some() { temp_color.mix(th.ink, 0.35) } else { th.faint }));
         if g.temp_c.is_some() {
             let r = rect(c.x, c.y + 166.0, c.w, 38.0);
-            well(ui, th, r);
             let color = p.trace.mix(th.ink, 0.35);
-            trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: false, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide, window_ms: None, thresholds: Some((78.,88.)), dashed: false });
+            grid(ui, th, r, color);
+            trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: true, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide, window_ms: None, thresholds: Some((78.,88.)), dashed: false });
         }
     }
 
@@ -459,17 +465,21 @@ impl HardwarePage {
 
         // what the memory holds: in use, kept as cache (given back the moment an app asks), free
         let bar = rect(c.x, c.y + 108.0, c.w, 8.0);
-        let rad = if th.is_neon() { 0.0 } else { 4.0 };
+        let rad = if th.is_neon() { 1. } else { 4. };
         ui.cv.fill_rrect(bar, rad, th.track.a(th.track.a * 0.7));
         let total = m.total.max(1) as f32;
         let standby = m.standby.map(|c| c.min(m.available));
-        let used_w = ui.spring_fine(id("hw.mem.used"), m.used as f32 / total, 0.5, 1.0).clamp(0.0, 1.0) * bar.w;
-        let cache_w = ui.spring_fine(id("hw.mem.cache"), standby.unwrap_or(0) as f32 / total, 0.5, 1.0).clamp(0.0, 1.0) * bar.w;
+        let used_w = ui.spring_fine(id("hw.mem.used"), m.used as f32 / total, 0.32, 1.0).clamp(0.0, 1.0) * bar.w;
+        let cache_w = ui.spring_fine(id("hw.mem.cache"), standby.unwrap_or(0) as f32 / total, 0.32, 1.0).clamp(0.0, 1.0) * bar.w;
         if known {
-            ui.push_clip_rrect(bar, rad);
-            ui.cv.fill_rect(rect(bar.x, bar.y, used_w, bar.h), p.level_fill(lv));
-            ui.cv.fill_rect(rect(bar.x + used_w + 1.0, bar.y, (cache_w - 1.0).max(0.0), bar.h), p.trace.a(0.38));
-            ui.pop();
+            // Two rounded segments avoid a separate Direct2D clipping layer.
+            if used_w > 0. {
+                ui.cv.fill_rrect(rect(bar.x, bar.y, used_w, bar.h), rad.min(used_w * 0.5), p.level_fill(lv));
+            }
+            let tail = cache_w.min(bar.w - used_w) - 1.;
+            if tail > 0. {
+                ui.cv.fill_rrect(rect(bar.x + used_w + 1., bar.y, tail, bar.h), rad.min(tail * 0.5), p.trace.a(0.38));
+            }
         }
         let mut legend = vec![(t("In use"), m.used, p.level_fill(lv))];
         match standby {
@@ -543,8 +553,8 @@ impl HardwarePage {
             self.network_range = next;
         }
         let window = [30_000, 60_000, 300_000][self.network_range];
-        let down = pixo_ui::rgb(0x46E5C2);
-        let up = pixo_ui::rgb(0xB7A2FF);
+        let down = crate::apps::metric(th, 2);
+        let up = crate::apps::metric(th, 1);
         let series = [(&self.hist.down, net.down_bps, down, "↓"), (&self.hist.up, net.up_bps, up, "↑")];
         let peaks = series.map(|(data, _, _, _)| data.peak_in(window));
         let top = (peaks[0].max(peaks[1]) * 1.12).max(1024.);
@@ -555,14 +565,7 @@ impl HardwarePage {
 
         }
         let r = rect(c.x, c.y+50., c.w, 78.);
-        well(ui, th, r);
-        for i in 1..6 {
-            let x = r.x + r.w * i as f32 / 6.;
-            ui.cv.fill_rect(rect(x, r.y+2., 1., r.h-4.), th.ink.a(0.075));
-        }
-        for i in 1..4 {
-            ui.cv.fill_rect(rect(r.x+2., r.y + r.h * i as f32 / 4., r.w-4., 1.), th.ink.a(0.095));
-        }
+        grid(ui, th, r, down);
         if live {
             for (i, (data, _, color, _)) in series.into_iter().enumerate() {
                 trace(ui, r, &Trace { data, top, color, fill: i == 0, limit: None, glide,
@@ -634,13 +637,15 @@ impl HardwarePage {
         let line = battery_line(b);
         hero(ui, th, c, b.percent.map(|v| v.to_string()), "%", color, if line == battery_state(b) { "" } else { &line }, th.dim);
         let r = hero_chart(c);
-        well(ui, th, r);
         if !self.hist.watts.is_empty() {
             let top = self.hist.watts.top(10.0);
             let plot = rect(r.x, r.y + 16., r.w, r.h - 16.);
-            trace(ui, plot, &Trace { data: &self.hist.watts, top, color: if b.charging { p.good } else { p.trace }, fill: true, limit: None, glide, window_ms: None, thresholds: None, dashed: false });
+            let ink = if b.charging { p.good } else { p.trace };
+            grid(ui, th, plot, ink);
+            trace(ui, plot, &Trace { data: &self.hist.watts, top, color: ink, fill: true, limit: None, glide, window_ms: None, thresholds: None, dashed: false });
             caption(ui, th, r, &format!("{top:.0} W"));
         } else {
+            well(ui, th, r);
             ui.cv.text(&t("Power not reported"), r, &th.text_faint(10.5).center().middle());
         }
         let cell = |i: usize| rect(c.x + i as f32 * 116.0, c.y + 104.0, 100.0, 56.0);

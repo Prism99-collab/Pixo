@@ -543,8 +543,11 @@ impl Notch {
                 self.run(Cmd::Notice { glyph:glyph.into(), title, sub });
                 let now=self.now();
                 if let Some(n) = self.view.notice.as_mut() {
-                    if !p.update && self.view.settings.notch_face {
-                        self.view.face.react("Alert", now);
+                    n.companion = p.kind == pixo_notify::center::Kind::Message;
+                    if !p.update && !quiet && self.view.shown && self.view.settings.notch_face
+                        && (self.view.mode == Mode::Expanded || self.view.settings.closed_face())
+                    {
+                        self.view.face.react(if n.companion { "Message" } else { "Alert" }, now);
                     }
                     n.toast = p.toast_id;
                     n.app_icon=p.icon.as_deref().and_then(|path|self.g.image_from_file(path,48));
@@ -622,7 +625,13 @@ impl Notch {
         while let Some((page, payload)) = self.transfers.as_ref().and_then(|r| r.rx.try_recv().ok()) {
             if self.session_locked || self.view.settings.locked { continue; }
             self.expand(false);
-            self.view.receive_drop(page, payload);
+            let caught_files = self.view.receive_drop(page, payload);
+            self.view.face.drag_target(None);
+            if caught_files && self.view.settings.notch_face && self.view.shown && !self.fullscreen
+                && !self.st.reduce_motion && self.view.notice.is_none()
+            {
+                self.view.face.react("Catch", self.now());
+            }
             if !self.st.reduce_motion { self.view.shape.kick(); }
             self.dirty = true;
         }
@@ -631,9 +640,13 @@ impl Notch {
         let viewing_downloads = self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::DOWNLOADS;
         if viewing_downloads && self.view.settings.notch_face && self.view.shown
             && !self.session_locked && !self.fullscreen && self.view.notice.is_none()
+            && !self.view.launcher && self.view.update_sheet.is_none()
         {
             // The list already shows the result. One silent reaction per batch.
-            if let Some(cue) = download_reaction(finished.iter().map(|j| j.status)) {
+            let near_end = self.view.take_download_anticipation();
+            let cue = download_reaction(finished.iter().map(|j| j.status))
+                .or_else(|| (near_end && !self.st.reduce_motion).then_some("Anticipate"));
+            if let Some(cue) = cue {
                 self.view.face.react(cue, self.now());
                 self.dirty = true;
             }
@@ -1059,6 +1072,7 @@ impl Notch {
         if p != self.last_ptr {
             self.last_ptr = p;
             self.moved_at = now;
+            self.dirty |= self.view.face.set_resting(false, now);
         }
         if now - self.background_at >= 1.0 {
             self.background_at = now;
@@ -1099,7 +1113,15 @@ impl Notch {
                 self.update_effect(effect);
                 if self.view.update_sheet.is_some() { return; }
             }
-            if let Some(alert) = self.device_feedback.smart_tick(&mut self.view.settings, now, quiet && self.view.notice.is_none()) {
+            // Share the break reminder's input sample. No separate wake or
+            // background worker, and no extra query on an active pointer.
+            let may_doze = quiet && !self.st.reduce_motion && now - self.moved_at >= 240.
+                && self.view.can_doze();
+            let idle = (self.view.settings.smart_breaks || may_doze)
+                .then(crate::device_feedback::idle_ms).flatten();
+            let dozing = may_doze && idle.is_some_and(|ms| (240_000..0x8000_0000).contains(&ms));
+            self.dirty |= self.view.face.set_resting(dozing, now);
+            if let Some(alert) = self.device_feedback.smart_tick(&mut self.view.settings, now, quiet && self.view.notice.is_none(), idle) {
                 self.show_device_notice(alert);
             }
             if let Some(cmd) = self.view.timer_action() { pixo_sound::play("Timer"); self.run(cmd); }
@@ -1128,7 +1150,8 @@ impl Notch {
         if rest != v.bend.rest { v.bend.rest=rest; v.retarget(); self.dirty=true; }
         let destination = if self.session_locked { None } else { v.drop_destination() };
         let hovering = self.transfers.as_ref().is_some_and(|r| r.route(destination));
-        let follow = hovering && v.settings.notch_face && !self.st.reduce_motion
+        let follow = hovering && v.settings.notch_face && !self.st.reduce_motion && !self.fullscreen
+            && v.shown && !v.settings.locked && v.update_sheet.is_none() && !v.launcher && !v.full_chat()
             && (v.mode == Mode::Expanded || v.settings.closed_face());
         self.dirty |= v.face.drag_target(follow.then_some((self.win.w * 0.5 + dx, dy)));
         if hovering && v.mode.is_base() {
@@ -1504,9 +1527,20 @@ impl Notch {
         let _ = pixo_sound::take_ui_cue();
         let wheel = ui.input.wheel;
         self.view.draw(&mut ui, self.win);
-        if previous_page != self.view.page { ui.st.control_cue=Some("Page"); }
+        let changed_page = previous_page != self.view.page;
+        if changed_page {
+            ui.st.control_cue = Some("Page");
+            // Let the actual slide (including mid-slide reversals) guide the
+            // glance, independent of whether the user muted UI sounds.
+            if self.view.settings.notch_face && self.view.shown && !self.fullscreen
+                && !self.session_locked && !ui.st.reduce_motion && self.view.notice.is_none()
+                && self.view.mode == Mode::Expanded && !self.view.launcher && !self.view.full_chat()
+            {
+                self.view.face.react(self.view.page_glance(), now);
+            }
+        }
         if let Some(cue)=crate::feedback::finish(&mut ui) {
-            if self.view.settings.notch_face {
+            if self.view.settings.notch_face && !(changed_page && cue == "Page") {
                 let reaction = if self.view.page == pixo_kit::pages::CLEANUP && cue == "Done" { "Cleaned" } else { cue };
                 self.view.face.react(reaction, now);
             }
@@ -1625,7 +1659,8 @@ impl Notch {
             use crate::device_feedback::Kind;
             let reaction = match kind {
                 Kind::Strain => "Strain",
-                Kind::BatteryLow | Kind::SmartDrain => "Tired",
+                Kind::BatteryLow => "LowBattery",
+                Kind::SmartDrain => "Tired",
                 Kind::Full => "Happy",
                 Kind::Download => "Done",
                 Kind::DownloadFailed(_) => "Oops",
@@ -1635,6 +1670,7 @@ impl Notch {
             self.view.face.react(reaction, now);
         }
         if let Some(n)=self.view.notice.as_mut() {
+            n.companion = matches!(kind, crate::device_feedback::Kind::BatteryLow | crate::device_feedback::Kind::SmartDrain);
             n.until=until;
             n.action=action;
         }
@@ -1870,7 +1906,7 @@ impl Notch {
             Cmd::Notice { .. } if self.session_locked || self.view.game.is_some() => return,
             Cmd::Notice { glyph, title, sub } => {
                 let duration = self.view.settings.alert_duration(4.);
-                self.view.notice = Some(crate::view::Notice { app_icon:None, glyph, title, sub, until: self.now() + duration, toast: None, action: None, clicked: false });
+                self.view.notice = Some(crate::view::Notice { app_icon:None, companion:false, glyph, title, sub, until: self.now() + duration, toast: None, action: None, clicked: false });
                 if self.view.mode.is_base() { self.view.set_mode(Mode::Activity); }
             }
         }
