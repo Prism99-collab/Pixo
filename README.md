@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.2/Pixo-Setup-3.7.2-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.2/Pixo-Setup-3.7.2-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/Pixo-Setup-3.7.3-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/Pixo-Setup-3.7.3-arm64.exe)**
 
-[What’s new in 3.7.2](https://github.com/Prism99-collab/Pixo/releases/tag/v3.7.2) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.7.3](https://github.com/Prism99-collab/Pixo/releases/tag/v3.7.3) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -22,7 +22,6 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 2. Pick a page along the bottom of the notch. You can also swipe sideways with two fingers on a touchpad.
 3. Open **… → Reorder** in the notch. Drag a page or tap it and then tap its new spot. Home stays first. Choose **Done** to return.
 4. Click the gear beside Search to open **Preferences**. In **Appearance → Idle**, choose what you want to see when the notch is closed. Drag a reading to move it or pull the edges to resize the preview. Choose **Adjust** to fit all your readings in one or two rows.
-
 5. In **Appearance → Themes**, scroll to **Background effects**. Try the live preview, adjust motion and lighting, or turn off **Show particles** for a quieter notch.
 
 **Updating from Pixo 3.0.3 or earlier?** Run this installer once over your existing copy. Your settings stay in place.
@@ -31,7 +30,13 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.2/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/SHA256SUMS.txt).
+
+## Pixo Face 2.0
+
+![Pixo waving, holding a message and catching a dropped file](docs/pixo3/face-2.png)
+
+Open **Preferences → Appearance → Face** and hover over a personality to preview it. Choose Calm, Companion, Playful or Cyber, then adjust how often Pixo reacts and how much it moves.
 
 ## Inside the notch
 
@@ -45,10 +50,11 @@ The installers are unsigned. You can compare your download with the [SHA-256 che
 
 *Select a screenshot to see it at full size. The examples use sample data.*
 
-- **Desks** saves up to 20 window layouts. Choose a monitor, restore a layout or clear the screen. Pixo can reopen missing apps when it knows how to launch them.
+- **Clipboard** organizes your snippets into collections. Filter by favorites or pinned clips to find something you saved.
+- **Desks** saves up to 20 window layouts. Choose a monitor, customize the card color or turn on live thumbnails for a layout. Pixo can reopen missing apps when it knows how to launch them.
 - **Shortcuts** in Preferences lets you assign a keyboard shortcut to a page.
 - **Search** finds apps, files and folders. Press **Alt + Space** for the full launcher with previews. Switch to **Notes** to save an idea or **Ask AI** to ask about a document. AI chat needs a provider.
-- **Flow** puts recent files, a project shortcut and unread chats on **Resume**. Open **Activity** for the weekly chart. Which messages appear and whether you can reply depend on the app and your Windows permissions.
+- **Flow** puts recent files, a project shortcut and unread chats on **Resume**. Open **Activity** for the weekly chart or **Day** for an hourly breakdown. Which messages appear and whether you can reply depend on the app and your Windows permissions.
 - **Downloads** shows progress, speed and time left. Click a thumbnail to preview a file, or open a failed download to edit its link and retry.
 - **Phone** sends files and text both ways over your local network. Scan the QR code with your phone and keep the link private. For desktop control, [set up Phone Remote](docs/PHONE-REMOTE.md) with TailRemote.
 - **Hardware** shows recent activity and the readings your PC makes available.
@@ -62,7 +68,7 @@ The first download can take longer while Pixo sets up tools such as FFmpeg. The 
 
 ## How Pixo runs
 
-The Windows app is written in Rust and draws with Direct2D and DirectComposition. When the notch is still, Pixo can wait for input or a change instead of redrawing the same frame. The x64 installer is about **6.5 MiB**. Larger tools for downloads and conversion install when you first need them.
+The Windows app is written in Rust and draws with Direct2D and DirectComposition. When the notch is still, Pixo can wait for input or a change instead of redrawing the same frame. The x64 installer is about **7 MiB**. Larger tools for downloads and conversion install when you first need them.
 
 ## Building from source
 

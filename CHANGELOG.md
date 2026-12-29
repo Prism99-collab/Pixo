@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.7.3] — 2026-12-29
+
+Spin the mouse wheel over the bottom icons, then reverse direction. The page and its marker now turn back together, even if the last slide is still moving.
+
+### Meet Pixo Face 2.0
+
+Drop a file onto the notch and watch Pixo reach for it. A new message gets a tiny envelope, and the hat sways as Pixo turns. After a few quiet minutes, the face settles into a sleeping pose.
+
+Open **Preferences → Appearance → Face** to preview **Calm**, **Companion**, **Playful** and **Cyber**. You can adjust expression intensity, reaction frequency and head movement separately. Companion is the default.
+
+### Faster ways to get things done
+
+- **Search** opens with a cleaner layout on **Alt + Space**. Use the filter beside the search box or press **Ctrl + 1–4** to switch between all results, apps, files and folders.
+- **Ask Pixo** can save routines on this PC. With AI tools enabled, try `/routine Work = volume 30 then open Pixo Hardware`. Next time, type `/run Work` to review the steps before running them. Use `/routine` to see your saved routines.
+- **Clipboard** lets you mark favorites, group clips into collections and filter pinned snippets.
+- **Desks** adds a background color and optional live thumbnails for each workspace.
+- **Flow** has a **Day** view for exploring tracked activity by hour.
+- **Music** picks up colors from the album cover. **Hardware** keeps brief spikes visible and draws the newest reading at the edge of the chart.
+
+### Get the update
+
+In Pixo, open **Preferences → Updates**. For a fresh install, choose **x64** for Intel or AMD PCs and **arm64** for Windows on Arm. The installers are unsigned. You can verify them with [SHA256SUMS.txt](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/SHA256SUMS.txt).
+
 ## [3.7.2] — 2026-12-28
 
 Try typing **“Open Edge and Spotify”** in Ask Pixo. You can now launch several apps in one request, then ask Pixo to **“Minimize Edge”** or **“Restore Spotify”** when you want to switch focus.
