@@ -19,7 +19,7 @@ const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
         "\u{E8F2}",
         "Chats in Flow",
-        "Check who you’re replying to before you send.",
+        "Load a preview when Discord sends only a badge.",
     ),
 ];
 

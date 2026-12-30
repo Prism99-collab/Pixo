@@ -16,7 +16,7 @@ In **Hardware → CPU**, each logical processor has a tiny piston. Open a demand
 
 ### A few details you’ll feel
 
-- **Flow** handles Discord messages more reliably when Windows reuses a notification. You’ll see fewer duplicate conversations and clearer reply targets.
+- **Flow → Chats** shows the message when Windows supplies the text. If Discord sends only an unread badge, choose **Load preview** to open that DM and see the last visible message. Discord may mark it read. You can leave Windows banners off and keep Notification Center on.
 - **Music** shows the time under your pointer before you seek.
 - **Tools** has a minute marker that follows the wheel. **Cleanup** has a clearer gauge for RAM and disk usage.
 - The quick menu opens and closes more smoothly. File stacks fan out, equalizer faders respond to your touch, and progress bars follow transfers in smaller steps.

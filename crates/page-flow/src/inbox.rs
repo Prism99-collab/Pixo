@@ -5,6 +5,53 @@ use pixo_notify::{
     text::{initials, sense},
 };
 use std::collections::HashSet;
+
+#[derive(Default)]
+pub(super) enum DmPreview {
+    #[default]
+    Idle,
+    Reading(std::sync::mpsc::Receiver<Option<String>>),
+    Visible(String),
+    Failed,
+}
+
+impl DmPreview {
+    fn poll(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        if let Self::Reading(rx) = self {
+            *self = match rx.try_recv() {
+                Ok(Some(text)) => Self::Visible(text),
+                Err(TryRecvError::Empty) => return,
+                _ => Self::Failed,
+            };
+        }
+    }
+
+    fn start(&mut self, entry: &Entry, wake: Wake) {
+        if matches!(self, Self::Reading(_)) { return; }
+        let (name, row) = (entry.title.clone(), entry.id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self = Self::Reading(rx);
+        if std::thread::Builder::new().name("flow-preview".into()).spawn(move || {
+            if tx.send(pixo_notify::discord::load_preview(&name, &row)).is_ok() { wake(); }
+        }).is_err() { *self = Self::Failed; }
+    }
+}
+
+#[test]
+fn a_late_preview_cannot_follow_the_user_into_another_chat() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut page = FlowPage::sample();
+    page.dm_preview = DmPreview::Reading(rx);
+    page.leave_detail();
+    assert!(tx.send(Some("late".into())).is_err());
+    assert!(matches!(page.dm_preview, DmPreview::Idle));
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.dm_preview = DmPreview::Reading(rx);
+    tx.send(Some("hello".into())).unwrap();
+    page.dm_preview.poll();
+    assert!(matches!(&page.dm_preview, DmPreview::Visible(body) if body == "hello"));
+}
 // Let longer translated replies borrow spare space from the shorter ones.
 fn reply_widths(width: f32, needed: [f32; 3]) -> [f32; 3] {
     let equal = (width - 8.) / 3.;
@@ -320,7 +367,7 @@ impl FlowPage {
             }
             let channel=pixo_notify::discord::channel(&entry.id);
             if pixo_notify::discord::is_row(&entry.id) {
-                if button(ui, th, at(180.,0.,61.,25.), "Open", Tone::Selected) && !self.preview {
+                if button(ui, th, at(180.,0.,61.,25.), "Open", Tone::Selected) && !self.preview && !matches!(self.dm_preview, DmPreview::Reading(_)) {
                     let who=entry.title.clone();
                     let channel=channel.map(str::to_owned);
                     std::thread::spawn(move||{pixo_notify::discord::open_dm(&who,channel.as_deref());});
@@ -354,7 +401,10 @@ impl FlowPage {
                 chat::badge(ui, th, &entry.app, at(1., 27., 16., 16.));
                 22.
             } else { 0. };
-            let status = if self.status.is_empty() { &entry.app } else { &self.status };
+            self.dm_preview.poll();
+            let status = if self.status.is_empty() && matches!(self.dm_preview, DmPreview::Visible(_)) {
+                pixo_core::loc::tr("Discord · Last visible message")
+            } else if self.status.is_empty() { &entry.app } else { &self.status };
             let status_box = at(left, 26., r.w - left, 18.);
             let status_style = th.text_dim(11.).middle().trim();
             ui.cv.text(status, status_box, &status_style);
@@ -369,7 +419,38 @@ impl FlowPage {
                 }
                 let latest = self.chat_body.as_ref().map(|c| c.latest);
                 let messages = at(0., 47., r.w, 71.);
-                let at_end = if let Some(body) = &self.chat_body {
+                let badge_only = pixo_notify::discord::is_row(&entry.id);
+                let at_end = if badge_only {
+                    match &self.dm_preview {
+                        DmPreview::Visible(text) => {
+                            body_view(&mut self.body_id, ui, th, messages, text, &entry.id, true)
+                        }
+                        DmPreview::Reading(_) => {
+                            ui.cv.text(&t("Checking the selected Discord chat…"), messages,
+                                &th.text_dim(11.5).center().middle().trim());
+                            false
+                        }
+                        _ => {
+                            let hint = if matches!(self.dm_preview, DmPreview::Failed) {
+                                "No visible message. Open the DM in Discord and retry."
+                            } else {
+                                "Discord sent an unread badge without the message."
+                            };
+                            ui.cv.text(&t(hint), at(2., 46., r.w-4., 33.), &th.text(11.).wrap().max_lines(2).middle().trim());
+                            let load = at(0., 82., 122., 29.);
+                            ui.cv.text(&t("Opens Discord and may mark this chat read."), at(130., 79., r.w-132., 38.),
+                                &th.text_dim(10.5).wrap().max_lines(2).middle().trim());
+                            if button(ui, th, load, "Load preview", Tone::Selected) && !self.preview && self.dispatch.is_none() {
+                                if let Some(wake) = self.wake.clone() {
+                                    self.dm_preview.start(entry, wake);
+                                    self.status.clear();
+                                    ui.animate();
+                                }
+                            }
+                            false
+                        }
+                    }
+                } else if let Some(body) = &self.chat_body {
                     chat::messages(ui, th, messages, &body.messages, &mut self.body_id, &entry.id)
                 } else {
                     body_view(&mut self.body_id, ui, th, messages, &entry.body, &entry.id, true)
@@ -436,7 +517,7 @@ impl FlowPage {
                     cx.cmds.push(Cmd::WantKeyboard(true));
                     cx.cmds.push(Cmd::HoldOpen(true));
                 }
-                let ready = !self.reply.trim().is_empty() && self.dispatch.is_none();
+                let ready = !self.reply.trim().is_empty() && self.dispatch.is_none() && !matches!(self.dm_preview, DmPreview::Reading(_));
                 if browser.is_none() && !manual {
                     let area = at(225., 154., 30., 29.);
                     let copy = circle_button(ui, th, id("flow.reply.copy"), area, "\u{E8C8}", 13.);

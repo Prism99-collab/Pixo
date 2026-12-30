@@ -1,6 +1,6 @@
 //! Discord can display unread DMs without submitting a Windows notification.
 //! Only the desktop app's accessible DM navigation links are inspected. No
-//! message transcript, browser tabs, account storage or network access.
+//! transcript is read during a scan. Preview requires an explicit user action.
 use crate::calls;
 #[path = "discord_rail.rs"]
 mod rail;
@@ -125,7 +125,7 @@ fn parse(url: &str, label: &str) -> Option<Link> {
 
 fn links<T>(
     strict: bool,
-    f: impl FnOnce(Vec<(Link, IUIAutomationElement)>, Option<rail::Rail>, u32) -> Option<T>,
+    f: impl FnOnce(Vec<(Link, IUIAutomationElement)>, Option<rail::Rail>, &calls::Win) -> Option<T>,
 ) -> Option<T> {
     let wins = calls::visible_windows();
     let mut candidates = wins.iter().filter(|w| {
@@ -180,30 +180,51 @@ fn links<T>(
                 matches.push((row, e))
             }
         }
-        f(matches, rail, w.pid)
+        f(matches, rail, w)
     })
 }
 
 pub(crate) fn scan() -> Option<Scan> {
-    links(false, |v, rail, pid| {
+    links(false, |v, rail, window| {
         Some(Scan {
             links: v.into_iter().map(|(row, _)| row).collect(),
             badges: rail.map(|r| r.badges),
-            pid,
+            pid: window.pid,
         })
     })
 }
 
 /// Invoke one verified direct-message link only after explicit Open or Send.
 pub fn open_dm(who: &str, channel: Option<&str>) -> bool {
+    navigate(who, channel).is_some()
+}
+
+/// Only a user pressing Load preview may open a DM to obtain visible text.
+/// The badge itself contains no text. Never fall back to the active chat.
+pub fn load_preview(who: &str, row_id: &str) -> Option<String> {
+    let id = channel(row_id);
+    if id.is_none() && row_id.strip_prefix("discord-rail:") != Some(who) {
+        return None;
+    }
+    let (hwnd, pid, channel) = navigate(who, id)?;
+    for delay in [120, 180, 260, 400, 600] {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        if let Some(text) = crate::reply::room::visible_dm(hwnd, pid, &channel) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn navigate(who: &str, channel: Option<&str>) -> Option<(isize, u32, String)> {
     let name = who.trim().trim_start_matches('@').to_lowercase();
-    // Only a user Open/Send may switch the desktop client to Direct Messages.
+    // Only an explicit Open, Load preview or Send may switch the desktop client.
     // Resolve the exact channel again after navigation, never select by position.
     for attempt in 0..9 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(125));
         }
-        let result = links(true, |v, rail, _| unsafe {
+        let result = links(true, |v, rail, window| unsafe {
             if v.is_empty() {
                 if attempt == 0 {
                     rail?
@@ -213,7 +234,7 @@ pub fn open_dm(who: &str, channel: Option<&str>) -> bool {
                         .Invoke()
                         .ok()?;
                 }
-                return Some(false);
+                return Some(None);
             }
             let mut matches = v
                 .iter()
@@ -239,15 +260,13 @@ pub fn open_dm(who: &str, channel: Option<&str>) -> bool {
                 return None;
             }
             invoke.Invoke().ok()?;
-            Some(true)
+            Some(Some((window.hwnd, window.pid, current.id)))
         });
-        match result {
-            Some(false) => continue,
-            Some(true) => return true,
-            None => return false,
+        if let Some(target) = result? {
+            return Some(target);
         }
     }
-    false
+    None
 }
 
 #[derive(Default)]

@@ -685,6 +685,78 @@ fn message(
     }
 }
 
+// This path is only used by Flow's explicit preview button. Recheck the
+// active channel after reading, as Discord can switch rooms during a UIA call.
+pub(crate) fn visible_dm(hwnd: isize, pid: u32, expected: &str) -> Option<String> {
+    if !crate::discord::valid_id(expected) {
+        return None;
+    }
+    calls::uia::with(|a| unsafe {
+        let hwnd = HWND(hwnd as _);
+        let root = a.ElementFromHandle(hwnd).ok()?;
+        let path = format!("@me/{expected}");
+        if root.CurrentProcessId().ok()? as u32 != pid || route(a, &root)? != path {
+            return None;
+        }
+        let cache = a.CreateCacheRequest().ok()?;
+        for property in [UIA_AutomationIdPropertyId, UIA_IsOffscreenPropertyId] {
+            cache.AddProperty(property).ok()?;
+        }
+        let condition = a
+            .CreateOrCondition(
+                &kind(a, UIA_ListItemControlTypeId)?,
+                &kind(a, UIA_GroupControlTypeId)?,
+            )
+            .ok()?;
+        let rows = root
+            .FindAllBuildCache(TreeScope_Descendants, &condition, &cache)
+            .ok()?;
+        for i in (0..rows.Length().ok()?).rev().take(512) {
+            let row = rows.GetElement(i).ok()?;
+            if row.CachedIsOffscreen().ok()?.as_bool() {
+                continue;
+            }
+            let id = row.CachedAutomationId().ok()?.to_string();
+            if row_channel(&id) != Some(expected) {
+                continue;
+            }
+            let (line, _) = message(a, &row, hwnd, false)?;
+            if row.CurrentAutomationId().ok()?.to_string() != id || route(a, &root)? != path {
+                return None;
+            }
+            return dm_text(&line);
+        }
+        None
+    })
+}
+
+fn dm_text(line: &str) -> Option<String> {
+    let mut parts = line.splitn(4, '\t');
+    let author = parts.next()?.trim();
+    let _time = parts.next()?;
+    let body = parts.next()?.trim();
+    if body.is_empty() || crate::text::find_code(body).is_some() {
+        return None;
+    }
+    Some(if author.is_empty() {
+        body.to_owned()
+    } else {
+        format!("{author} · {body}")
+    })
+}
+
+#[test]
+fn flow_preview_omits_discord_controls_and_preserves_unicode() {
+    assert_eq!(
+        dm_text("Sam\t11:20\tHi 👋\timage").as_deref(),
+        Some("Sam · Hi 👋")
+    );
+    assert_eq!(dm_text("\t11:20\tGIF\tgif").as_deref(), Some("GIF"));
+    assert!(dm_text("Sam\t11:20\t ").is_none());
+    assert!(dm_text("unrelated row").is_none());
+    assert!(dm_text("Sam\t9:21\tYour verification code is 123456").is_none());
+}
+
 fn read(a: &IUIAutomation, w: calls::Win, preview: Option<&Destination>) -> Option<Room> {
     unsafe {
         let root = a.ElementFromHandle(HWND(w.hwnd as _)).ok()?;

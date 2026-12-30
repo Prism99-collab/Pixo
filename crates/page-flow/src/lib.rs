@@ -92,6 +92,7 @@ pub struct FlowPage {
     detail: Option<String>,
     entries: Vec<Entry>,
     dm_revision: u64,
+    dm_preview: inbox::DmPreview,
     /// The history as last read (`History::stamp`).
     history_stamp: Option<(u64, usize)>,
     saved_threads: Vec<(usize, String)>,
@@ -174,6 +175,16 @@ impl FlowPage {
         page.unread_heads.extend([0, 1]);
         match mode {
             "flow-chats" => page.switch(1),
+            "flow-badge" | "flow-preview" => {
+                let row = "discord-dm:123456789012345";
+                page.entries[1].id = row.into();
+                page.entries[1].body = "Unread direct message".into();
+                page.switch(1);
+                page.select_chat(row, false);
+                if mode == "flow-preview" {
+                    page.dm_preview = inbox::DmPreview::Visible("Sam Rivera · I added the new artwork. Want to take a look?".into());
+                }
+            }
             "flow-day" => {page.log.preview_hours();page.dashboard.timeline = true;},
             "flow-activity" => page.dashboard.activity = true,
             "flow-projects" => {
@@ -217,6 +228,7 @@ impl FlowPage {
         }
     }
     fn leave_detail(&mut self) {
+        self.dm_preview = Default::default();
         self.chat_body = None;
         self.body_id.clear();
         if let Some(thread) = self.reply_key.take() {
@@ -523,6 +535,7 @@ impl Page for FlowPage {
     fn hidden(&mut self) {
         self.manage = None;
         self.visible = false;
+        self.dm_preview = Default::default();
         self.dashboard.confirming = false;
         self.dashboard.options = false;
         self.rail = RailWheel::default();

@@ -154,7 +154,7 @@ pub(super) fn row(
         if line.starts_with("Last seen unread") {
             pixo_core::loc::tr("Last seen unread in Discord")
         } else if line.starts_with("Unread direct message") {
-            pixo_core::loc::tr("Unread message · Open Discord")
+            pixo_core::loc::tr("Unread · Tap to load preview")
         } else {
             line
         }

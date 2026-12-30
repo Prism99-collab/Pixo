@@ -606,9 +606,18 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
                 let readable = rows.as_ref().is_some_and(|s| s.readable());
                 let fresh=st.dms.ingest(at.mono_ms,at.wall_ms,rows);
                 delivery::scan(readable, fresh.len());
+                // A DM badge can precede the Windows event. Look for the real
+                // card before emitting a fallback, without holding the UI lock.
+                if !fresh.is_empty() && w.allowed {
+                    drop(st);
+                    read = true;
+                    w.look(Cause::Changed, true);
+                    st = lock(&w.shared.state);
+                }
+                let checked = time::tick_ms();
                 for e in fresh {
-                    if st.take_discord_toast(&e.title, at.mono_ms) { continue; }
-                    if st.center.may_show_unread(at.mono_ms) {
+                    if !w.allowed || st.take_discord_toast(&e.title, checked) { continue; }
+                    if st.center.may_show_unread(checked) {
                         let p=PopUp{ app:e.app, title:e.title.clone(), sender:e.title, body:e.body, reply_id:Some(e.id), observed_ms:at.mono_ms, time_ms:at.wall_ms,kind:crate::center::Kind::Message, sound:true, count:1, ..Default::default() };
                         st.events.push(NotifyEvent::Pop(p));
                     }
