@@ -99,9 +99,35 @@ struct State {
     interval_ms: u64,
     ring_card: Option<PopUp>,
     dms: crate::discord::Snapshot,
+    discord_toasts: Vec<(String, u64)>,
 }
 
 impl State {
+    // A Windows toast and an accessibility badge can describe the same arrival.
+    // Pair them once, even when the browser supplied the original notification.
+    // The Windows list itself is not evidence of a *new* DM.
+    fn note_discord_toast(&mut self, p: &PopUp) {
+        if !p.app.eq_ignore_ascii_case("Discord") || p.conversation.is_some() {
+            return;
+        }
+        self.discord_toasts.retain(|(name, seen)| {
+            !name.eq_ignore_ascii_case(&p.sender) && p.observed_ms.saturating_sub(*seen) < 4_000
+        });
+        if self.discord_toasts.len() >= 32 {
+            self.discord_toasts.remove(0);
+        }
+        self.discord_toasts.push((p.sender.clone(), p.observed_ms));
+    }
+
+    fn take_discord_toast(&mut self, name: &str, now: u64) -> bool {
+        self.discord_toasts.retain(|(_, seen)| now.saturating_sub(*seen) < 4_000);
+        let Some(i) = self.discord_toasts.iter().position(|(sender, _)| sender.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        self.discord_toasts.swap_remove(i);
+        true
+    }
+
     fn sync_calls(&mut self, mono_ms: u64) {
         // A background Discord capture stream can stay alive for hours.
         // Only a ring or an answered call should silence same-app DMs.
@@ -180,6 +206,7 @@ impl Shared {
                 Decision::Pop(mut p) if !call => {
                     if p.kind == crate::center::Kind::Message && p.code.is_none() && !p.sender.is_empty() {
                         p.reply_id = stored;
+                        st.note_discord_toast(&p);
                     }
                     st.events.push(NotifyEvent::Pop(*p));
                 }
@@ -240,7 +267,7 @@ impl Notifications {
     }
 
     fn new(wake: Wake, history: Arc<History>) -> (Self, Receiver<Msg>) {
-        let state = State { center: NotificationCenter::default(), calls: Calls::new(time::tick_ms()), events: Vec::new(), status: "starting".into(), available: false, interval_ms: 2000, ring_card:None, dms:Default::default() };
+        let state = State { center: NotificationCenter::default(), calls: Calls::new(time::tick_ms()), events: Vec::new(), status: "starting".into(), available: false, interval_ms: 2000, ring_card:None, dms:Default::default(), discord_toasts:Vec::new() };
         let (tx, rx) = mpsc::channel();
         (Notifications { shared: Arc::new(Shared { state: Mutex::new(state), history, wake, changed: AtomicBool::new(false) }), tx, worker: Mutex::new(None) }, rx)
     }
@@ -580,7 +607,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: Sender<Msg>) {
                 let fresh=st.dms.ingest(at.mono_ms,at.wall_ms,rows);
                 delivery::scan(readable, fresh.len());
                 for e in fresh {
-                    if w.cache.values().any(|t| t.app.eq_ignore_ascii_case("Discord") && t.texts.first().is_some_and(|title|title.eq_ignore_ascii_case(&e.title)) && at.wall_ms-t.created_ms<30_000){continue;}
+                    if st.take_discord_toast(&e.title, at.mono_ms) { continue; }
                     if st.center.may_show_unread(at.mono_ms) {
                         let p=PopUp{ app:e.app, title:e.title.clone(), sender:e.title, body:e.body, reply_id:Some(e.id), observed_ms:at.mono_ms, time_ms:at.wall_ms,kind:crate::center::Kind::Message, sound:true, count:1, ..Default::default() };
                         st.events.push(NotifyEvent::Pop(p));
@@ -1130,6 +1157,27 @@ mod tests {
         n.history().flush(2000);
         drop(n);
         let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_matching_unread_transition_is_covered_by_a_discord_toast() {
+        let (n, _, dir) = service("discord-pairing");
+        n.shared.feed(at(0), Cause::Start, vec![toast(1, "Discord", 0, "Sam", "Old")]);
+        assert!(!lock(&n.shared.state).take_discord_toast("Sam", at(1).mono_ms));
+        let first = toast(2, "Discord", 2, "Sam", "Lunch?");
+        n.shared.feed(at(2), Cause::Changed, vec![first.clone()]);
+        n.shared.feed(at(3), Cause::Poll, vec![first]);
+        {
+            let mut st = lock(&n.shared.state);
+            assert!(!st.take_discord_toast("Alex", at(3).mono_ms));
+            assert!(st.take_discord_toast("Sam", at(3).mono_ms));
+            assert!(!st.take_discord_toast("Sam", at(4).mono_ms));
+        }
+        n.shared.feed(at(8), Cause::Changed, vec![toast(2, "Discord", 2, "Sam", "Ready?")]);
+        assert!(!lock(&n.shared.state).take_discord_toast("Sam", at(13).mono_ms));
+        n.history().flush(2000);
+        drop(n);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

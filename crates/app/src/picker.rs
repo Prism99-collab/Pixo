@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 pub(crate) fn choose(folder: bool, multiple: bool) -> windows::core::Result<Vec<PathBuf>> {
-    choose_named(folder, multiple, "Attach a file to your next message")
+    choose_named(folder, multiple, if folder || multiple { "" } else { "Attach a file to your next message" })
 }
 pub(crate) fn choose_named(
     folder: bool,
@@ -25,7 +25,7 @@ pub(crate) fn choose_named(
                         FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST
                     },
             )?;
-            if !folder && !multiple {
+            if !title.is_empty() {
                 dlg.SetTitle(&windows::core::HSTRING::from(title))?;
             }
             if let Err(e) = dlg.Show(None) {

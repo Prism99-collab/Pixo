@@ -290,7 +290,23 @@ fn decode(path: &str, px: u32) -> Option<Icon> {
         let decoder = factory.CreateDecoderFromFileHandle(
             file.as_raw_handle() as usize, std::ptr::null(), WICDecodeMetadataCacheOnDemand,
         ).ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
+        let mut frame = decoder.GetFrame(0).ok()?;
+        // ICO files often start with a tiny 16px frame. Pick the smallest
+        // native size that covers the requested pixels, or the largest below.
+        if ext(path).is_some_and(|e| e.eq_ignore_ascii_case("ico")) {
+            let mut best = (true, u32::MAX);
+            for i in 0..decoder.GetFrameCount().unwrap_or(1).min(32) {
+                let Ok(candidate) = decoder.GetFrame(i) else { continue };
+                let (mut w, mut h) = (0, 0);
+                if candidate.GetSize(&mut w, &mut h).is_err() || w == 0 || w != h { continue; }
+                let score = (w < px, w.abs_diff(px));
+                if score < best {
+                    best = score;
+                    frame = candidate;
+                    if w == px { break; }
+                }
+            }
+        }
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).ok()?;
         if w == 0 || h == 0 {

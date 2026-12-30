@@ -32,6 +32,14 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/SHA256SUMS.txt).
 
+## Gaming
+
+Open **Gaming** after Hardware. Pick a game and press **Play**. When you’re done, **Recap** shows playtime and the performance readings available on your PC. Use a profile to quiet notifications, adjust game volume or set a break reminder.
+
+<img src="docs/pixo3/gaming.png" width="550" alt="Gaming with a pinned library and a Play button for the last game" />
+
+[Add games from another drive, check achievements or set up match tracking](docs/GAMING.md)
+
 ## Pixo Face 2.0
 
 ![Pixo waving, holding a message and catching a dropped file](docs/pixo3/face-2.png)

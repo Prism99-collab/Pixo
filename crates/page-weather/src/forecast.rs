@@ -562,14 +562,15 @@ impl WeatherPage {
         for (i, d) in days.enumerate() {
             let row = rect(x, y + top + i as f32 * rh, w, rh);
             let active = selected == Some(first + i);
-            let h = ui.interact(mix(id("wx.days"), id(&d.date)), row);
+            let key = mix(id("wx.days"), id(&d.date));
+            let h = ui.interact(key, row);
+            let focus = ui.fade(mix(key, 1), active || h.hovered, 0.14);
             {
                 if h.hovered {
                     ui.cursor(Cursor::Hand);
                 }
-                if active || h.hovered {
-                    ui.cv
-                        .fill_rrect(row, 5., th.accent.fade(if h.hovered { 0.21 } else { 0.14 }));
+                if focus > 0.01 {
+                    ui.cv.fill_rrect(row, 5., th.accent.fade(0.17 * focus));
                 }
                 if h.clicked {
                     self.offset = 0;
@@ -594,7 +595,7 @@ impl WeatherPage {
                 rect(x + 3., row.y, 45., rh),
                 &th.text(10.5).middle().trim(),
             );
-            icon(ui, x + 57., row.cy(), 0.85, d.code, true);
+            icon(ui, x + 57., row.cy(), 0.85 + 0.09 * focus, d.code, true);
             if d.rain >= 10 {
                 ui.cv.text(
                     &format!("{}%", d.rain),
@@ -612,7 +613,7 @@ impl WeatherPage {
                 rect(row.right() - 32., row.y, 31., rh),
                 &th.number(10.5).middle().center(),
             );
-            let track = rect(x + 139., row.cy() - 2., w - 173., 4.);
+            let track = rect(x + 139., row.cy() - 2. - focus * 0.7, w - 173., 4. + focus * 1.4);
             ui.cv.fill_rrect(track, 2., th.line);
             let at =
                 |a: f64| track.x + track.w * ((a - min) / (max - min).max(1.)).clamp(0., 1.) as f32;

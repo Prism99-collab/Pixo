@@ -15,6 +15,7 @@ pixo-search.workspace = true
 pixo-page-usage.workspace = true
 pixo-page-flow.workspace = true
 pixo-page-desks.workspace = true
+pixo-page-gaming.workspace = true
 pixo-page-calls.workspace = true
 pixo-tools.workspace = true
 pixo-page-downloads.workspace = true
@@ -45,6 +46,8 @@ workspace = true
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_Media_Speech",

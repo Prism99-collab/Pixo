@@ -1,3 +1,4 @@
+mod chat;
 use super::*;
 use pixo_notify::{
     notif_history::{from_person, parse_at, format_at},
@@ -74,10 +75,12 @@ fn threads(entries: &[Entry], settings: &Settings, now: i64) -> Vec<usize> {
         })
         .collect()
 }
+const MESSAGE_COUNT: usize = 6;
+
 /// Rebuild only when the selection or history changes, never on every
 /// animation frame. Keep the six messages shown by this compact view.
 pub(super) struct ChatBody {
-    text: String,
+    messages: Vec<chat::Message>,
     latest: usize,
     // Derived from the selected notification, not from the latest sender
     // in a group. Rebuilt when either the detail or the history changes.
@@ -92,9 +95,9 @@ impl ChatBody {
         }).collect();
         items.sort_by_key(|(_, e)| std::cmp::Reverse(e.at_ms));
         let latest = items.first()?.0;
-        let text = items.into_iter().take(6).rev().map(|(_, e)| e.body.as_str()).collect::<Vec<_>>().join("\n");
+        let messages = items.into_iter().take(MESSAGE_COUNT).rev().map(|(_, e)| chat::Message::new(e)).collect();
         let source = sense(app, &selected.title, &selected.body, &selected.title, &selected.body, None);
-        Some(Self { text, latest, source })
+        Some(Self { messages, latest, source })
     }
 }
 
@@ -173,6 +176,7 @@ impl FlowPage {
                     *names.entry(row.title.to_lowercase()).or_insert(0usize) += 1;
                 }
                 live.retain(|row| self.detail.as_ref() == Some(&row.id)
+                    || self.drafts.contains_key(&row.id)
                     || names[&row.title.to_lowercase()] > 1
                     || !self.entries.iter().any(|e|
                         e.app.eq_ignore_ascii_case("Discord") && e.title == row.title &&
@@ -346,23 +350,30 @@ impl FlowPage {
                 self.refresh(cx.settings);
                 return;
             }
-            ui.cv.text(
-                if self.status.is_empty() {
-                    &entry.app
-                } else {
-                    &self.status
-                },
-                at(0., 28., 323., 16.),
-                &th.text_dim(11.).middle().trim(),
-            );
+            let left = if chats {
+                chat::badge(ui, th, &entry.app, at(1., 27., 16., 16.));
+                22.
+            } else { 0. };
+            let status = if self.status.is_empty() { &entry.app } else { &self.status };
+            let status_box = at(left, 26., r.w - left, 18.);
+            let status_style = th.text_dim(11.).middle().trim();
+            ui.cv.text(status, status_box, &status_style);
+            if !self.status.is_empty() && ui.cv.measure(status, &status_style, f32::INFINITY).w > status_box.w {
+                let hint = ui.interact(id("flow.reply.status"), status_box);
+                ui.tip(&hint, status_box, status);
+            }
             if chats {
                 let Some(thread) = self.reply_key.as_ref() else { return };
                 if self.chat_body.is_none() {
                     self.chat_body = ChatBody::build(&self.entries, entry, thread);
                 }
                 let latest = self.chat_body.as_ref().map(|c| c.latest);
-                let body = self.chat_body.as_ref().map_or(entry.body.as_str(), |c| c.text.as_str());
-                let at_end = body_view(&mut self.body_id, ui, th, at(0., 47., 323., 67.), body, &entry.id, true);
+                let messages = at(0., 47., r.w, 71.);
+                let at_end = if let Some(body) = &self.chat_body {
+                    chat::messages(ui, th, messages, &body.messages, &mut self.body_id, &entry.id)
+                } else {
+                    body_view(&mut self.body_id, ui, th, messages, &entry.body, &entry.id, true)
+                };
                 if let Some(i) = latest.filter(|i| cx.current && at_end && self.unread_heads.remove(i)) {
                     self.opened_chats.insert(thread.clone(), self.entries[i].at_ms);
                     self.results_dirty = true;
@@ -381,7 +392,7 @@ impl FlowPage {
                     x += width + 4.;
                     if button(ui, th, area, s, Tone::Plain) {
                         self.focus_reply = true;
-                        self.reply = t(s)
+                        chat::insert_prompt(&mut self.reply, &t(s));
                     }
                 }
                 // Never share the undo buffer between conversations.
@@ -417,7 +428,7 @@ impl FlowPage {
                     ui,
                     th,
                     field_id,
-                    at(0., 154., if browser.is_some() || manual { 209. } else { 193. }, 29.),
+                    at(0., 154., if browser.is_some() || manual { 209. } else { 220. }, 29.),
                     &mut self.reply,
                     &t("Write a reply"),
                 );
@@ -425,14 +436,18 @@ impl FlowPage {
                     cx.cmds.push(Cmd::WantKeyboard(true));
                     cx.cmds.push(Cmd::HoldOpen(true));
                 }
-                if browser.is_none() && !manual && button(ui, th, at(198., 154., 58., 29.), "Copy", Tone::Plain)
-                    && !self.reply.trim().is_empty()
-                {
-                    self.status = t(if pixo_ui::win::set_clipboard_text(&self.reply) {
-                        "Copied"
-                    } else {
-                        "Copy failed"
-                    });
+                let ready = !self.reply.trim().is_empty() && self.dispatch.is_none();
+                if browser.is_none() && !manual {
+                    let area = at(225., 154., 30., 29.);
+                    let copy = circle_button(ui, th, id("flow.reply.copy"), area, "\u{E8C8}", 13.);
+                    ui.tip(&copy, area, &t("Copy reply"));
+                    if copy.clicked && !self.preview && !self.reply.trim().is_empty() {
+                        self.status = t(if pixo_ui::win::set_clipboard_text(&self.reply) {
+                            "Copied"
+                        } else {
+                            "Copy failed"
+                        });
+                    }
                 }
                 let send = button(
                     ui,
@@ -447,11 +462,9 @@ impl FlowPage {
                     } else {
                         "Send"
                     },
-                    Tone::Accent,
+                    if ready { Tone::Accent } else { Tone::Plain },
                 );
-                if cx.current && (send || (response.submitted && fresh_enter))
-                    && self.dispatch.is_none()
-                    && !self.reply.trim().is_empty()
+                if cx.current && ready && (send || (response.submitted && fresh_enter))
                 {
                     if self.preview {
                         self.status = t("Preview · draft kept");
@@ -492,6 +505,8 @@ impl FlowPage {
                             let _ = tx.send((label, thread, body));
                             wake();
                         });
+                    } else {
+                        self.status = t("Can't send here. Copy reply to send in the app.");
                     }
                 }
             } else {
@@ -579,7 +594,7 @@ impl FlowPage {
             } else if waiting {
                 (0..self.waiting.len()).collect()
             } else {
-                (0..self.entries.len()).filter(|&i|pixo_notify::discord::channel(&self.entries[i].id).is_none()).collect()
+                (0..self.entries.len()).filter(|&i|!pixo_notify::discord::is_row(&self.entries[i].id)).collect()
             };
             if !self.query.is_empty() {
                 let q = self.query.to_lowercase();
@@ -594,6 +609,9 @@ impl FlowPage {
                         .iter()
                         .any(|v| v.to_lowercase().contains(&q))
                 })
+            }
+            if chats && self.query.is_empty() && self.filter == 0 {
+                chat::compact(self, &mut list);
             }
             self.results = list;
             self.results_dirty = false;
@@ -630,13 +648,25 @@ impl FlowPage {
             let rr = at(0., y, 285., 47.);
             let resp = ui.interact(id(&format!("flow.inbox.{}", e.id)), rr);
             let action_rect = at(291., y + 8., 31., 31.);
+            if chats {
+                let hot = ui.feedback(pixo_ui::mix(id("flow.chat.row"), j as u64), &resp, 0.7);
+                let unread = self.unread_heads.contains(&index);
+                let draft = if self.drafts.is_empty() { None } else { self.drafts.get(&key(e)).map(String::as_str) };
+                chat::row(ui, th, rr, e, unread, draft, hot);
+                if unread {
+                    ui.tip(&resp, rr, &t("Unread in Flow"));
+                }
+                ui.cv.fill_oval(action_rect, visual::accent(th).a(0.09 + hot * 0.08));
+            } else {
+                notification_row(ui, th, rr, e, resp.hovered);
+            }
             let action = circle_button(
                 ui,
                 th,
                 id(&format!("flow.quick.{}", e.id)),
                 action_rect,
                 if chats { "\u{E97A}" } else { "\u{E711}" },
-                if chats { 14. } else { 11. },
+                if chats { 15. } else { 11. },
             );
             ui.tip(
                 &action,
@@ -651,65 +681,6 @@ impl FlowPage {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
 
-            tile(ui, th, rr, resp.hovered);
-            let unread = chats && self.unread_heads.contains(&index);
-            if unread {
-                ui.cv.fill_rrect(rr, 8., th.accent.a(0.07));
-                ui.cv.fill_oval(at(30., y + 7., 7., 7.), visual::accent(th));
-                ui.tip(&resp, rr, &t("Unread in Flow"));
-            }
-            let (red, green, blue) = if chats {
-                pixo_notify::text::person_color(&e.title)
-            } else {
-                pixo_notify::text::brand_color(&e.app)
-                    .unwrap_or_else(|| pixo_notify::text::person_color(&e.app))
-            };
-            let tint = if th.quiet {
-                th.accent
-            } else {
-                pixo_ui::rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32).mix(th.ink, 0.34)
-            };
-            ui.cv.fill_oval(at(5., y + 8., 31., 31.), tint.a(0.10));
-            ui.cv.text(
-                &initials(if chats { &e.title } else { &e.app }),
-                at(3., y, 37., 47.),
-                &th.title(13.).middle().center().trim().color(tint),
-            );
-            // A short sender label should leave room for the message.
-            // Use one line even for multiline notifications and pasted links.
-            let body = e.body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
-            let app = th.text_dim(10.).middle().trim();
-            let width = if body.is_empty() { 236. } else {
-                (ui.cv.measure(&e.app, &app, f32::INFINITY).w.ceil() + 1.).min(85.)
-            };
-            if !e.app.is_empty() {
-                ui.cv.text(&e.app, at(43., y + 23., width, 19.), &app);
-            }
-            if !body.is_empty() {
-                let start = if e.app.is_empty() {
-                    43.
-                } else {
-                    ui.cv.fill_oval(at(48. + width, y + 31., 2., 2.), th.dim);
-                    55. + width
-                };
-                ui.cv.text(body, at(start, y + 23., 279. - start, 19.),
-                    &th.text(11.).middle().trim().color(th.dim.mix(th.ink, if unread { 0.65 } else { 0.26 })));
-            }
-            let age = (now_unix() - e.at_ms / 1000).max(0);
-            let when = match age {
-                0..60 => t("Now"),
-                60..3600 => format!("{}m", age / 60),
-                3600..86400 => format!("{}h", age / 3600),
-                _ => format!("{}d", age / 86400),
-            };
-            let stamp = th.text_dim(10.).middle().right().trim();
-            let time_w = (ui.cv.measure(&when, &stamp, f32::INFINITY).w.ceil() + 1.).min(71.);
-            ui.cv.text(&when, at(279. - time_w, y + 4., time_w, 19.), &stamp);
-            ui.cv.text(
-                &e.title,
-                at(43., y + 4., 228. - time_w, 19.),
-                &(if unread { th.title(12.) } else { th.text(12.).medium() }).middle().trim(),
-            );
             if action.clicked && !chats {
                 release_editor(ui, cx);
                 self.manage = Some(Manage::Inbox(vec![e.clone()]));
@@ -732,6 +703,59 @@ impl FlowPage {
             }
         }
     }
+}
+fn notification_row(ui: &mut Ui, th: &Theme, rr: Rect, e: &Entry, hovered: bool) {
+    tile(ui, th, rr, hovered);
+    let at = |x, y, w, h| rect(rr.x + x, rr.y + y, w, h);
+    let y = 0.;
+    let (red, green, blue) = pixo_notify::text::brand_color(&e.app)
+        .unwrap_or_else(|| pixo_notify::text::person_color(&e.app));
+    let tint = if th.quiet {
+        th.accent
+    } else {
+        pixo_ui::rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32).mix(th.ink, 0.34)
+    };
+    ui.cv.fill_oval(at(5., y + 8., 31., 31.), tint.a(0.10));
+    ui.cv.text(
+        &initials(&e.app),
+        at(3., y, 37., 47.),
+        &th.title(13.).middle().center().trim().color(tint),
+    );
+    // A short sender label should leave room for the message.
+    // Use one line even for multiline notifications and pasted links.
+    let body = e.body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let app = th.text_dim(10.).middle().trim();
+    let width = if body.is_empty() { 236. } else {
+        (ui.cv.measure(&e.app, &app, f32::INFINITY).w.ceil() + 1.).min(85.)
+    };
+    if !e.app.is_empty() {
+        ui.cv.text(&e.app, at(43., y + 23., width, 19.), &app);
+    }
+    if !body.is_empty() {
+        let start = if e.app.is_empty() {
+            43.
+        } else {
+            ui.cv.fill_oval(at(48. + width, y + 31., 2., 2.), th.dim);
+            55. + width
+        };
+        ui.cv.text(body, at(start, y + 23., 279. - start, 19.),
+            &th.text(11.).middle().trim().color(th.dim.mix(th.ink, 0.26)));
+    }
+    let age = (now_unix() - e.at_ms / 1000).max(0);
+    let when = match age {
+        0..60 => t("Now"),
+        60..3600 => format!("{}m", age / 60),
+        3600..86400 => format!("{}h", age / 3600),
+        _ => format!("{}d", age / 86400),
+    };
+    let stamp = th.text_dim(10.).middle().right().trim();
+    let time_w = (ui.cv.measure(&when, &stamp, f32::INFINITY).w.ceil() + 1.).min(71.);
+    ui.cv.text(&when, at(279. - time_w, y + 4., time_w, 19.), &stamp);
+    ui.cv.text(
+        &e.title,
+        at(43., y + 4., 228. - time_w, 19.),
+        &th.text(12.).medium().middle().trim(),
+    );
 }
 fn body_view(previous: &mut String, ui: &mut Ui, th: &Theme, r: Rect, s: &str, key: &str, chat: bool) -> bool {
     let style = th.text(12.).wrap();
@@ -795,7 +819,7 @@ mod tests {
         });
         let body = ChatBody::build(&entries, &entries[0], &key(&entries[0])).unwrap();
         assert_eq!(body.latest, 3);
-        assert_eq!(body.text.lines().collect::<Vec<_>>(), [
+        assert_eq!(body.messages.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), [
             "Message 2", "Message 3", "Message 4", "Message 5", "Message 6", "Message 7",
         ]);
     }

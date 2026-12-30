@@ -1,17 +1,41 @@
 //! Quick actions in the open notch. Only query Explorer on entry and after a toggle.
 use pixo_core::{loc::tr, settings::Settings};
-use pixo_kit::{circle_button, fill_shape, theme, Cmd, Theme};
+use pixo_kit::{circle_button_in, fill_shape, theme, Cmd, Theme};
 use pixo_notify::shell;
-use pixo_ui::{id, rect, Rect, Ui};
+use pixo_ui::{id, rect, Rect, Spring, Ui};
+
+const STEP: f32 = 23.;
 
 #[derive(Default)]
 pub struct QuickBar {
     desktop: Option<bool>,
     checked: Option<f64>,
-    unfold_until: f64,
+    // Width in extra button slots, measured leftwards from Settings.
+    reveal: Option<Spring>,
 }
 
 impl QuickBar {
+    fn advance(&mut self, ui: &mut Ui, home: bool, expanded: bool) -> f32 {
+        let count = if self.desktop.is_some() { 3. } else { 2. };
+        let target = if expanded { count } else { 0. };
+        let spring = self.reveal.get_or_insert_with(|| Spring::new(if home { count } else { 0. }));
+        if ui.st.reduce_motion || (spring.value == target && spring.velocity == 0.) {
+            spring.snap(target);
+        } else {
+            let changed = spring.target != target;
+            if changed {
+                spring.configure(if expanded { 0.215 } else { 0.165 }, 1.);
+                // Reverse from the current width without coasting away from the pointer.
+                spring.velocity = 0.;
+            }
+            spring.target = target;
+            if !spring.step_fine(pixo_ui::ui::interaction_delta(ui.st.dt, changed)) {
+                ui.animate();
+            }
+        }
+        spring.value
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -25,11 +49,11 @@ impl QuickBar {
     ) -> f32 {
         let right = status.right() - battery - if battery > 0. { 8. } else { 0. };
         let now = ui.st.time;
-        let trigger = if s.search_button { 50. } else { 27. };
-        if ui.contains_mouse(rect(right - trigger, status.y, trigger, status.h)) {
-            self.unfold_until = now + 0.45;
-        }
-        let expanded = home || self.unfold_until > now;
+        let trigger = STEP * (1 + usize::from(s.search_button)) as f32 + 4.;
+        // Let the pointer cross the opening strip faster than the reveal.
+        // On the way back, only the remaining visible strip can reopen it.
+        let reach = trigger + STEP * self.reveal.map_or(0., |s| s.value.max(s.target));
+        let expanded = home || ui.contains_mouse(rect(right - reach, status.y, reach, status.h));
         if expanded && self.checked.is_none_or(|at| now - at > 2.) {
             self.desktop = shell::desktop_icons_shown();
             self.checked = Some(now);
@@ -45,20 +69,28 @@ impl QuickBar {
             ("header.preferences", "\u{E713}", "Settings…"),
             ("search", "\u{E721}", if taken { "Shortcut in use · Open search" } else { "Open search" }),
         ];
-        let first = if expanded { usize::from(self.desktop.is_none()) } else { 3 };
-        let buttons = &buttons[first..4 + usize::from(s.search_button)];
-        let width = buttons.len() as f32 * 23. + 4.;
+        let slots = self.advance(ui, home, expanded);
+        let width = trigger + slots * STEP;
         let plate = rect(right - width, status.cy() - 12., width, 24.);
-        if !home && expanded {
-            if ui.contains_mouse(plate.inset(-2.)) {
-                self.unfold_until = now + 0.45;
-            }
-            ui.wake_in((self.unfold_until - now).max(0.01));
-        }
         fill_shape(ui, th, plate, 12., th.ink.a(0.065));
-        for (i, (key, glyph, hint)) in buttons.iter().copied().enumerate() {
-            let b = rect(plate.x + 2. + 23. * i as f32, plate.y + 1., 22., 22.);
-            let res = circle_button(ui, th, id(key), b, glyph, 11.5);
+        let end = 4 + usize::from(s.search_button);
+        for (i, (key, glyph, hint)) in buttons[..end].iter().copied().enumerate() {
+            let slot = 3. - i as f32;
+            let phase = (1. + (slots - slot) / 0.85).clamp(0., 1.);
+            if phase == 0. || (i == 0 && self.desktop.is_none()) { continue; }
+            let b = rect(right - trigger + 2. - STEP * slot, plate.y + 1., 22., 22.);
+            // A short lift travels with the leading edge. Keep the glyphs at
+            // their native size and the click targets at their final positions.
+            let alpha = phase * phase * (3. - 2. * phase);
+            if phase < 1. {
+                ui.push_disabled(phase < 0.6);
+                ui.cv.push_translate(10. * (1. - alpha), -6. * phase * (1. - phase));
+            }
+            let res = circle_button_in(ui, th, id(key), b, glyph, 11.5, th.ink.fade(alpha));
+            if phase < 1. {
+                ui.cv.pop();
+                ui.pop();
+            }
             if res.hovered && !res.held {
                 if key == "theme" {
                     let next = theme::next_key(if s.neon { "neon" } else { &s.theme });
@@ -96,6 +128,50 @@ impl QuickBar {
 mod tests {
     use super::*;
     use pixo_ui::{pt, win, Gfx, Input, UiState};
+
+    #[test]
+    fn hover_reverses_mid_reveal_and_sleeps_at_rest() {
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(396, 32, 1.).unwrap();
+        let th = Theme::for_key("neon", 12);
+        let status = rect(24., 0., 348., 32.);
+        let mut bar = QuickBar { checked: Some(0.), desktop: Some(true), ..Default::default() };
+        let mut settings = Settings { search_button: true, ..Default::default() };
+        let mut input = Input::default();
+        input.mouse_in = true;
+        let mut state = UiState::default();
+        let mut time = 0.;
+        let mut draw = |x, reduced| {
+            time += 1. / 60.;
+            state.reduce_motion = reduced;
+            input.mouse = pt(x, 16.);
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, time);
+            let width = bar.draw(&mut ui, &th, status, 60., false, &mut settings, &mut vec![], false);
+            surface.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+            (width, state.animating, state.wake_at)
+        };
+
+        let (outside, gear, desktop) = (80., 267., 198.);
+        let compact = 58.; // Settings, Search and the gap before the battery
+        let full = compact + 3. * STEP;
+        assert_eq!(draw(desktop, false).0, compact);
+        let start = draw(gear, false).0;
+        assert!(compact < start && start < full);
+        let opening = draw(desktop, false).0; // pointer outruns the reveal
+        assert!(start < opening && opening < full);
+        let closing = draw(outside, false).0;
+        assert!(compact < closing && closing < opening);
+        assert!(draw(gear, false).0 > closing);
+        for _ in 0..45 { draw(desktop, false); }
+        assert_eq!(draw(desktop, false), (full, false, None));
+        assert!(draw(outside, false).0 < full);
+        for _ in 0..35 { draw(outside, false); }
+        assert_eq!(draw(outside, false), (compact, false, None));
+        assert_eq!(draw(gear, true).0, full);
+        assert_eq!(draw(outside, true).0, compact);
+    }
 
     #[test]
     fn gear_opens_preferences_even_as_controls_unfold() {

@@ -204,25 +204,44 @@ impl Page for ToolsPage {
         let a = self.timer.snapshot(now);
         let p = pt(x + 103., y + 95.);
         ui.cv
-            .arc(p, 62., -90., 359.99, th.tile_flat, &Stroke::round(4.));
-        if a.fraction > 0. {
+            .arc(p, 62., 0., 359.99, th.tile_flat, &Stroke::round(4.));
+        // A stopped timer always has a full ring. The inner marker points
+        // to the actual minute setting, with one full turn per hour.
+        let shown = (a.fraction as f32).clamp(0., 1.);
+        if shown > 0. {
             ui.cv.arc(
                 p,
                 62.,
-                -90.,
-                359.99 * a.fraction as f32,
+                0.,
+                359.99 * shown,
                 th.accent,
                 &Stroke::round(3.),
             );
+            if a.started && !sw {
+                pixo_kit::motion::dial_tip(ui, p, 62., 359.99 * shown, th.accent, th.top);
+            }
         }
         for n in 0..60 {
             let angle = n as f32 * std::f32::consts::TAU / 60.;
-            let at = |d: f32| pt(p.x + d * angle.cos(), p.y + d * angle.sin());
+            let (dx, dy) = angle.sin_cos();
+            let at = |d: f32| pt(p.x + d * dx, p.y - d * dy);
             ui.cv.line(
                 at(if n % 5 == 0 { 51. } else { 55. }),
                 at(57.),
-                th.accent.a(if n % 5 == 0 { 0.7 } else { 0.25 }),
+                if (n as f32) < shown * 60. {
+                    th.accent.a(if n % 5 == 0 { 0.88 } else { 0.42 })
+                } else { th.dim.a(if n % 5 == 0 { 0.45 } else { 0.19 }) },
                 &Stroke::round(1.),
+            );
+        }
+        if !sw && !a.started {
+            let minutes = a.total_ms as f32 / 60_000.;
+            let detent = ui.spring_fine(id("timer.detent"), minutes, 0.19, 1.);
+            let angle = detent * 6.;
+            ui.cv.line(
+                pixo_kit::motion::dial_point(p, 49., angle),
+                pixo_kit::motion::dial_point(p, 57., angle),
+                th.ink, &Stroke::round(2.4),
             );
         }
         let time = if sw {

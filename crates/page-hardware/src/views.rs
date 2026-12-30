@@ -339,26 +339,22 @@ impl HardwarePage {
         let cell = area.w / per_row as f32;
         let gap = if cell > 12.0 { 5.0 } else if cell > 6.0 { 2.0 } else { 1.0 };
         let bar_w = (cell - gap).max(cell * 0.6).min(21.);
-        let rad = (bar_w / 2.).min(2.);
         for (i, v) in s.cores.iter().enumerate() {
             let (row, col) = (i / per_row, i % per_row);
             let b = rect((area.x + col as f32 * cell + (cell - bar_w) / 2.0).round(), area.y + row as f32 * (row_h + 4.0), bar_w, row_h);
-            let k = ui.spring_fine(mix(id("hw.core"), i as u64), (v / 100.0).clamp(0.0, 1.0), 0.32, 1.0).clamp(0.0, 1.0);
-            ui.cv.fill_rrect(b, rad, th.track.a(th.track.a * 0.40));
-            let h = b.h * k;
-            if h > 0. {
-                let color = p.level_fill(load_level(*v));
-                let cap = h.min(2.5);
-                if h > cap {
-                    ui.cv.fill_rrect(rect(b.x, b.bottom() - h, b.w, h), rad, color.a(0.38));
-                }
-                ui.cv.fill_rrect(rect(b.x, b.bottom() - h, b.w, cap), rad.min(cap * 0.5), color);
-            }
+            let load = if v.is_finite() { (v / 100.).clamp(0., 1.) } else { 0. };
+            let k = ui.spring_fine(mix(id("hw.core"), i as u64), load, 0.26, 1.).clamp(0., 1.);
+            let key = mix(id("hw.core.tip"), i as u64);
+            let resp = ui.interact(key, rect(area.x + col as f32 * cell, b.y, cell, b.h));
+            let hover = ui.feedback(key, &resp, 1.);
+            let ink = crate::pistons::draw(ui, th, &p, b, k, hover);
             if labels {
-                ui.cv.text(&(i + 1).to_string(), rect(b.x - 6.0, b.bottom() + 2.0, b.w + 12.0, 11.0), &th.text_faint(8.5).tabular().center());
+                ui.cv.text(&(i + 1).to_string(), rect(b.x - 6.0, b.bottom() + 2.0, b.w + 12.0, 11.0), &th.text_dim(9.).color(th.dim.mix(ink, hover)).tabular().center());
             }
-            let resp = ui.interact(mix(id("hw.core.tip"), i as u64), rect(area.x + col as f32 * cell, b.y, cell, b.h));
-            if resp.hovered { ui.tip(&resp, b, &format!("{} {} · {v:.0}%", t("Processor"), i + 1)); }
+            if resp.hovered {
+                let reading = if v.is_finite() { format!("{v:.0}%") } else { t("Not reported") };
+                ui.tip(&resp, b, &format!("{} {} · {reading}", t("Processor"), i + 1));
+            }
         }
     }
 

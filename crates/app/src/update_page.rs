@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E899}",
-        "Pixo Face 2.0",
-        "Pick a personality in Appearance \u{2192} Face.",
+        "\u{E7FC}",
+        "Gaming",
+        "Launch a game, then check Recap after you play.",
     ),
     (
-        "\u{E721}",
-        "A simpler launcher",
-        "Press Alt + Space to search and preview results.",
+        "\u{E7F4}",
+        "CPU pistons",
+        "Watch each thread in Hardware → CPU.",
     ),
     (
-        "\u{E72A}",
-        "Smoother page changes",
-        "Scroll either way over the bottom icons.",
+        "\u{E8F2}",
+        "Chats in Flow",
+        "Check who you’re replying to before you send.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.7.3",
+        VERSION, "3.8.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

@@ -1,6 +1,9 @@
 //! Foreground game policy. Never start a trace for an unclassified app.
 //! Trace startup/shutdown can block. One lazy worker serializes the two, and
 //! each target gets an independent result so late frames cannot cross games.
+mod league;
+mod recording;
+
 use pixo_core::settings::Settings;
 use pixo_hw::{
     fps::FrameCounter,
@@ -8,7 +11,12 @@ use pixo_hw::{
     Level, Monitor, Snapshot,
 };
 use pixo_kit::Theme;
+use pixo_page_gaming::{
+    history::{Session, Writer},
+    profiles::Profile,
+};
 use pixo_ui::{rect, size, Color, Rect, Size, Ui};
+use recording::{Capture, Recording};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{
     sync::{
@@ -97,6 +105,7 @@ impl Silence {
 }
 enum Request {
     Start(u32, Arc<AtomicU32>),
+    Capture(Option<Capture>),
     Stop,
     Park,
     Resume(Arc<AtomicU32>),
@@ -182,6 +191,7 @@ impl Reader {
                 .spawn(move || {
                     let mut reader = FrameCounter::new();
                     let mut active = None;
+                    let mut capture: Option<Capture> = None;
                     let mut silence = Silence::default();
                     let mut started = Instant::now();
                     let mut target = 0;
@@ -196,7 +206,9 @@ impl Reader {
                             rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                         };
                         match next {
+                            Ok(Request::Capture(c)) => capture = c,
                             Ok(Request::Park) => {
+                                capture = None;
                                 parked = active.is_some();
                             }
                             Ok(Request::Resume(value)) => {
@@ -209,6 +221,7 @@ impl Reader {
                                 parked = false;
                             }
                             Ok(Request::Start(pid, value)) => {
+                                capture = None;
                                 parked = false;
                                 reader.stop();
                                 silence = Silence::default();
@@ -227,6 +240,7 @@ impl Reader {
                                 parked = false;
                             }
                             Ok(Request::Stop) => {
+                                capture = None;
                                 parked = false;
                                 reader.stop();
                                 active = None;
@@ -236,6 +250,9 @@ impl Reader {
                                     // A remote reader checks for a new target every 250ms.
                                     if remote && started.elapsed() < Duration::from_millis(350) {
                                         continue;
+                                    }
+                                    if let Some(trace) = &mut capture {
+                                        trace.drain(&reader);
                                     }
                                     let rate = reader
                                         .read()
@@ -280,6 +297,11 @@ impl Reader {
         }
         self.value.as_ref().map_or(0, |v| v.load(Relaxed))
     }
+    fn capture(&self, capture: Option<Capture>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Request::Capture(capture));
+        }
+    }
 }
 impl Drop for Reader {
     fn drop(&mut self) {
@@ -290,109 +312,387 @@ impl Drop for Reader {
     }
 }
 
+struct Game {
+    pid: u32,
+    path: String,
+    name: String,
+    handle: Option<OwnedHandle>,
+    check_at: f64,
+    recording: Option<Recording>,
+    league: Option<league::Reader>,
+}
+
+impl Game {
+    fn new(pid: u32, path: Option<String>, name: String) -> Self {
+        // Keep this handle independent of the overlay's short-lived trace.
+        let handle = unsafe {
+            OpenProcess(PROCESS_SYNCHRONIZE, false, pid)
+                .ok()
+                .map(|h| OwnedHandle::from_raw_handle(h.0))
+        };
+        Self {
+            pid,
+            path: path.unwrap_or_else(|| format!("{name}.exe")),
+            name,
+            handle,
+            check_at: 0.,
+            recording: None,
+            league: None,
+        }
+    }
+
+    fn alive(&mut self, now: f64) -> bool {
+        if let Some(h) = &self.handle {
+            return unsafe { WaitForSingleObject(HANDLE(h.as_raw_handle()), 0) == WAIT_TIMEOUT };
+        }
+        // Anti-cheat may withhold the handle. Don't enumerate processes on
+        // every poll. Check the executable name as well as the PID.
+        if now < self.check_at {
+            return true;
+        }
+        self.check_at = now + 2.;
+        pixo_hw::process_name(self.pid).is_some_and(|name| self.name.eq_ignore_ascii_case(&name))
+    }
+
+    fn identity(&self) -> (String, String) {
+        pixo_page_gaming::identify(&self.path).unwrap_or_else(|| {
+            (
+                self.path.replace('/', "\\").to_lowercase(),
+                self.name.clone(),
+            )
+        })
+    }
+
+    fn finish(&mut self) -> Option<Session> {
+        let mut r = self.recording.take()?;
+        // The library may have finished scanning since the game came into focus.
+        if let Some((id, name)) = pixo_page_gaming::identify(&self.path) {
+            (r.id, r.name) = (id, name);
+        }
+        r.sample(None, false);
+        let mut s = r.summary();
+        s.score = self.league.take().and_then(|reader| reader.score());
+        (s.seconds > 0).then_some(s)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct TracePolicy {
+    history: bool,
+    overlay: bool,
+}
+
 #[derive(Default)]
 pub struct Tracker {
-    target: Option<(u32, bool)>,
-    hosted: Option<u32>,
+    target: Option<(u32, bool, bool)>,
     reader: Reader,
-    probe: Option<Probe>,
+    probe: Option<(Probe, Game)>,
     watch: Option<u32>,
     ping_enabled: bool,
     sensors: u64,
     checked: f64,
     started: f64,
     stats: Stats,
+    // Most recently focused last. Alt-tabbing between games doesn't end either.
+    running: Vec<Game>,
+    focused: bool,
+    last_poll: f64,
+    profile: Profile,
+    tracing: Option<TracePolicy>,
+    library: usize,
+    history: Writer,
+    report: Option<Session>,
 }
+
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        for game in &mut self.running {
+            if let Some(s) = game.finish() {
+                self.history.push(s);
+            }
+        }
+    }
+}
+
 impl Tracker {
-    pub fn suspend(&mut self) {
-        self.reader.stop();
-        self.probe = None;
+    pub fn active_game(&self) -> Option<(u32, &str)> {
+        self.running.last().map(|g| (g.pid, g.path.as_str()))
     }
 
-    /// Check only when foreground PID or coverage changes. A missing executable
-    /// and missing process name are insufficient evidence, even in fullscreen.
+    pub fn game_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn live_session(&self) -> Option<Session> {
+        self.running
+            .last()?
+            .recording
+            .as_ref()
+            .map(Recording::summary)
+    }
+
+    pub fn reset_history(&mut self, reset: pixo_page_gaming::history::Reset) {
+        if self.running.iter().any(|game| {
+            game.identity().0 == reset.id
+                || game.recording.as_ref().is_some_and(|r| r.id == reset.id)
+        }) {
+            reset.finish(false);
+            return;
+        }
+        if self.report.as_ref().is_some_and(|s| s.id == reset.id) {
+            self.report = None
+        }
+        self.history.reset(reset)
+    }
+    pub fn take_report(&mut self) -> Option<Session> {
+        self.report.take()
+    }
+
+    pub fn suspend(&mut self) {
+        self.reader.stop();
+        self.target = None;
+        self.blur();
+    }
+
+    fn blur(&mut self) {
+        self.focused = false;
+        self.profile = Profile::default();
+        self.probe = None;
+        self.tracing = None;
+        self.stats = Stats::default();
+    }
+
+    fn advance(&mut self, now: f64, history: bool) {
+        if self.focused {
+            if let Some(r) = self.running.last_mut().and_then(|g| g.recording.as_mut()) {
+                r.advance(now - self.last_poll);
+            }
+        }
+        self.last_poll = now;
+        for i in (0..self.running.len()).rev() {
+            let exited = !self.running[i].alive(now);
+            if exited || !history {
+                if let Some(s) = self.running[i].finish() {
+                    if exited && history {
+                        self.report = Some(s.clone());
+                    }
+                    self.history.push(s);
+                }
+            }
+            if exited {
+                if self.focused && i + 1 == self.running.len() {
+                    self.suspend();
+                }
+                self.running.remove(i);
+            }
+        }
+    }
+
+    fn detect(&mut self, mut pid: u32, full: bool, covers: bool, s: &Settings) {
+        let mut path = pixo_hw::process_path(pid);
+        if path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .is_some_and(|p| p.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+        {
+            pid = hosted_pid(pid);
+            path = pixo_hw::process_path(pid);
+        }
+        if let Some(i) = self.running.iter().position(|g| g.pid == pid) {
+            let game = self.running.remove(i);
+            self.running.push(game);
+            self.focused = true;
+            return;
+        }
+        let Some(name) = path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_stem())
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+            .or_else(|| pixo_hw::process_name(pid))
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let window = Window {
+            fullscreen: full,
+            covers_screen: covers,
+            exclusive: full && exclusive(),
+        };
+        let verdict = if path
+            .as_deref()
+            .and_then(pixo_page_gaming::identify)
+            .is_some()
+        {
+            Verdict::Game
+        } else {
+            classify(path.as_deref(), &name, window)
+        };
+        match verdict {
+            Verdict::Game => {
+                self.running.push(Game::new(pid, path, name));
+                self.focused = true;
+            }
+            Verdict::Probe if s.gaming_history || FrameCounter::new().ready() => {
+                self.probe = Some((Probe::default(), Game::new(pid, path, name)));
+            }
+            _ => {}
+        }
+    }
+
+    fn sample(&mut self, hw: &Monitor, now: f64) {
+        let pid = self
+            .probe
+            .as_ref()
+            .map(|(_, g)| g.pid)
+            .or_else(|| self.running.last().filter(|_| self.focused).map(|g| g.pid));
+        if self.watch.is_none() || self.watch != pid || now - self.checked < 0.9 {
+            return;
+        }
+        self.checked = now;
+        let snap = hw.snapshot();
+        let fresh = snap.level != Level::Off && snap.sensors_seq != self.sensors;
+        if fresh {
+            self.sensors = snap.sensors_seq;
+        }
+        if let Some((probe, game)) = &mut self.probe {
+            let verdict = if !game.alive(now) || now - self.started > 24. {
+                Some(false)
+            } else {
+                snap.watched_gpu
+                    .filter(|_| fresh)
+                    .and_then(|g| probe.feed(g))
+            };
+            if let Some(confirmed) = verdict {
+                let (_, candidate) = self.probe.take().unwrap();
+                if confirmed {
+                    self.running.push(candidate);
+                    self.focused = true;
+                }
+            }
+        } else if self.focused {
+            if fresh {
+                self.stats = Stats::from_snapshot(&snap);
+            }
+            if let Some(r) = self.running.last_mut().and_then(|g| g.recording.as_mut()) {
+                r.sample(fresh.then_some(&snap), self.ping_enabled);
+            }
+        }
+    }
+
+    fn show_fps(&self, s: &Settings) -> bool {
+        !self.profile.hide_notch && self.profile.fps.unwrap_or(s.game_stats)
+    }
+
+    fn trace(&mut self, s: &Settings, changed: bool) {
+        if self.reader.rate() == u32::MAX {
+            self.reader.stop();
+        }
+        if !self.focused {
+            return;
+        }
+        let game = self.running.last().unwrap();
+        if changed || self.tracing.is_none() {
+            self.profile = pixo_page_gaming::profile(&game.path);
+        }
+        let policy = TracePolicy {
+            history: s.gaming_history,
+            overlay: self.show_fps(s),
+        };
+        if self.tracing == Some(policy) {
+            return;
+        }
+        self.tracing = Some(policy);
+        if !policy.history && !policy.overlay {
+            self.reader.stop();
+            return;
+        }
+        let pid = game.pid;
+        if !self.reading() && !self.reader.resume(pid) {
+            // start() only uses existing permissions or an already running helper.
+            self.reader.start(pid);
+        }
+        let game = self.running.last_mut().unwrap();
+        if policy.history && game.recording.is_none() {
+            game.recording = Some(Recording::new(game.identity()));
+        }
+        self.reader
+            .capture(game.recording.as_ref().map(Recording::capture));
+    }
+
+    /// Target is (foreground PID, fullscreen, at least 60% coverage).
+    /// An exact library match also supports smaller windowed games.
     pub fn foreground(
         &mut self,
-        target: Option<(u32, bool)>,
+        target: Option<(u32, bool, bool)>,
         now: f64,
         hw: &Monitor,
         s: &Settings,
     ) -> bool {
-        let target =
-            target.filter(|(pid, _)| s.game_stats && *pid != 0 && *pid != std::process::id());
-        if !s.game_stats {
+        let enabled = s.game_stats || s.gaming_history || pixo_page_gaming::has_profiles();
+        let target = target.filter(|(pid, ..)| enabled && *pid != 0 && *pid != std::process::id());
+        self.advance(now, s.gaming_history);
+        let library = pixo_page_gaming::library_revision();
+        let changed = self.library != library;
+        self.library = library;
+        if changed {
+            for game in &mut self.running {
+                if let Some(r) = &mut game.recording {
+                    if let Some((id, name)) = pixo_page_gaming::identify(&game.path) {
+                        (r.id, r.name) = (id, name);
+                    }
+                }
+            }
+        }
+        if !enabled {
             self.suspend();
+            self.running.clear();
         }
         self.reader.expire(now);
-        if self.target != target {
+        if self.target != target || changed && !self.focused {
             self.target = target;
-            self.hosted = None;
             self.reader.park(now);
-            self.probe = None;
-            self.stats = Stats::default();
-            if let Some((pid, full)) = target {
-                let mut path = pixo_hw::process_path(pid);
-                let mut pid = pid;
-                if path
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .is_some_and(|p| p.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
-                {
-                    pid = hosted_pid(pid);
-                    self.hosted = Some(pid);
-                    path = pixo_hw::process_path(pid);
+            self.blur();
+            if let Some((pid, full, covers)) = target {
+                self.detect(pid, full, covers, s);
+            }
+        }
+        self.sample(hw, now);
+        self.trace(s, changed);
+        if self.focused || changed || !s.gaming_history {
+            let focused = self.focused;
+            let len = self.running.len();
+            for (i, g) in self.running.iter_mut().enumerate() {
+                if !s.gaming_history || g.recording.is_none() {
+                    g.league = None;
+                    continue;
                 }
-                let name = path
-                    .as_deref()
-                    .and_then(|s| std::path::Path::new(s).file_stem())
-                    .and_then(|s| s.to_str())
-                    .map(str::to_owned)
-                    .or_else(|| pixo_hw::process_name(pid));
-                if let Some(name) = name.filter(|n| !n.is_empty() && !self.reader.resume(pid)) {
-                    let window = Window {
-                        fullscreen: full,
-                        covers_screen: true,
-                        exclusive: full && exclusive(),
-                    };
-                    match classify(path.as_deref(), &name, window) {
-                        Verdict::Game => self.reader.start(pid),
-                        Verdict::Probe if FrameCounter::new().ready() => {
-                            self.probe = Some(Probe::default())
-                        }
-                        _ => {}
+                if changed || focused && i + 1 == len {
+                    if !league::eligible(&g.path) {
+                        continue;
+                    }
+                    let enabled = g
+                        .recording
+                        .as_ref()
+                        .is_some_and(|r| pixo_page_gaming::league_enabled(&r.id));
+                    if !enabled {
+                        g.league = None
+                    } else if g.league.is_none() {
+                        g.league = league::Reader::start()
                     }
                 }
             }
         }
-        let target = target.map(|(pid, full)| (self.hosted.unwrap_or(pid), full));
-        if self.watch.is_some() && self.watch == target.map(|t| t.0) && now - self.checked >= 0.9 {
-            self.checked = now;
-            let snap = hw.snapshot();
-            if snap.level != Level::Off && snap.sensors_seq != self.sensors {
-                self.sensors = snap.sensors_seq;
-                if let Some(probe) = &mut self.probe {
-                    if let Some(verdict) = snap.watched_gpu.and_then(|g| probe.feed(g)) {
-                        self.probe = None;
-                        if verdict {
-                            self.reader.start(self.watch.unwrap());
-                        }
-                    }
-                } else {
-                    self.stats = Stats::from_snapshot(&snap);
-                }
-            }
-            if now - self.started > 24. {
-                self.probe = None;
-            }
-        }
-        if self.reader.rate() == u32::MAX {
-            self.reader.stop();
-        }
-        let watch = target.map(|t| t.0).filter(|_| {
-            self.probe.is_some()
-                || self.counting() && (s.fps_cpu || s.fps_gpu || s.fps_cpu_temp || s.fps_gpu_temp || s.fps_ram || s.fps_ping)
+        let extra =
+            s.fps_cpu || s.fps_gpu || s.fps_cpu_temp || s.fps_gpu_temp || s.fps_ram || s.fps_ping;
+        let stats = s.gaming_history || self.counting() && extra;
+        let watch = self.probe.as_ref().map(|(_, g)| g.pid).or_else(|| {
+            self.running
+                .last()
+                .filter(|_| self.focused && stats)
+                .map(|g| g.pid)
         });
-        let ping = watch.is_some() && self.counting() && s.fps_ping;
+        let ping = watch.is_some() && self.focused && s.fps_ping;
         if self.watch == watch && self.ping_enabled == ping {
             return false;
         }
@@ -408,17 +708,23 @@ impl Tracker {
     pub fn observing(&self) -> bool {
         self.watch.is_some()
     }
-    pub fn counting(&self) -> bool {
+    fn reading(&self) -> bool {
         self.reader.value.is_some() && self.reader.parked.is_none()
+    }
+    /// Only the visible overlay needs the shell's faster redraw cadence.
+    pub fn counting(&self) -> bool {
+        self.tracing.is_some_and(|policy| policy.overlay) && self.reading()
     }
     pub fn overlay(&self, s: &Settings) -> Option<Overlay> {
         let fps = self.reader.rate();
-        if !s.game_stats || fps == 0 || fps == u32::MAX {
+        if !self.show_fps(s) || fps == 0 || fps == u32::MAX {
             return None;
         }
         Some(Overlay {
             fps,
             stats: self.stats,
+            scale: self.profile.scale,
+            color: self.profile.color,
         })
     }
 }
@@ -436,7 +742,9 @@ impl Stats {
     fn from_snapshot(s: &Snapshot) -> Self {
         let valid = |v: f32| v.is_finite().then(|| v.round() as i32);
         Self {
-            ram: (s.memory.total > 0).then(|| s.memory.percent()).and_then(valid),
+            ram: (s.memory.total > 0)
+                .then(|| s.memory.percent())
+                .and_then(valid),
             ping: s.ping.ms,
             cpu: s.cpu.and_then(valid),
             gpu: s.gpu_load().and_then(valid),
@@ -451,11 +759,15 @@ impl Stats {
 pub struct Overlay {
     fps: u32,
     stats: Stats,
+    scale: Option<f32>,
+    color: Option<u32>,
 }
 impl Overlay {
     pub(crate) fn sample() -> Self {
         Self {
             fps: 144,
+            scale: None,
+            color: None,
             stats: Stats {
                 cpu: Some(38),
                 system: Some(51),
@@ -468,7 +780,11 @@ impl Overlay {
     }
 
     fn groups(&self, s: &Settings, th: &Theme) -> Vec<(String, Color)> {
-        let fps = s.fps_color.as_deref().and_then(Color::parse).unwrap_or(th.fps);
+        let fps = self
+            .color
+            .map(pixo_ui::rgb)
+            .or_else(|| s.fps_color.as_deref().and_then(Color::parse))
+            .unwrap_or(th.fps);
         let mut labels = vec![(format!("{} FPS", self.fps), fps)];
         let color = |v: &Option<String>| v.as_deref().and_then(Color::parse).unwrap_or(th.ink);
         let temp = |c: i32| {
@@ -500,7 +816,7 @@ impl Overlay {
         labels
     }
     pub fn target(&self, s: &Settings, th: &Theme, g: &pixo_ui::Gfx) -> Size {
-        let scale = s.fps_scale.clamp(0.7, 1.6) as f32;
+        let scale = self.scale.unwrap_or(s.fps_scale as f32).clamp(0.7, 1.6);
         let style = th.number(10.5 * scale).semibold().tabular();
         let mut width = 8. * scale;
         for (label, _) in self.groups(s, th) {
@@ -508,10 +824,13 @@ impl Overlay {
             width += w + 8. * scale;
         }
         let (min, h) = if th.is_neon() { (46., 16.) } else { (54., 18.) };
-        size(((width / 8.).ceil() * 8.).max(min * scale).min(560.), h * scale)
+        size(
+            ((width / 8.).ceil() * 8.).max(min * scale).min(560.),
+            h * scale,
+        )
     }
     pub fn draw(&self, ui: &mut Ui, body: Rect, s: &Settings, th: &Theme) {
-        let scale = s.fps_scale.clamp(0.7, 1.6) as f32;
+        let scale = self.scale.unwrap_or(s.fps_scale as f32).clamp(0.7, 1.6);
         let style = th.number(10.5 * scale).semibold().tabular().middle();
         let groups = self.groups(s, th);
         let gap = 8. * scale;
@@ -604,6 +923,84 @@ mod tests {
         s.game_stats = false;
         assert!(t.overlay(&s).is_none());
     }
+
+    #[test]
+    fn focus_and_lock_pause_time_without_splitting_the_process() {
+        let mut t = Tracker::default();
+        let pid = std::process::id();
+        let mut game = Game::new(pid, Some(r"C:\Games\Example.exe".into()), "Example".into());
+        game.recording = Some(Recording::new(("test".into(), "Example".into())));
+        t.running.push(game);
+        t.focused = true;
+        t.advance(3., true);
+        t.blur();
+        t.advance(7., true);
+        t.advance(11., true);
+        assert_eq!(t.active_game(), Some((pid, r"C:\Games\Example.exe")));
+        assert!(!t.game_focused());
+        t.detect(pid, false, true, &Settings::default());
+        t.advance(15., true);
+        t.suspend();
+        t.advance(18., true);
+        assert_eq!(t.running.len(), 1);
+        assert!(t.take_report().is_none());
+        let summary = t.running.pop().unwrap().finish().unwrap();
+        assert_eq!(summary.seconds, 7);
+        assert_eq!(summary.fps, None);
+    }
+
+    #[test]
+    fn history_alone_shares_the_reader_without_enabling_overlay_redraws() {
+        let mut s = Settings::default();
+        s.game_stats = false;
+        s.gaming_history = true;
+        let mut t = Tracker::default();
+        let (tx, rx) = mpsc::channel();
+        t.reader.tx = Some(tx);
+        t.reader.value = Some(Arc::new(AtomicU32::new(60)));
+        t.running.push(Game::new(
+            std::process::id(),
+            Some(r"C:\Games\Example.exe".into()),
+            "Example".into(),
+        ));
+        t.focused = true;
+        t.trace(&s, false);
+        assert!(matches!(rx.try_recv(), Ok(Request::Capture(Some(_)))));
+        assert!(t.live_session().is_some());
+        assert!(t.overlay(&s).is_none());
+        assert!(!t.counting());
+        s.game_stats = true;
+        t.trace(&s, false);
+        assert_eq!(t.overlay(&s).unwrap().fps, 60);
+        assert!(t.counting());
+        s.gaming_history = false;
+        t.advance(0., false);
+        t.trace(&s, false);
+        assert!(t.live_session().is_none());
+        assert_eq!(t.overlay(&s).unwrap().fps, 60);
+    }
+
+    #[test]
+    fn per_game_overlay_override_ends_on_blur() {
+        let mut s = Settings::default();
+        s.game_stats = false;
+        let mut t = Tracker::default();
+        t.reader.value = Some(Arc::new(AtomicU32::new(80)));
+        t.profile.fps = Some(true);
+        t.profile.scale = Some(1.45);
+        t.profile.color = Some(0x123456);
+        let overlay = t.overlay(&s).unwrap();
+        assert_eq!(overlay.scale, Some(1.45));
+        assert_eq!(
+            overlay.groups(&s, &Theme::for_key("mono", 12))[0].1,
+            pixo_ui::rgb(0x123456)
+        );
+        t.profile.hide_notch = true;
+        assert!(t.overlay(&s).is_none());
+        t.blur();
+        assert!(t.overlay(&s).is_none());
+        assert!(!s.game_stats);
+    }
     #[test]
     fn all_metrics_fit_the_overlay_across_themes() {
         pixo_ui::win::init_com();
@@ -619,6 +1016,8 @@ mod tests {
         s.temp_unit = "f".into();
         let overlay = Overlay {
             fps: 144,
+            scale: None,
+            color: None,
             stats: Stats {
                 cpu: Some(100),
                 gpu: Some(100),
@@ -669,8 +1068,16 @@ mod tests {
     fn overlay_keeps_temperature_with_the_busy_card() {
         let mut snapshot = Snapshot::default();
         snapshot.gpus = vec![
-            pixo_hw::Gpu { load: Some(8.), temp_c: Some(85.), ..Default::default() },
-            pixo_hw::Gpu { load: Some(71.), temp_c: Some(57.), ..Default::default() },
+            pixo_hw::Gpu {
+                load: Some(8.),
+                temp_c: Some(85.),
+                ..Default::default()
+            },
+            pixo_hw::Gpu {
+                load: Some(71.),
+                temp_c: Some(57.),
+                ..Default::default()
+            },
         ];
         let stats = Stats::from_snapshot(&snapshot);
         assert_eq!((stats.gpu, stats.gpu_temp), (Some(71), Some(57)));
@@ -689,6 +1096,8 @@ mod tests {
         s.fps_cpu_temp = true;
         let mut overlay = Overlay {
             fps: 120,
+            scale: None,
+            color: None,
             stats: Stats::default(),
         };
         assert_eq!(overlay.groups(&s, &th).len(), 1);

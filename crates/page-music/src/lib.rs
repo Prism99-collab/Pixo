@@ -1259,8 +1259,22 @@ impl MusicPage {
         if slide.committed && can {
             self.seek(dur.mul_f32(v));
         }
+        // A second, fine cue shows the seek destination without moving playback.
+        let inspecting = can && slide.hovered && !slide.dragging;
+        let reveal = ui.fade(id("music.inspect"), inspecting, 0.115);
+        let fraction = ((ui.mouse().x - bar.x) / bar.w.max(1.)).clamp(0., 1.);
+        if inspecting { *ui.keep(id("music.cue"), 0.) = fraction; }
+        if reveal > 0.01 && can && !slide.dragging {
+            let x = bar.x + bar.w * *ui.keep(id("music.cue"), 0.);
+            let h = 6. * reveal;
+            ui.cv.fill_rrect(rect(x - 0.6, bar.cy() - h, 1.2, h * 2.), 0.6, th.ink.a(0.85 * reveal));
+            ui.cv.fill_circle(pt(x, bar.cy() - h), 1.75, accent.a(reveal));
+        }
         let tip = Response { id: id("music.progress"), hovered: slide.hovered && can, ..Default::default() };
-        ui.tip(&tip, bar, &fmt("Click or drag to move in the song · the wheel steps {0} s", &[&step]));
+        if inspecting {
+            let hint = fmt("Click or drag to move in the song · the wheel steps {0} s", &[&step]);
+            ui.tip(&tip, bar, &format!("{} · {hint}", logic::clock(dur.mul_f32(fraction))));
+        }
 
         if total > 0.0 {
             let at = if slide.dragging { dur.mul_f32(v) } else { pos };

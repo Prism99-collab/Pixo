@@ -377,10 +377,12 @@ impl TerminalPage {
             }
             let cell = rect(r.right() - 28. * (i + 1) as f32, r.y, 27., 26.);
             let resp = pixo_kit::row_button(ui, th, id(tip), cell);
+            let lift = ui.feedback(pixo_ui::mix(id(tip), 8), &resp, 0.8);
+            let shift = if i == 0 && !ui.st.reduce_motion { lift * 1.6 } else { 0. };
             ui.cv.text(
                 glyph,
-                cell,
-                &TextStyle::icon(12., if resp.hovered { th.ink } else { th.dim }),
+                cell.offset(shift, -shift),
+                &TextStyle::icon(12., th.dim.mix(th.ink, lift)),
             );
             ui.tip(&resp, cell, &t(tip));
             if resp.clicked && !self.demo {

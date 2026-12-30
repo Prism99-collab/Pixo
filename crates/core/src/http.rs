@@ -287,6 +287,12 @@ fn run(req: &Request, decompress: bool, on_chunk: &mut dyn FnMut(&Response, &[u8
     )?;
 
     unsafe {
+        // Keep a user-supplied Steam Web API key on the original HTTPS request.
+        if req.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("x-webapi-key")) {
+            if !secure {return Err("Steam keys require HTTPS".into())}
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))
+                .map_err(|e| fail("redirect policy", &e))?;
+        }
         if decompress {
             let _ = WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DECOMPRESSION, Some(&(WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE).to_ne_bytes()));
         }

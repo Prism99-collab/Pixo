@@ -20,6 +20,19 @@ pub fn next(hat: &str) -> &'static str {
 pub fn draw(ui: &mut Ui, c: Point, accent: Color, hat: &str, swing: f32, flex: f32) {
     let white = rgb(0xfafafa);
     match hat {
+        "gaming" => {
+            let band = accent.mix(white,0.36);
+            let edge = pixo_ui::Stroke::round(1.55);
+            ui.cv.arc(pt(c.x,c.y+0.2),9.2,267.,186.,band,&edge);
+            for side in [-1.,1.] {
+                let x=c.x+side*9.4;
+                ui.cv.fill_rrect(rect(x-2.2,c.y-2.9,4.4,7.3),1.8,rgb(0x141424));
+                ui.cv.fill_rrect(rect(x-1.5,c.y-2.2,3.,6.),1.3,band);
+            }
+            let mic=pt(c.x+4.7,c.y+5.6+flex*0.2);
+            ui.cv.line(pt(c.x+9.,c.y+3.),mic,band,&pixo_ui::Stroke::round(1.));
+            ui.cv.fill_ellipse(mic,1.5,1.,white);
+        }
         "santa" => {
             ui.cv.fill_path(
                 "M -8 -5 Q -4 -16 5 -11 L 10 -7 Q 6 -9 5 -7 L 7 -5 Z",

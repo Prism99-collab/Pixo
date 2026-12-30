@@ -10,6 +10,7 @@ mod fmt;
 mod layout;
 mod icons;
 mod overlay;
+mod pistons;
 mod sample;
 mod views;
 

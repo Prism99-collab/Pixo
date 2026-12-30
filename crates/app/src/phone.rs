@@ -2,7 +2,7 @@
 mod remote;
 use crate::transfer::Payload;
 use pixo_core::{loc::t, settings::Settings, Wake};
-use pixo_kit::{capsule, circle_button, progress, sys, Cmd, Cx, Page, Theme, Tone};
+use pixo_kit::{capsule, circle_button, sys, Cmd, Cx, Page, Theme, Tone};
 use pixo_tools::{
     grab,
     phone_link::{PhoneEvent, PhoneItem, PhoneLink, PhoneOptions, PhoneSnapshot},
@@ -815,7 +815,9 @@ fn draw_transfer(
         &th.text_dim(10.).middle().trim(),
     );
     if let Some(f) = ratio {
-        progress(ui, th, rect(x, a.y + 36., w, 2.), f, color);
+        let meter = rect(x, a.y + 36., w, 2.);
+        ui.cv.fill_rrect(meter, 1., th.track);
+        pixo_kit::motion::transfer(ui, mix(key, 0x781), meter, f, th.c(color));
     }
     if active {
         return None;

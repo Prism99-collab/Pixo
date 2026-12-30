@@ -253,17 +253,16 @@ impl ClipboardPage {
         let copied = self
             .copied
             .is_some_and(|(k, at)| k == key && ui.st.time < at);
-        if copied || hover > 0.001 || item.pin {
+        let confirmation = ui.feedback(mix(key, 50), &pixo_ui::Response {
+            hovered: copied, ..Default::default()
+        }, 1.);
+        if confirmation > 0.001 || hover > 0.001 || item.pin {
             pixo_kit::fill_shape(
                 ui,
                 th,
                 r,
                 th.radius(8.),
-                th.accent.a(if copied {
-                    0.17
-                } else {
-                    hover * 0.09 + if item.pin { 0.055 } else { 0. }
-                }),
+                th.accent.a((0.17 * confirmation).max(hover * 0.09 + if item.pin { 0.055 } else { 0. })),
             );
         }
         if grid {
@@ -272,11 +271,13 @@ impl ClipboardPage {
                 self.icons
                     .draw(ui, &self.wake, path, content, th.radius(6.));
             }
-            if copied || item.pin || hover > 0.01 {
-                pixo_kit::stroke_shape(ui, th, r.inset(0.5), th.radius(7.), th.accent, 1.);
+            let edge = if item.pin { 1. } else { confirmation.max(hover) };
+            if edge > 0.01 {
+                pixo_kit::stroke_shape(ui, th, r.inset(0.5), th.radius(7.), th.accent.a(edge), 1.);
             }
         } else {
-            let tile = rect(r.x + 4., r.cy() - 11., 22., 22.);
+            let lift = if ui.st.reduce_motion { 0. } else { hover * 1.4 * (1. - confirmation) };
+            let tile = rect(r.x + 4., r.cy() - 11. - lift, 22., 22.);
             if !item.path.as_deref().is_some_and(|s| {
                 !self.preview && self.icons.draw(ui, &self.wake, s, tile, th.radius(5.))
             }) {

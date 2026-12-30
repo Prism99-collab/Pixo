@@ -1116,7 +1116,7 @@ mod tests {
             };
             // Opaque eyes move within the face. Alpha changes only when the
             // entire silhouette moves, independently of its expression.
-            for hat in ["none", "witch", "party", "santa", "crown", "cap", "beanie"] {
+            for hat in ["none", "witch", "party", "santa", "crown", "cap", "beanie", "gaming"] {
                 let shift = render(true, false, hat) - render(false, false, hat);
                 assert!(
                     (2.0..10.0).contains(&shift),

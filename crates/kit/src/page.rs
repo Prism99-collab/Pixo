@@ -34,11 +34,12 @@ pub mod pages {
     pub const CLEANUP: usize = 18;
     pub const DESKS: usize = 19;
     pub const AUDIO: usize = pixo_core::settings::AUDIO_PAGE_ID as usize;
-    pub const COUNT: usize = 21;
+    pub const GAMING: usize = 21;
+    pub const COUNT: usize = 22;
 
-    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup", "Desks", "Audio"];
-    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}", "\u{E8A9}", "\u{E9E9}"];
-    pub const DEFAULT_ORDER: [usize; COUNT] = [0, MUSIC, AUDIO, 7, DESKS, 8, 15, 6, 1, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
+    pub const NAMES: [&str; COUNT] = ["", "Hardware", "Tools", "Clipboard & Files", "Colors", "Settings", "Calls", "Flow", "Search", "Terminal", "Converter", "Weather", "AI usage", "Music", "Downloads", "Phone", "Toolbox", "Salat times", "Cleanup", "Desks", "Audio", "Gaming"];
+    pub const GLYPHS: [&str; COUNT] = ["\u{E80F}", "\u{E7F4}", "\u{E90F}", "\u{E8C8}", "\u{E790}", "\u{E713}", "\u{E717}", "\u{E821}", "\u{E721}", "\u{E756}", "\u{E8AB}", "\u{E706}", "\u{E9D9}", "\u{E8D6}", "\u{E896}", "\u{E8EA}", "\u{EC7A}", "\u{E708}", "\u{E75C}", "\u{E8A9}", "\u{E9E9}", "\u{E7FC}"];
+    pub const DEFAULT_ORDER: [usize; COUNT] = [0, MUSIC, AUDIO, 7, DESKS, 8, 15, 6, HARDWARE, GAMING, 12, 11, 17, 2, 9, 10, 14, 16, 18, 3, 4, 5];
 
     /// The saved order made whole: every page once, unknown numbers dropped, new pages in their default place.
     pub fn order(saved: &[i32]) -> Vec<usize> {
@@ -185,6 +186,20 @@ pub trait Page {
 #[cfg(test)]
 mod tests {
     use super::pages::*;
+
+    #[test]
+    fn gaming_follows_hardware_in_existing_and_new_profiles() {
+        for saved in [&[][..], &[0, MUSIC as i32, 5, 1, 2, 8][..]] {
+            let pages = order(saved);
+            let h = pages.iter().position(|&p| p == HARDWARE).unwrap();
+            assert_eq!(pages[h + 1], GAMING);
+        }
+        // A complete saved order is authoritative, including a moved Gaming page.
+        let mut custom = DEFAULT_ORDER.map(|p| p as i32);
+        let g = custom.iter().position(|&p| p == GAMING as i32).unwrap();
+        custom.swap(1, g);
+        assert_eq!(order(&custom), custom.map(|p| p as usize));
+    }
 
     #[test]
     fn a_saved_order_is_made_whole() {

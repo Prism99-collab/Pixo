@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.8.0] — 2026-12-30
+
+### Your games, one click from the notch
+
+Open **Gaming** right after Hardware. Pin a favorite, hit **Play**, then come back after the match. **Recap** shows how long you played and, when frame data is available, your average FPS and 1% lows.
+
+- **Missing a game?** Drop its folder onto Gaming, scan a library on another drive, or choose **+** to add a shortcut.
+- **Play on your terms.** Set volume, quiet notifications, choose an FPS overlay and add a break reminder for each game.
+- **Dig into a session.** Browse performance charts and compare recent runs. Steam achievements and local Playnite SuccessStory records are available for supported games. League of Legends players can opt in to K/D/A tracking. Valorant shows playtime and available performance data.
+
+### See what your CPU is doing
+
+In **Hardware → CPU**, each logical processor has a tiny piston. Open a demanding app and watch the busy threads rise. The pistons settle when the readings do, and smaller charts switch to a compact view.
+
+### A few details you’ll feel
+
+- **Flow** handles Discord messages more reliably when Windows reuses a notification. You’ll see fewer duplicate conversations and clearer reply targets.
+- **Music** shows the time under your pointer before you seek.
+- **Tools** has a minute marker that follows the wheel. **Cleanup** has a clearer gauge for RAM and disk usage.
+- The quick menu opens and closes more smoothly. File stacks fan out, equalizer faders respond to your touch, and progress bars follow transfers in smaller steps.
+
 ## [3.7.3] — 2026-12-29
 
 Spin the mouse wheel over the bottom icons, then reverse direction. The page and its marker now turn back together, even if the last slide is still moving.

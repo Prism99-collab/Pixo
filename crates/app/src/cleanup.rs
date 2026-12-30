@@ -825,13 +825,19 @@ impl CleanupPage {
             rect(center.x - 57., center.y - 50., 114., 106.),
             Paint::glow(hue.a(0.115)),
         );
-        let v = ui
-            .spring_with(id("clean.usage"), pct, 0.32, 1.)
-            .clamp(0., 100.);
+        let v = ui.spring_fine(id(if disk { "clean.disk" } else { "clean.usage" }), pct / 100., 0.30, 1.).clamp(0., 1.) * 100.;
         let pen = Stroke::round(4.);
-        ui.cv.arc(center, 43., 130., 280., th.ink.a(0.10), &pen);
-        if v > 0.1 {
-            ui.cv.arc(center, 43., 130., 2.8 * v, hue, &pen);
+        ui.cv.arc(center, 43., 220., 280., th.ink.a(0.10), &pen);
+        for tick in 0..=10 {
+            let angle = 220. + tick as f32 * 28.;
+            let from = if tick % 5 == 0 { 33. } else { 35. };
+            let tone = if tick as f32 * 10. <= v { hue.a(0.65) } else { th.ink.a(0.16) };
+            ui.cv.line(pixo_kit::motion::dial_point(center, from, angle),
+                pixo_kit::motion::dial_point(center, 37., angle), tone, &Stroke::round(1.));
+        }
+        if used.is_some() && v > 0.1 {
+            ui.cv.arc(center, 43., 220., 2.8 * v, hue, &pen);
+            pixo_kit::motion::dial_tip(ui, center, 43., 220. + 2.8 * v, hue, th.top);
         }
         let slot = |y, h| rect(r.x, r.y + y, r.w, h);
         ui.cv.text(

@@ -5,6 +5,7 @@
 //! (the window lets clicks through while closed, so Windows sends it no mouse messages then).
 
 mod desk_keys;
+mod gaming;
 mod hit;
 mod search_keys;
 mod visibility;
@@ -297,6 +298,7 @@ pub struct Notch {
     device_feedback: crate::device_feedback::DeviceFeedback,
     health: crate::health::Health,
     game: crate::game::Tracker,
+    gaming: gaming::Bridge,
     budget: crate::budget::Budget,
     updates: crate::updates::Updates,
     transfers: Option<crate::transfer::Registration>,
@@ -322,6 +324,7 @@ impl Notch {
         search.sources(clipboard.history(), clipboard.shelf());
         let chat=search.chat.clone();
         let launcher_index = search.launcher_index.clone();
+        let gaming = gaming::Bridge::attach(&mut view,launcher_index.clone());
         chat.borrow_mut().web_link=services.web_link.clone();
         view.set_page(pixo_kit::pages::SEARCH,Box::new(search));
         view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
@@ -434,6 +437,7 @@ impl Notch {
             updates: Default::default(),
             health,
             game: Default::default(),
+            gaming,
             grab,
             transfers: crate::transfer::Registration::new(hwnd, waker()).map_err(|e|log!("drop registration: {e}")).ok(),
             alerts,
@@ -524,7 +528,7 @@ impl Notch {
 
     /// The services' state changed: the notch shows the new values, and rests in the mode they call for.
     fn sync_alerts(&mut self) {
-        let quiet = self.fullscreen || self.view.game.is_some();
+        let quiet = self.fullscreen || self.view.game.is_some() || self.gaming.quiet;
         pixo_sound::set_hushed(self.session_locked || quiet || self.services.focus.is_on());
         let Some(alerts) = &mut self.alerts else { return };
         let visible = self.view.notice.as_ref().and_then(|n| n.toast);
@@ -532,7 +536,7 @@ impl Notch {
             Some(crate::device_feedback::Action::Reply(id)) if pixo_notify::discord::is_row(id)=>Some(id.as_str()),
             _=>None,
         });
-        if alerts.drain(self.services.focus.is_on(), quiet, self.view.mode == Mode::Expanded, self.view.settings.notification_alerts && !self.session_locked, visible, discord) {
+        if alerts.drain(self.services.focus.is_on() || self.gaming.quiet, quiet, self.view.mode == Mode::Expanded, self.view.settings.notification_alerts && !self.session_locked, visible, discord) {
             self.view.notice = None;
             self.dirty = true;
         }
@@ -636,6 +640,9 @@ impl Notch {
             self.dirty = true;
         }
         self.view.background();
+        if self.gaming.redraw.swap(false, Ordering::AcqRel) && self.view.page == pixo_kit::pages::GAMING && self.view.mode == Mode::Expanded {
+            self.dirty = true;
+        }
         let finished = self.grab.take_finished();
         let viewing_downloads = self.view.mode == Mode::Expanded && self.view.page == pixo_kit::pages::DOWNLOADS;
         if viewing_downloads && self.view.settings.notch_face && self.view.shown
@@ -800,6 +807,7 @@ impl Notch {
     }
 
     fn show(&mut self, on: bool) {
+        let on = on && !(self.gaming.hide && self.view.mode.is_base());
         let changed = self.view.shown != on;
         if changed {
             self.view.shown = on;
@@ -957,15 +965,15 @@ impl Notch {
                 if !matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | CLASS) {
                     let s = &self.screen;
                     full = visibility::fullscreen(fg, r, s);
-                    if self.view.settings.game_stats && !self.session_locked {
+                    if !self.session_locked && (self.view.settings.game_stats || self.view.settings.gaming_history || pixo_page_gaming::has_profiles()) {
                         let w = (r.right.min(s.right) - r.left.max(s.left)).max(0) as f64;
                         let h = (r.bottom.min(s.bottom) - r.top.max(s.top)).max(0) as f64;
                         let area = ((s.right-s.left) as f64 * (s.bottom-s.top) as f64).max(1.);
                         let share = w*h/area;
-                        if share >= 0.6 {
+                        if share > 0. {
                             let mut pid = 0;
                             GetWindowThreadProcessId(fg, Some(&mut pid));
-                            candidate = Some((pid, full || share >= 0.98));
+                            candidate = Some((pid, full || share >= 0.98, share >= 0.6));
                         }
                     }
                     let cx = (self.bounds.left + self.bounds.right) / 2;
@@ -982,6 +990,7 @@ impl Notch {
         self.over_top = over;
         self.fullscreen = full;
         self.update_game();
+        self.sync_gaming();
         // A settings change, minimization or shell restart need not change
         // the foreground rectangle. Reconcile even when its geometry matches.
         self.show(visibility::wanted(self.view.mode, self.view.game.is_some(), full, self.view.settings.hide_in_fullscreen));
@@ -1323,6 +1332,7 @@ impl Notch {
                         self.bind_shortcuts();
                         if locked {
                             self.game.suspend();
+                            self.sync_gaming();
                             self.game.foreground(None, self.now(), &self.services.hw, &self.view.settings);
                             self.update_game();
                             self.sync_monitor();
@@ -1345,6 +1355,8 @@ impl Notch {
                     self.closed_hit = None;
                     self.pass_input();
                     self.cancel_press();
+                    self.game.suspend();
+                    self.sync_gaming();
                     self.services.hw.set_suspended(true);
                 }
                 WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) => {
@@ -1648,7 +1660,7 @@ impl Notch {
             });
             if !decision.is_pop() {return;}
         }
-        if self.view.game.is_some() || self.view.notice.is_some()
+        if self.gaming.quiet || self.view.game.is_some() || self.view.notice.is_some()
             || self.fullscreen || self.services.focus.is_on() || !self.view.shown {return;}
         let (duration,default_action) = kind.presentation(&self.view.settings);
         let action=target.or(default_action);

@@ -84,7 +84,11 @@ pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, s
         ui.cv.fill_oval(r.place(side, side, 0.5, 0.5), secondary(th).a(hover * 0.13));
     }
     let (bounds, size) = icon_box(r, glyph, size);
-    ui.cv.text(glyph, bounds, &TextStyle::icon(size, color));
+    let amount = if ui.st.reduce_motion { 0. } else { (hover / 0.6).min(1.) };
+    let (angle, dx, dy) = crate::motion::glyph_pose(glyph, amount);
+    if angle != 0. { ui.cv.push_rotate(angle, bounds.center()); }
+    ui.cv.text(glyph, bounds.offset(dx, dy), &TextStyle::icon(size, color));
+    if angle != 0. { ui.cv.pop(); }
     ui.pop();
     resp
 }
@@ -121,7 +125,8 @@ pub fn switch(ui: &mut Ui, th: &Theme, id: Id, r: Rect, on: bool) -> bool {
             stop(1., hue.a(0.17 + t * 0.28 + hover * 0.08)),
         ]));
         let knob = th.ink.a(0.72).mix(tint.mix(Color::WHITE, 0.34), t);
-        ui.cv.fill_rrect(rect(b.x + 2. + 18. * t, b.y + 2., 14., 14.), 7., knob);
+        let stretch = 2.5 * (4. * t * (1. - t));
+        ui.cv.fill_rrect(rect(b.x + 2. + (18. - stretch) * t, b.y + 2., 14. + stretch, 14.), 7., knob);
         return resp.clicked;
     }
     let b = r.place(36.0, 21.0, 0.5, 0.5);
@@ -139,7 +144,8 @@ pub fn switch(ui: &mut Ui, th: &Theme, id: Id, r: Rect, on: bool) -> bool {
     }
     let knob = Color::WHITE.mix(th.knob_on, fill);
     // held: the knob widens a touch toward where it will go
-    let wide = ui.fade(mix(id, 3), resp.held, 0.08) * 3.0;
+    let travel = x.clamp(0., 1.);
+    let wide = (ui.fade(mix(id, 3), resp.held, 0.08) * 3.0).max(9. * travel * (1. - travel));
     // Anchor the stretched knob to its moving centre, including a rapid reversal.
     let kx = b.x + 2.0 + (15.0 - wide) * x.clamp(0., 1.);
     ui.cv.fill_rrect(rect(kx, b.y + 2.0, 17.0 + wide, 17.0), 8.5, knob);

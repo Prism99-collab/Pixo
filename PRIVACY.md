@@ -8,6 +8,7 @@ Pixo 3 stores your profile in `%APPDATA%\Pixo3`. The first time you open it, Pix
 
 - **Audio** processes local files on your PC. When you start Live, Pixo processes the mix of every app on the playback device you select. Live does not use the microphone, save the stream or upload it.
 - **Home, Hardware and Music** read system status, active media, audio devices and available sensor data. Optional battery helpers can query supported wireless receivers.
+- **Gaming** reads local game libraries, shortcuts and folders you select. Game profiles, time in focus and performance reports stay on your PC. Optional League of Legends tracking reads match events from the local game client. Pixo can also read local Steam achievement data and Playnite SuccessStory records. Clearing a recap leaves game saves and platform achievements alone.
 - **Desks** saves layout names, app paths, window classes, display positions and window sizes in your local profile.
 - **Search and Flow** can use file names, recent activity, app and window titles, notification text and information exposed through Windows accessibility. A reply goes through the destination app. Check the recipient and draft before sending.
 - **Calls → Discord** reads room names, participants and chat controls through Windows accessibility. With the room open, Pixo can check the colored edges of visible call tiles for speaking activity. The Chat tab can show visible messages and small previews sampled from uncovered Discord attachments. These previews stay in memory on your PC. Replies go through the Discord desktop app when you send them. Check the destination above the tabs before pressing Enter.
@@ -42,6 +43,7 @@ The table lists the services used by each feature and the information they can r
 
 | Service | When | What it receives |
 | --- | --- | --- |
+| Steam Store and Steam Web API | Looking up game details or artwork, or choosing online library or achievement lookup | A game title or app ID. Online library and achievement requests also send your Steam ID and one-time Web API key to Steam. Pixo does not save the key. |
 | Google Gemini, Groq, OpenRouter | AI chat, voice and pictures, with your own key | Your request and what goes with it (see above) |
 | Bing, DuckDuckGo, Brave Search, Google News, Google Translate | AI searches, news and translations | The search words or the text to translate |
 | Web pages the assistant reads | When it looks something up for you | An ordinary page request |

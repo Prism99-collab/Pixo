@@ -512,7 +512,10 @@ impl Page for ColorsPage {
                 }
                 Some(colors) => {
                     for (j, c) in colors.iter().enumerate() {
-                        let p = pt(tile.cx() + (j as f32 - 1.5) * 10., tile.cy() - 1.);
+                        // Fan out the painted samples without shifting the hit target.
+                        let spread = ((k - 1.) * 20.).clamp(0., 1.);
+                        let offset = j as f32 - 1.5;
+                        let p = pt(tile.cx() + offset * (10. + spread * 2.), tile.cy() - 1. - (2.25 - offset * offset) * spread);
                         ui.cv.fill_circle(p, 6.5, rgb(0x11111a));
                         ui.cv.fill_circle(p, 5.75, Color::parse(c).unwrap_or(Color::WHITE));
                     }

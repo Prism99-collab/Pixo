@@ -894,6 +894,10 @@ impl Page for SalatPage {
                 accent.a(0.9),
                 &Stroke::round(2.),
             );
+            // The prayer marker rides the existing time arc, independent of the hands.
+            let marker = pixo_kit::motion::dial_point(pt(x + 88., y + 84.), 52., 360. * fraction);
+            ui.cv.fill_circle(marker, 2.9, accent);
+            ui.cv.fill_circle(marker, 1.35, th.top);
             ui.cv.text(
                 &format!(
                     "{}  ·  {}",

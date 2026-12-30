@@ -96,7 +96,14 @@ pub fn device_rings(ui: &mut Ui, th: &Theme, at: Point, room: f32, devices: &[De
         let c = pt(x + SIZE / 2.0, at.y);
         let low = live && level < 0.2 && !d.charging;
         let mut w = SIZE;
-        ring(ui, th, c, (SIZE - STROKE) / 2.0, STROKE, if d.level.is_some() { level } else { 0.0 }, color);
+        let charge = mix(id("home.battery.charge"), mix(id(&d.name), i as u64));
+        let shown_level = if d.level.is_some() {
+            ui.spring_fine(charge, level, 0.21, 1.).clamp(0., 1.)
+        } else {
+            ui.spring_snap(charge, 0.);
+            0.
+        };
+        ring(ui, th, c, (SIZE - STROKE) / 2.0, STROKE, shown_level, color);
         ui.cv.text(kind_glyph(d.kind), rect(x, at.y - SIZE / 2.0, SIZE, SIZE), &TextStyle::icon(8.5, if live { th.ink } else { th.dim }));
         if live && d.charging {
             // a small bolt on the ring's corner, breathing while it charges

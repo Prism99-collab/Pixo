@@ -574,7 +574,7 @@ impl NotificationCenter {
     /// A queued toast can be replaced, removed, muted or read before it reaches the screen.
     pub fn may_show_unread(&mut self, now:u64)->bool {
         self.rules.alerts && self.app_mode("Discord")==AppMode::Show && !self.muted_now("Discord","discord",now)
-            && self.gated(false).is_none() && self.gate.call_app.is_none()
+            && self.gated(false).is_none() && self.gate.call_app.as_deref() != Some("discord")
             && (!self.rules.skip_in_front
                 || !self.front.as_ref().is_some_and(|f| apps_match("Discord","",stem(&f.exe),&f.name))
                 || crate::discord::viewing_server())
@@ -919,13 +919,16 @@ impl NotificationCenter {
             }
             // A progress notification that now requires user action is news.
             if let Some(added) = words.strip_prefix(old.as_str()).filter(|_| !new_action) {
-                // the same text, longer: a chat's next message (the new part is the news), else just a rewrite
-                let added = text::clean(added);
-                if kind != Kind::Message || added.is_empty() {
+                // Only split a transcript at the separator used by title_body.
+                // A replacement message can start with the entire previous one.
+                if kind != Kind::Message || added.trim().is_empty() {
                     return HistoryOnly(Reason::Rewrite);
                 }
-                shown_body = added;
-            } else if !new_action && old.starts_with(words.as_str()) {
+                if let Some(next) = added.strip_prefix(" · ") {
+                    shown_body = text::clean(next);
+                }
+            } else if !new_action && old.strip_prefix(&words).is_some_and(|rest|
+                kind != Kind::Message || body.trim().is_empty() || rest.starts_with(" · ")) {
                 return Drop(Reason::Rewrite);
             }
         } else if kind != Kind::Message && kind != Kind::Call {
@@ -1432,6 +1435,29 @@ mod tests {
         let p = pop(one(&mut c, 14, next.clone()));
         assert_eq!((p.kind, p.update, p.body.as_str(), p.sender.as_str()), (Kind::Message, true, "are you there?", "Sam"));
         assert_eq!(one(&mut c, 16, next), Drop(Reason::Unchanged));
+    }
+
+    #[test]
+    fn a_reused_chat_card_can_receive_longer_and_shorter_replies() {
+        let mut c = started();
+        for (s, body) in [(10, "Hi"), (12, "Hi there"), (14, "Hi th")] {
+            let p = pop(one(&mut c, s, toast(3, "Discord", 10, "Sam", body)));
+            assert_eq!(p.body, body);
+            assert!(c.still_showable(&p, at(s).mono_ms));
+        }
+        let mut transcript = toast(3, "Discord", 10, "Sam", "Hi th");
+        transcript.texts.push("Meet at six?".into());
+        assert_eq!(pop(one(&mut c, 16, transcript)).body, "Meet at six?");
+        assert_eq!(one(&mut c, 17, toast(3, "Discord", 10, "Sam", "Hi th")), Drop(Reason::Rewrite));
+    }
+
+    #[test]
+    fn discord_badges_follow_same_app_call_rules() {
+        let mut c = started();
+        c.set_call_app(Some("teams".into()));
+        assert!(c.may_show_unread(1000));
+        c.set_call_app(Some("discord".into()));
+        assert!(!c.may_show_unread(1001));
     }
 
     #[test]

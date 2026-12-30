@@ -12,7 +12,7 @@
 
 use crate::{from_wide, wide};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -112,7 +112,7 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
     }
     let head = f.head.load(Relaxed);
     f.times[(head % RING) as usize].store(h.TimeStamp, Relaxed);
-    f.head.store(head.wrapping_add(1), Relaxed);
+    f.head.store(head.wrapping_add(1), Release);
     if let Some(hook) = &f.hook {
         hook(h.TimeStamp);
     }
@@ -194,7 +194,7 @@ impl FpsService {
     pub fn read(&self) -> Option<f64> {
         self.session?;
         let f = &self.frames;
-        Some(rate(f.head.load(Relaxed), |i| f.times[(i % RING) as usize].load(Relaxed), ticks(), ticks_per_second()))
+        Some(rate(f.head.load(Acquire), |i| f.times[(i % RING) as usize].load(Relaxed), ticks(), ticks_per_second()))
     }
 
     /// Stops the trace; its thread is gone when this returns.
@@ -350,12 +350,12 @@ fn join_group(account_sid: &str) -> bool {
 
 // ───────────── the block shared with the helper ─────────────
 
-// magic, target pid (-1 = quit), heartbeat, head, helper pid, then the frame times
+// magic, target pid (-1 = quit), heartbeat, head, acknowledged pid, then the frame times
 const MAGIC: i32 = 0x4E46_504E;
 const OFF_TARGET: usize = 4;
 const OFF_BEAT: usize = 8;
 const OFF_HEAD: usize = 16;
-const OFF_HELPER: usize = 20;
+const OFF_COUNTING: usize = 20;
 const OFF_TIMES: usize = 24;
 const BLOCK_SIZE: usize = OFF_TIMES + RING as usize * 8;
 
@@ -420,6 +420,45 @@ fn block_name(sid: &str) -> String {
     let mut session = 0u32;
     unsafe { _ = ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
     format!("Local\\PixoFps-{session}-{sid}")
+}
+
+/// A separate cursor over the same timestamps as the live overlay. Construct
+/// one on each focus gain so queued, pre-focus and parked frames are ignored.
+pub struct FrameCursor {
+    next: u32,
+    since: i64,
+    previous: Option<i64>,
+}
+
+impl Default for FrameCursor {
+    fn default() -> Self {
+        Self { next: 0, since: ticks(), previous: None }
+    }
+}
+
+impl FrameCursor {
+    fn drain(&mut self, head: u32, stamp: impl Fn(u32) -> i64, freq: i64, mut visit: impl FnMut(f64)) {
+        if head < self.next || head - self.next > RING {
+            // Trace restart or ring overrun. Never count lost frames as a hitch.
+            self.previous = None;
+            self.next = head.saturating_sub(RING);
+        }
+        for i in self.next..head {
+            let t = stamp(i);
+            if t < self.since || self.previous.is_some_and(|prev| t <= prev) {
+                continue;
+            }
+            if let Some(prev) = self.previous {
+                let gap = t - prev;
+                // Same silence threshold as the overlay. Don't include sleep or paused menus.
+                if gap <= 2 * freq {
+                    visit(gap as f64 / freq as f64);
+                }
+            }
+            self.previous = Some(t);
+        }
+        self.next = head;
+    }
 }
 
 /// A game's frame rate, from whichever reader this session has: this process when the account may trace, else
@@ -528,7 +567,24 @@ impl FrameCounter {
         }
         let b = self.block.as_ref().filter(|b| b.alive())?;
         // (the helper's times are this PC's performance counter too)
-        Some(rate(b.int(OFF_HEAD).load(Relaxed).max(0) as u32, |i| b.time(i).load(Relaxed), ticks(), ticks_per_second()))
+        Some(rate(b.int(OFF_HEAD).load(Acquire).max(0) as u32, |i| b.time(i).load(Relaxed), ticks(), ticks_per_second()))
+    }
+
+    /// Visit elapsed seconds between successive presents, once per interval.
+    /// Called on the existing reader thread, never in the ETW callback.
+    pub fn intervals(&self, cursor: &mut FrameCursor, visit: impl FnMut(f64)) {
+        let freq = ticks_per_second();
+        if self.remote {
+            // Wait for the helper to retire the previous PID and clear its
+            // ring. A slow process switch must not mix two session summaries.
+            if let Some(b) = self.block.as_ref().filter(|b| b.alive()
+                && b.int(OFF_COUNTING).load(Acquire) == b.int(OFF_TARGET).load(Relaxed)) {
+                cursor.drain(b.int(OFF_HEAD).load(Acquire).max(0) as u32, |i| b.time(i).load(Relaxed), freq, visit);
+            }
+        } else if self.local.session.is_some() {
+            let f = &self.local.frames;
+            cursor.drain(f.head.load(Acquire), |i| f.times[(i % RING) as usize].load(Relaxed), freq, visit);
+        }
     }
 
     pub fn stop(&mut self) {
@@ -566,12 +622,12 @@ pub fn run_helper(args: &[String]) -> i32 {
     if block.int(0).load(Relaxed) != MAGIC {
         return 3;
     }
-    block.int(OFF_HELPER).store(std::process::id() as i32, Relaxed);
+    block.int(OFF_COUNTING).store(0, Release);
     let out = block.clone();
     let mut fps = FpsService::with_hook(Some(Box::new(move |stamp| {
         let head = out.int(OFF_HEAD).load(Relaxed).max(0);
         out.time(head as u32).store(stamp, Relaxed);
-        out.int(OFF_HEAD).store(head.wrapping_add(1).max(0), Relaxed);
+        out.int(OFF_HEAD).store(head.wrapping_add(1).max(0), Release);
     })));
     let now = || unsafe { GetTickCount64() } as i64;
     let (mut current, mut app_seen, mut app_checked) = (0i32, now(), 0i64);
@@ -583,11 +639,13 @@ pub fn run_helper(args: &[String]) -> i32 {
             break;
         }
         if target != current {
+            block.int(OFF_COUNTING).store(0, Release);
+            fps.stop();
             if target > 0 {
-                block.int(OFF_HEAD).store(0, Relaxed);
-                fps.start(target as u32);
-            } else {
-                fps.stop();
+                block.int(OFF_HEAD).store(0, Release);
+                if fps.start(target as u32) {
+                    block.int(OFF_COUNTING).store(target, Release);
+                }
             }
             current = target;
         }
@@ -611,6 +669,25 @@ pub fn run_helper(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intervals_are_unique_and_exclude_focus_gaps_and_missing_frames() {
+        let times = [1, 10, 20, 20, 18, 45, 4000, 4010];
+        let stamp = |i: u32| times[i as usize];
+        let mut cursor = FrameCursor { since: 10, ..Default::default() };
+        let mut got = vec![];
+        for head in [4, 4, 8] {
+            cursor.drain(head, stamp, 1000, |dt| got.push(dt));
+        }
+        assert_eq!(got, [0.010, 0.025, 0.010]);
+        let mut count = 0;
+        cursor.drain(RING + 15, |i| i64::from(i) * 10_000, 1_000_000, |dt| {
+            assert_eq!(dt, 0.01);
+            count += 1;
+        });
+        assert_eq!(count, RING - 1);
+        cursor.drain(2, |_| 5000, 1000, |_| panic!("crossed traces"));
+    }
 
     #[test]
     fn the_rate_is_the_real_frame_times() {
@@ -660,6 +737,28 @@ mod tests {
         assert!(!theirs.alive()); // the helper went quiet
         mine.time(RING + 3).store(77, Relaxed);
         assert_eq!(theirs.time(3).load(Relaxed), 77);
+    }
+
+    #[test]
+    fn history_waits_for_the_helpers_target_acknowledgement() {
+        let name = format!("Local\\PixoFpsHistoryTest-{}", std::process::id());
+        let mut counter = FrameCounter::new();
+        counter.block = Some(Block::open(&name, true).unwrap());
+        counter.remote = true;
+        let b = counter.block.as_ref().unwrap();
+        b.int(0).store(MAGIC, Relaxed);
+        b.long(OFF_BEAT).store(unsafe { GetTickCount64() } as i64, Relaxed);
+        b.int(OFF_TARGET).store(42, Relaxed);
+        b.int(OFF_COUNTING).store(17, Release);
+        let mut cursor = FrameCursor::default();
+        b.time(0).store(cursor.since, Relaxed);
+        b.time(1).store(cursor.since + ticks_per_second(), Relaxed);
+        b.int(OFF_HEAD).store(2, Release);
+        counter.intervals(&mut cursor, |_| panic!("stale PID"));
+        b.int(OFF_COUNTING).store(42, Release);
+        let mut received = vec![];
+        counter.intervals(&mut cursor, |dt| received.push(dt));
+        assert_eq!(received, [1.]);
     }
 
     #[test]

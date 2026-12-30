@@ -3,6 +3,7 @@ use super::*;
 pub enum Sample {
     Idle,
     Busy,
+    Threads,
     Unavailable,
 }
 
@@ -25,6 +26,13 @@ pub(super) fn make(which: Sample) -> (Snapshot, Chip, Vec<StrainEvent>) {
         chip.cpu = chip.cpu_short.clone();
         chip.threads = 8;
         chip.cores = 4;
+        if matches!(which, Sample::Threads) {
+            chip.cores = 8;
+            chip.threads = 16;
+            s.cores = vec![18., 53., 31., 77., 43., 22., 58., 94., 62., 21., 33., 69., 41., 12., 52., 26.];
+            s.cpu = Some(s.cores.iter().sum::<f32>() / s.cores.len() as f32);
+            s.cpu_mhz = Some(3820.);
+        }
         s.net = pixo_hw::Net {
             ready: true,
             online: true,

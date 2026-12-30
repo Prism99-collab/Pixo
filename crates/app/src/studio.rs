@@ -6,7 +6,7 @@ mod route;
 use pixo_audio::{Audio, Snapshot};
 use pixo_core::settings::{AudioFx, Settings};
 use pixo_kit::{capsule, slider, tab_segment, Cmd, Cx, MenuItem, Page, SliderLook, Theme, Tone};
-use pixo_ui::{id, mix, pt, rect, rgb, Color, Cursor, Ease, Paint, Rect, Ui};
+use pixo_ui::{id, mix, rect, rgb, Color, Cursor, Ease, Paint, Rect, Ui};
 use route::{Session, DONE, FAILED, LIVE, READY};
 use std::{
     path::PathBuf,
@@ -553,8 +553,15 @@ impl Studio {
                 Ease::OutCubic,
             );
             let y = center - v * 2.5;
-            if hit.hovered || hit.held {
-                ui.cv.fill_rrect(cell, 7., c.a(0.09));
+            let touch = ui.feedback(mix(k, 4), &hit, 0.7);
+            if touch > 0.01 {
+                ui.cv.fill_rrect(cell, 7., c.a(0.10 * touch));
+                for step in [-2., -1., 1., 2.] {
+                    let tick = center + step * 15.;
+                    for dx in [-10., 6.] {
+                        ui.cv.fill_rect(rect(x + dx, tick - 0.5, 4., 1.), c.a(touch * 0.60));
+                    }
+                }
             }
             ui.cv
                 .fill_rrect(rect(x - 2., center - 30., 4., 60.), 2., th.ink.a(0.13));
@@ -562,8 +569,10 @@ impl Studio {
                 .fill_rect(rect(x - 7., center - 0.5, 14., 1.), th.ink.a(0.24));
             ui.cv
                 .fill_rrect(rect(x - 2., center.min(y), 4., (center - y).abs()), 2., c);
-            ui.cv.fill_circle(pt(x, y), 7., c.a(0.15));
-            ui.cv.fill_rrect(rect(x - 7., y - 3., 14., 6.), 3., c);
+            let w = 7. + touch * 1.6;
+            ui.cv.fill_rrect(rect(x - w, y - 2., w * 2., 7.), 2., th.top.a(0.75));
+            ui.cv.fill_rrect(rect(x - w, y - 3., w * 2., 6.), 2., c);
+            ui.cv.fill_rect(rect(x - w + 2., y - 0.5, w * 2. - 4., 1.), th.top.a(0.63));
             let txt = if *value == 0 {
                 "0".into()
             } else {

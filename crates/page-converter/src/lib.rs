@@ -289,7 +289,7 @@ impl ConverterPage {
         ui.tip(&resp, swap, &t("Swap"));
         if resp.clicked {
             if !ui.st.reduce_motion {
-                ui.tween_restart(id("cv.swap.spin"), -180.);
+                ui.tween_restart(id("cv.swap.spin"), turn - 180.);
                 ui.animate();
             }
             self.state.pick(0, &pair[1]);

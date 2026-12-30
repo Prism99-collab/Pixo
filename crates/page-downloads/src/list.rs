@@ -710,11 +710,11 @@ impl DownloadsPage {
 
     pub(super) fn track(ui: &mut Ui, th: &Theme, track: Rect, j: &Job, color: Color) {
         ui.cv.fill_rrect(track, track.h / 2., th.track);
-        let (x, w) = if let Some(p) = progress(j) {
-            let key = mix(id("dl.progress"), j.id);
-            let value = ui.tween(key, p, 0.15, pixo_ui::Ease::OutCubic).min(p);
-            (track.x, value * track.w)
-        } else {
+        if let Some(p) = progress(j) {
+            pixo_kit::motion::transfer(ui, mix(id("dl.progress"), j.id), track, p, color.mix(th.accent, 0.12));
+            return;
+        }
+        let (x, w) = {
             let pos = if ui.st.reduce_motion {
                 0.5
             } else {

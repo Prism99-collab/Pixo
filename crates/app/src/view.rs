@@ -261,7 +261,7 @@ impl View {
     pub fn drop_destination(&self) -> Option<usize> {
         if self.update_sheet.is_some() || !self.shown || self.settings.locked || self.mode == Mode::Game { return None; }
         if self.mode == Mode::Expanded && !self.launcher
-            && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD | pages::AUDIO)
+            && matches!(self.page, pages::TOOLBOX | pages::PHONE | pages::FLOW | pages::CLIPBOARD | pages::AUDIO | pages::GAMING)
         {
             return self.order.contains(&self.page).then_some(self.page);
         }
@@ -505,6 +505,7 @@ impl View {
     pub fn prepare_alert_page(&mut self, page:usize) -> bool {
         if !self.order.contains(&page) || !self.mode.is_base() { return false; }
         self.snap_page(page);
+        if page == pages::GAMING { self.pages[page].open_section("report", &self.settings); }
         true
     }
 
@@ -1072,7 +1073,7 @@ impl View {
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
                 let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
                 self.face.interact(ui,&hit);
-                let hat=crate::outfit::current(&self.settings.face_outfit,now.month,now.day);
+                let hat=if self.page == pages::GAMING { "gaming" } else { crate::outfit::current(&self.settings.face_outfit,now.month,now.day) };
                 let current = &self.pages[self.page];
                 self.face.file_search(self.page == pages::SEARCH && current.file_search_pending(), ui.st.time);
                 let playing = self.page == pages::MUSIC && self.settings.animated_visualizer

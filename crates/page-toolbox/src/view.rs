@@ -33,6 +33,10 @@ fn tint(th: &pixo_kit::Theme, kind: Kind) -> pixo_ui::Color {
 fn file_stack(ui: &mut Ui, th: &pixo_kit::Theme, box_: Rect) {
     let center = box_.center();
     let k = (box_.h / 82.).min(1.);
+    let hovered = ui.contains_mouse(box_);
+    let fan = if ui.st.reduce_motion { 0. } else {
+        ui.spring_fine_from(id("tb.fan"), 0., hovered as u8 as f32, 0.26, 0.9)
+    };
     ui.push_zoom(k, center);
     for (dx, dy, kind, glyph) in [
         (12., -10., Kind::Video, "\u{E714}"),
@@ -40,7 +44,8 @@ fn file_stack(ui: &mut Ui, th: &pixo_kit::Theme, box_: Rect) {
         (0., 9., Kind::Image, "\u{EB9F}"),
     ] {
         let color = tint(th, kind);
-        let r = rect(center.x + dx - 22., center.y + dy - 25., 44., 50.);
+        let r = rect(center.x + dx - 22., center.y + dy - 25. - fan * if dx == 0. { 4. } else { 1. }, 44., 50.);
+        if fan > 0. { ui.cv.push_rotate(dx * 0.85 * fan, pixo_ui::pt(center.x, center.y + 22.)); }
         fill_shape(ui, th, r, th.radius(9.), th.top);
         fill_shape(
             ui,
@@ -55,6 +60,7 @@ fn file_stack(ui: &mut Ui, th: &pixo_kit::Theme, box_: Rect) {
         stroke_shape(ui, th, r.inset(0.5), th.radius(9.), color.a(0.75), 1.);
         ui.cv
             .text(glyph, r, &TextStyle::icon(19., color.mix(th.ink, 0.48)));
+        if fan > 0. { ui.cv.pop(); }
     }
     ui.pop();
 }
@@ -458,15 +464,7 @@ impl ToolboxPage {
             };
             if let Some(f) = fraction {
                 text.push_str(&format!("  {:.0}%", f * 100.));
-                ui.cv.fill_rect(
-                    rect(
-                        r.x + 10.,
-                        r.bottom() - 2.,
-                        (r.w - 20.) * f.clamp(0., 1.) as f32,
-                        2.,
-                    ),
-                    th.accent,
-                );
+                pixo_kit::motion::transfer(ui, id("tb.work"), rect(r.x+10., r.bottom()-2., r.w-20., 2.), f as f32, th.accent);
             } else if !ui.st.reduce_motion {
                 let p = ((ui.st.time * 2.).sin() as f32 + 1.) * 0.5;
                 ui.cv.fill_rect(

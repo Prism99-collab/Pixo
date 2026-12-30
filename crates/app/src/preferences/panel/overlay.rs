@@ -61,6 +61,7 @@ impl Form<'_, '_, '_> {
             .filter(|(label, short, _)| self.visible(FPS_PAGE, label) || self.visible(FPS_PAGE, short))
             .collect();
         if !(master || scale || colors.contains(&true) || !selected.is_empty()) {
+            self.game_tracking(s);
             return;
         }
 
@@ -139,6 +140,16 @@ impl Form<'_, '_, '_> {
         fill_shape(self.ui, self.th, body, size.h / 2., &self.th.body);
         overlay.draw(self.ui, body, s, self.th);
         self.ui.pop();
+        self.game_tracking(s);
+    }
+
+    fn game_tracking(&mut self, s:&mut Settings) {
+        if self.visible(FPS_PAGE, "Record play sessions") {
+            self.toggle("Record play sessions", "Save game performance history on this PC", &mut s.gaming_history);
+        }
+        if self.visible(FPS_PAGE, "After-game summary") {
+            self.toggle("After-game summary", "Show a short report after you exit a recorded game", &mut s.gaming_reports);
+        }
     }
 
     pub(super) fn theme_colors(&mut self, s: &mut Settings) {

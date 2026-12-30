@@ -204,16 +204,15 @@ impl Dashboard {
                 changed = true;
             }
             let active = self.day == Some(i) || hovered;
-            let ink = if active || self.day.is_none() && i == 6 {
-                c
-            } else {
-                th.ink.a(0.38)
-            };
-            if active {
-                ui.cv.fill_rrect(rr, 6., c.a(0.11));
+            let light = ui.fade(pixo_ui::mix(key, 1), active, 0.13);
+            let ink = if self.day.is_none() && i == 6 { c } else { th.ink.a(0.38).mix(c, light) };
+            if light > 0.01 {
+                ui.cv.fill_rrect(rr, 6., c.a(0.11 * light));
             }
-            let h = day.total as f32 / max as f32 * 19.;
-            let bar = rect(rr.cx() - 4.5, rr.y + 22. - h.max(2.), 9., h.max(2.));
+            let target = day.total as f32 / max as f32;
+            let h = ui.spring_fine(pixo_ui::mix(key, 2), target, 0.24, 1.) * 19.;
+            let width = 9. + 2. * light;
+            let bar = rect(rr.cx() - width * 0.5, rr.y + 22. - h.max(2.), width, h.max(2.));
             if day.total > 0 {
                 ui.cv.fill_rrect(bar, (bar.h * 0.5).min(4.5), ink);
             } else {

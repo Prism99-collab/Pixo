@@ -401,6 +401,7 @@ impl UsagePage {
                 } else {
                     0.
                 };
+                let forecast_fill = ui.tween(mix(key, id("projection")), forecast_fill.clamp(0., 1.), 0.23, pixo_ui::Ease::OutCubic);
                 let center = row.y + h * 0.5;
                 if gauge {
                     let radius = ((h - 10.) * 0.5).min((w - 91.) * 0.5).min(35.);
@@ -409,6 +410,15 @@ impl UsagePage {
                         .fill_circle(c, radius, Paint::glow(tint.a(0.11 + 0.08 * hover)));
                     // The canvas uses zero degrees at twelve o'clock.
                     ui.cv.stroke_circle(c, radius, th.track, &Stroke::new(2.5));
+                    if hover > 0.01 && radius > 20. {
+                        for tick in 0..10 {
+                            let a = tick as f32 * 36.;
+                            let major = tick % 5 == 0;
+                            ui.cv.line(pixo_kit::motion::dial_point(c, radius - 4., a),
+                                pixo_kit::motion::dial_point(c, radius - if major { 8. } else { 6. }, a),
+                                tint.a(hover * 0.70), &Stroke::round(1.));
+                        }
+                    }
                     if forecast_fill > 0. {
                         ui.cv.arc(
                             c,

@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "music-lyrics" | "music-stage" | "desk-profile" | "clip-library" | "routines" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-day" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "search-results" | "launcher" | "launcher-results" | "launcher-preview" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "timer" | "toolbox-fan" | "gaming" | "gaming-detail" | "gaming-matches" | "gaming-awards" | "gaming-recap" | "gaming-profile" | "gaming-stats" | "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "music-lyrics" | "music-stage" | "desk-profile" | "clip-library" | "routines" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "cpu" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-chats" | "flow-activity" | "flow-day" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "search-results" | "launcher" | "launcher-results" | "launcher-preview" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -29,6 +29,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         input.text = "studio".into();
     }
     if args.get(3).is_some_and(|a| a == "hover") { input.mouse_in = true; input.mouse = pt(199., 88.); }
+    if args.get(3).is_some_and(|a| a == "toolbox-fan") {
+        input.mouse_in = true;
+        input.mouse = pt(win.w * 0.5 - 155., 103.);
+    }
     // a few frames far apart: every spring and fade has landed by the last one
     // A click in a sample page uses only the demo player/radio. Step the
     // transition at display cadence after the notch has finished opening.
@@ -102,12 +106,13 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     if args.get(3).is_some_and(|s|s=="routines")&&pixo_core::paths::is_test_copy(){search.chat.borrow_mut().preview_routines();}
     view.set_page(pixo_kit::pages::SEARCH, Box::new(search));
     view.set_page(pixo_kit::pages::TOOLS, Box::new(crate::tools_page::ToolsPage::new(&view.settings)));
-    let mut hardware = pixo_page_hardware::HardwarePage::sample(pixo_page_hardware::Sample::Busy);
+    let mut hardware = pixo_page_hardware::HardwarePage::sample(if args.get(3).is_some_and(|s| s == "cpu") { pixo_page_hardware::Sample::Threads } else { pixo_page_hardware::Sample::Busy });
     use pixo_page_hardware::View as HardwareView;
     hardware.set_view(match args.get(3).map(String::as_str) {
         Some("apps" | "io") => HardwareView::Apps,
         Some("network") => HardwareView::Network,
         Some("gpu") => HardwareView::Gpu,
+        Some("cpu") => HardwareView::Cpu,
         Some("alerts") => HardwareView::Alerts,
         Some("overlay") => HardwareView::Overlay,
         _ => HardwareView::Overview,
@@ -120,6 +125,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     view.set_page(pages::HOME, Box::new(pixo_page_home::HomePage::sample(pixo_page_home::Sample::Playing)));
     view.set_page(pages::HARDWARE, Box::new(hardware));
     use pixo_page_desks::DesksPage;
+    view.set_page(pages::GAMING, Box::new(pixo_page_gaming::GamingPage::sample(args.get(3).map(String::as_str).unwrap_or(""))));
     view.set_page(pages::DESKS, Box::new(match args.get(3).map(String::as_str) {
         Some("desk-edit") => DesksPage::sample_editor(),
         Some("desk-profile") => DesksPage::sample_profile(),
@@ -151,7 +157,7 @@ fn sample_view(args: &[String]) -> Result<View, String> {
     let toolbox = match args.get(3).map(String::as_str) {
         Some("pictures") => pixo_page_toolbox::ToolboxPage::sample_files(&["Cover.png","Beach.jpg"]),
         Some("video") => pixo_page_toolbox::ToolboxPage::sample_files(&["Sunset.mov"]),
-        Some("empty") => pixo_page_toolbox::ToolboxPage::sample_empty(),
+        Some("empty" | "toolbox-fan") => pixo_page_toolbox::ToolboxPage::sample_empty(),
         Some("options") => pixo_page_toolbox::ToolboxPage::sample_options(0),
         _ => pixo_page_toolbox::ToolboxPage::sample(),
     };
@@ -195,6 +201,18 @@ fn sample_view(args: &[String]) -> Result<View, String> {
         _ => None,
     };
     Ok(view)
+}
+
+/// Export the actual page views with fictional titles, no store or account access.
+#[test]
+#[ignore = "optional local visual review"]
+fn gaming_previews(){
+    assert!(pixo_core::paths::is_test_copy());
+    pixo_ui::win::init_com();
+    let root = std::path::PathBuf::from(std::env::var_os("PIXO_DATA").unwrap());
+    for (name,mode,theme) in [("Library","gaming","neon"),("Details","gaming-detail","liquid"),("Report","gaming-stats","neon"),("Profile","gaming-profile","mono"),("Recap","gaming-recap","neon"),("Matches","gaming-matches","neon"),("Achievements","gaming-awards","liquid")]{
+        run(&[root.join(format!("{name}.png")).to_string_lossy().into_owned(),theme.into(),pages::GAMING.to_string(),mode.into()]).unwrap();
+    }
 }
 
 /// Run with an isolated PIXO_DATA directory. Timings include software drawing
@@ -291,9 +309,12 @@ fn page_layouts_and_subviews() {
     }
     // Exercise the shorter text and control boundaries at every panel scale.
     for (page, modes) in [
+        (pages::GAMING, &["gaming", "gaming-detail", "gaming-stats", "gaming-profile", "gaming-recap", "gaming-matches", "gaming-awards"][..]),
         (pages::FLOW, &["flow-chats", "flow-activity", "flow-day", "flow-projects", "flow-inbox"][..]),
         (pages::DOWNLOADS, &["download-preview", "download-error"][..]),
         (pages::AI_USAGE, &["cost", "chart"][..]),
+        (pages::HARDWARE, &["cpu"][..]),
+        (pages::TOOLBOX, &["toolbox-fan"][..]),
     ] {
         for mode in modes {
             for (key, _, _) in pixo_page_settings::shape_prefs::PANEL_SIZES {

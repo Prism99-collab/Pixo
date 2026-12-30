@@ -340,13 +340,16 @@ impl SearchPage {
             }
             let hot = ui.feedback(key, &hit, 0.66);
             let selected = i == self.selected;
-            if selected {
+            // Tie the light to the eight visible slots, not to every search result.
+            let intensity = ui.fade(mix(id("search.shelf.selected"), (i - start) as u64), selected, 0.12);
+            if intensity > 0.01 {
                 ui.cv.fill_rrect(
                     b.inset_xy(0., 1.),
                     7.,
-                    Paint::horizontal(&[stop(0., ink.a(0.21)), stop(1., ink.a(0.075))]),
+                    Paint::horizontal(&[stop(0., ink.a(0.21 * intensity)), stop(1., ink.a(0.075 * intensity))]),
                 );
-                ui.cv.fill_rrect(rect(b.x, b.cy() - 6., 2., 12.), 1., ink);
+                let half = 6. * intensity;
+                ui.cv.fill_rrect(rect(b.x, b.cy() - half, 2., half * 2.), 1., ink.a(intensity));
             }
             if hot > 0.01 {
                 ui.cv

@@ -3,6 +3,7 @@
 pub mod controls;
 pub mod companion;
 pub mod page;
+pub mod motion;
 pub mod theme;
 pub mod widgets;
 

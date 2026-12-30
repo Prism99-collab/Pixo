@@ -236,6 +236,7 @@ fn pixo_page(text: &str) -> Option<Step> {
         "home" => pages::HOME,
         "salat" | "prayer times" => pages::SALAT,
         "desk" | "layouts" => pages::DESKS,
+        "games" | "game library" => pages::GAMING,
         "download" => pages::DOWNLOADS,
         "system monitor" | "performance" => pages::HARDWARE,
         "ai costs" | "usage" => pages::AI_USAGE,

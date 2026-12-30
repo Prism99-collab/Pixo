@@ -51,7 +51,7 @@ fn icon_slot(tile: Rect, above: &[Rect]) -> Option<Rect> {
     None
 }
 
-fn preview(ui: &mut Ui, th: &Theme, icons: &mut Icons, r: Rect, layout: &Layout, accent: Color, profile:Option<usize>) {
+fn preview(ui: &mut Ui, th: &Theme, icons: &mut Icons, r: Rect, layout: &Layout, accent: Color, profile:Option<usize>, hover: f32) {
     let displays = layout.screens();
     if displays.is_empty() {
         return;
@@ -97,13 +97,15 @@ fn preview(ui: &mut Ui, th: &Theme, icons: &mut Icons, r: Rect, layout: &Layout,
             let radius = 5_f32.min(tile.h * 0.4).min(tile.w * 0.4);
             // Opaque window faces keep stacked layouts readable over particles.
             let c = accent.mix(th.ink, if j % 2 == 0 { 0. } else { 0.26 });
-            let base = th.top.mix(c, 0.15).a(1.);
+            // Light reaches the front window first. Never move a saved window or its thumbnail.
+            let light = (hover * 1.44 - j.min(4) as f32 * 0.11).clamp(0., 1.);
+            let base = th.top.mix(c, 0.15 + 0.07 * light).a(1.);
             ui.cv.fill_rrect(
                 tile,
                 radius,
                 Paint::vertical(&[stop(0., base.mix(c, 0.20)), stop(1., base)]),
             );
-            ui.cv.stroke_rrect(tile, radius, c.a(0.36), 0.8);
+            ui.cv.stroke_rrect(tile, radius, c.a(0.36 + light * 0.3), 0.8);
             if let Some(index)=profile {
                 ui.push_clip_rrect(tile,radius);
                 let live=icons.previews.draw(ui,index*MAX_WINDOWS+indices[j],s,tile);
@@ -111,7 +113,7 @@ fn preview(ui: &mut Ui, th: &Theme, icons: &mut Icons, r: Rect, layout: &Layout,
                 if live{continue;}
             }
             let slot = icon_slot(tile, &windows[..j]);
-            let bar = rect(tile.x + 4., tile.y + 4., (tile.w * 0.26).min(14.), 1.5);
+            let bar = rect(tile.x + 4., tile.y + 4., (tile.w * (0.26 + light * 0.09)).min(14. + 4. * light), 1.5);
             if tile.w >= 24. && tile.h >= 36. && !slot.is_some_and(|r| r.intersects(&bar)) {
                 ui.cv.fill_rrect(bar, 0.75, c.a(0.7));
             }
@@ -353,7 +355,7 @@ impl DesksPage {
             let caption = rect(tile.x + 7., tile.y + 72., tile.w - 14., 22.);
             let row = rect(tile.x, tile.bottom(), tile.w, 27.);
             if let Some((i, Some(d))) = item {
-                preview(ui, th, &mut self.icons, preview_area.inset(5.), d, accent,(enabled && d.profile.live && !dragging).then_some(i));
+                preview(ui, th, &mut self.icons, preview_area.inset(5.), d, accent, (enabled && d.profile.live && !dragging).then_some(i), hover);
                 ui.cv
                     .text(&d.name, caption, &th.title(12.5).middle().trim());
                 if hit.hovered && !dragging {

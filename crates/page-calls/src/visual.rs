@@ -61,9 +61,12 @@ pub(super) fn tile(ui: &mut Ui, th: &Theme, b: Rect, index: usize, on: bool) -> 
             0x69C2FF, 0x7DDCC7, 0xFFCA75, 0xAA9BFF, 0x66C5FE, 0xF3A679, 0x6AD6A3, 0xED96CF,
         ][index],
     ));
-    let hit = row_button(ui, th, mix(id("calls.live"), index as u64), b);
-    if on {
-        pixo_kit::faded_surface(ui, b, tint, 0.20, true);
+    let key = mix(id("calls.live"), index as u64);
+    let hit = row_button(ui, th, key, b);
+    let on_amount = ui.fade(mix(key, 16), on, 0.12);
+    let travel = pixo_kit::press_scale(ui, key, hit.held || hit.pressed, 0.88);
+    if on_amount > 0.01 {
+        pixo_kit::faded_surface(ui, b, tint, 0.20 * on_amount, true);
     }
     let (glyph, label_rect, style) = if b.h >= 50. {
         let pos = pixo_ui::pt(b.cx(), b.y + 24.);
@@ -80,11 +83,10 @@ pub(super) fn tile(ui: &mut Ui, th: &Theme, b: Rect, index: usize, on: bool) -> 
             th.text(10.5).middle(),
         )
     };
-    ui.cv.text(g, glyph, &TextStyle::icon(14., tint));
+    ui.cv.text(g, glyph.offset(0., 8. * (1. - travel)), &TextStyle::icon(14. * travel, tint));
     ui.cv.text(&t(label), label_rect, &style.semibold().trim());
-    if on {
-        ui.cv
-            .fill_circle(pixo_ui::pt(b.right() - 6., b.y + 6.), 2., tint);
+    if on_amount > 0.01 {
+        ui.cv.fill_circle(pixo_ui::pt(b.right() - 6., b.y + 6.), 2. * on_amount, tint);
     }
     if index != 5 { ui.tip(&hit, b, &t(label)); }
     hit

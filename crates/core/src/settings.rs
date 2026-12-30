@@ -260,6 +260,8 @@ pub struct Settings {
     pub hide_in_fullscreen: bool,
     /// Game mode: a tiny frame-rate pill while a game is in front.
     pub game_stats: bool,
+    pub gaming_history: bool,
+    pub gaming_reports: bool,
     pub slim_over_windows: bool,
     pub start_with_windows: bool,
     pub keep_running: bool,
@@ -701,6 +703,8 @@ impl Default for Settings {
             hover_to_open: true,
             hide_in_fullscreen: true,
             game_stats: true,
+            gaming_history: true,
+            gaming_reports: true,
             slim_over_windows: true,
             start_with_windows: true,
             keep_running: true,
@@ -1186,12 +1190,22 @@ mod tests {
         let out = serde_json::to_value(Settings::default()).unwrap();
         let mut ours: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
         // Pixo 3's own settings, which Pixo 2 never had
-        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys", "AudioFx", "MotionVolume"].contains(k));
+        ours.retain(|k| !["WindowsIncidents", "DesksHotkeys", "AudioFx", "MotionVolume", "GamingHistory", "GamingReports"].contains(k));
         ours.sort();
         let mut theirs: Vec<&str> = CSHARP_NAMES.split(' ').collect();
         assert_eq!(theirs.len(), 241);
         theirs.sort();
         assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn gaming_preferences_migrate_and_round_trip_independently() {
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.gaming_history && s.gaming_reports);
+        s.gaming_history = false;
+        s.gaming_reports = false;
+        let restored: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert!(!restored.gaming_history && !restored.gaming_reports);
     }
 
     #[test]
