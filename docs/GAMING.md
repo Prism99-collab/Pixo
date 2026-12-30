@@ -1,5 +1,7 @@
 # Gaming recaps
 
+Riot Games does not endorse Pixo. Pixo is independent and does not represent the views of Riot Games or the teams that make and manage its games. Riot Games and its game properties are trademarks or registered trademarks of Riot Games, Inc.
+
 If a game is missing, choose **Gaming → … → Scan a games folder** or drop a folder onto the page. Pick the game's own folder or a library that contains the games. Pixo checks local files without launching them. For games it can't identify, use **+** and select the game executable or a Windows shortcut.
 
 Choose a game in **Gaming**, then open **Recap**. Pixo counts time while the game has focus. It keeps per-game totals and the latest 30 performance reports per game, up to 240 reports across the library. FPS requires a working frame counter.
