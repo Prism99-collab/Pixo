@@ -131,7 +131,18 @@ pub struct Cx<'a> {
     pub current: bool,
 }
 
+/// Already available page state for the companion. Never read a sensor or start work here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FaceSignal {
+    #[default]
+    Quiet,
+    Busy, Unread, Linked, Playing,
+    Comfortable, Warm, Strained,
+    Sun, Moon, Overcast, Chilly, Rain, Storm, Hot,
+}
+
 pub trait Page {
+    fn face_signal(&self) -> FaceSignal { FaceSignal::Quiet }
     /// Draws the page in `r` (PAGE_W × its height). Called only while the notch is open and the page is in view.
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect);
     /// A nested horizontal scroller gets first use of swipes inside its bounds.

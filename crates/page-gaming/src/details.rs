@@ -188,10 +188,8 @@ impl GamingPage {
             }
         };
         let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
-        let back = if matches!(self.view, View::Matches | View::Awards | View::Reset) {
+        let back = if matches!(self.view, View::Awards | View::Reset) {
             View::Recap
-        } else if self.from_matches && self.view == View::Stats {
-            View::Matches
         } else if self.from_sessions && self.view == View::Stats {
             View::Sessions
         } else if self.view == View::Details || g.launch.is_empty() {
@@ -207,14 +205,12 @@ impl GamingPage {
             "\u{E72B}",
             "Back",
         ) {
-            self.from_matches = false;
             self.view = back;
             return;
         }
         let title = match self.view {
             View::Recap => "Recap",
             View::Awards => "Achievements",
-            View::Matches => "Matches",
             View::Reset => "Clear recap",
             View::Profile => "Profile",
             View::Stats => "Performance",
@@ -231,10 +227,7 @@ impl GamingPage {
                 at(128., 0., r.w - 128., 26.),
                 &th.title(14.).middle().right().trim(),
             );
-            if matches!(
-                self.view,
-                View::Recap | View::Matches | View::Awards | View::Reset
-            ) {
+            if matches!(self.view, View::Recap | View::Awards | View::Reset) {
                 self.recap_view(ui, cx, r, g)
             } else if self.view == View::Profile {
                 self.customize(ui, cx, r, g)
@@ -541,12 +534,7 @@ impl GamingPage {
         let change = records
             .get(self.session + 1)
             .and_then(|p| Some(s.fps? - p.fps?));
-        let summary = if let Some(line) = &s.score {
-            format!(
-                "{} kills   ·   {} deaths   ·   {} assists",
-                line.kills, line.deaths, line.assists
-            )
-        } else if let Some(v) = change {
+        let summary = if let Some(v) = change {
             format!("{v:+.0} FPS vs previous session")
         } else {
             format!(

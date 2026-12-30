@@ -219,7 +219,6 @@ impl Recording {
         let frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
         let fps = frames.all.fps();
         Session {
-            score: None,
             id: self.id.clone(),
             name: self.name.clone(),
             ended: pixo_core::time::now_unix().max(0) as u64,

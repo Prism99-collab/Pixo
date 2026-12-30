@@ -6,12 +6,11 @@ If a game is missing, choose **Gaming → … → Scan a games folder** or drop 
 
 Choose a game in **Gaming**, then open **Recap**. Pixo counts time while the game has focus. It keeps per-game totals and the latest 30 performance reports per game, up to 240 reports across the library. FPS requires a working frame counter.
 
-- **League of Legends** — Turn on **Track K / D / A** in Recap. After the game exits, open **Matches** and choose a row for its performance chart. A match needs a final event and one exact match for the local player in the [League Live Client Data API](https://developer.riotgames.com/docs/lol#live-client-data-api). Missing results stay blank. Closing early can leave a session with performance data only.
 - **Valorant** — Playtime and available performance readings work locally. Online match data requires [Riot Sign On and a production key](https://developer.riotgames.com/docs/valorant#rso-integration). Pixo does not use private client credentials.
 - **Steam** — Open **Achievements** to check the current user's local cache. This can show just highlights. **Steam online** checks the signed-in account through [GetPlayerAchievements](https://partner.steamgames.com/doc/webapi/ISteamUserStats#GetPlayerAchievements) with a one-time Web API key. Pixo sends the key only in a request header and doesn't save it. **Scan local** goes back to on-device data.
 - **Other stores and standalone games** — If [SuccessStory](https://github.com/Lacro59/playnite-successstory-plugin) has already synced the game in Playnite, Pixo looks for an exact title in its local database when you open **Achievements**. Choose **Game stats** when the record contains named stats. Use **Link JSON** for a portable library, multiple matches, or a large database. For Steam games, a linked file takes priority until you choose **Unlink**. A local snapshot can be older than the last match.
 
-**Clear scores** removes League match data and keeps playtime and performance. **Clear** removes that game's local recap and charts. Both require confirmation and the game must be closed. Neither changes platform achievements, linked files, or game saves.
+**Clear** removes that game's local recap and charts after confirmation. Close the game first. Platform achievements, linked files and game saves stay intact.
 
 ## Implementation references
 

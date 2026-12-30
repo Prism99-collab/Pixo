@@ -5,6 +5,8 @@ mod personality;
 pub(crate) use personality::preview;
 use personality::{Character, Profile};
 mod expression;
+mod header;
+pub(crate) use header::Scene;
 use pixo_kit::Theme;
 use pixo_ui::{id, pt, rect, rgb, stop, Paint, Rect, Stroke, Ui};
 use std::sync::OnceLock;
@@ -71,6 +73,8 @@ impl Default for Stamp {
 pub struct Reactions {
     profile: Profile,
     resting: bool,
+    scene: Option<Scene>,
+    entered: Stamp,
     blend: std::cell::Cell<expression::Blend>,
     pokes: [Stamp; 2],
     active: Option<(&'static str, f64, f64)>,
@@ -482,7 +486,7 @@ pub fn draw(
     hat: &str,
     state: &Reactions,
 ) {
-    render(ui, th, body, playing, level, hat, state, None);
+    render(ui, th, body, playing, level, hat, state, None, None);
 }
 
 fn render(
@@ -494,6 +498,7 @@ fn render(
     hat: &str,
     state: &Reactions,
     preview: Option<bool>,
+    scene: Option<Scene>,
 ) {
     if body.h < 18. || body.w < 24. {
         return;
@@ -514,6 +519,12 @@ fn render(
         || strength == 0.
         || preview == Some(false)
         || mood == "sleep";
+    let (mood, u) = match scene {
+        Some(scene) if mood == "idle" && strength > 0. && profile.frequency > 0 && !playing => {
+            state.page_pose(ui, scene, reduced)
+        }
+        _ => (mood, u),
+    };
     let live = preview.is_none();
     let (phase, delay) = if state.chat.is_some() {
         chat_blink(time)
@@ -595,6 +606,8 @@ fn render(
         0.
     } else if let Some((x, _)) = state.drag {
         ((x - ui.to_window(body).cx()) / 82.).clamp(-1., 1.) * 0.43
+    } else if matches!(mood,"sleuth" | "reading" | "calculating") && u < 1. {
+        (u * std::f32::consts::TAU).sin() * 0.29
     } else if mood == "scan" {
         (u * std::f32::consts::TAU * 2.5).sin() * 0.38
     } else if state.searching && mood == "think" {
@@ -712,7 +725,8 @@ fn render(
             "doze" => -u * 0.8,
             "wake" => 0.88 * pulse,
             "anticipate" => 0.68 * pulse,
-            "message" => pulse * 0.45,
+            "message" | "inbox" | "ready" => pulse * 0.85,
+            "working" | "locked-in" => (a * 1.5).sin() * pulse * 0.65,
             "gulp" => -pulse,
             "hello" | "happy" | "done" | "wave" => {
                 1.6 * ((u * 2.25).min(1.) * std::f32::consts::PI).sin().powi(2)
@@ -783,6 +797,9 @@ fn render(
             "idle" if playing => beat * 6.,
             "spin" if intensity >= 0.8 => 360. * u * u * (3. - 2. * u),
             "spin" => (a * 1.5).sin() * 14. * pulse,
+            "brr" => (a * 3.).sin() * 5. * pulse,
+            "cozy" | "peaceful" | "content" => -6. * pulse,
+            "sleuth" | "inbox" | "attentive" | "raincoat" => 8. * pulse,
             "curious" => 11. * pulse,
             "sad" => -11. * pulse,
             "confused" => 12. * pulse,
@@ -920,6 +937,9 @@ fn render(
     );
     if old.is_some() {
         ui.cv.pop();
+    }
+    if let Some(scene) = scene.filter(|_| strength > 0. && profile.frequency > 0 && mood != "sleep") {
+        header::detail(ui, th, center, scene, pulse * animation);
     }
     let hands = if mood == "tracking" {
         gesture * opacity

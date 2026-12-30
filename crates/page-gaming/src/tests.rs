@@ -80,25 +80,11 @@ fn library_and_profile_mouse_navigation_uses_the_real_widgets() {
     assert!(achievements.recap.stats);
     click(&mut achievements, 95., 72.);
     assert!(!achievements.recap.stats);
-    let mut league = GamingPage::sample("gaming-recap");
-    click(&mut league, 250., 195.);
-    assert!(league.view == View::Matches);
-    click(&mut league, 110., 114.);
-    assert!(league.view == View::Stats);
-    assert_eq!(league.session, 1);
-    click(&mut league, 32., 14.);
-    assert!(league.view == View::Matches);
-    click(&mut league, 32., 14.);
-    assert!(league.view == View::Recap);
-    click(&mut league, 350., 147.);
-    assert!(!league.db.league_tracking.contains(&league.selected));
-    click(&mut league, 350., 147.);
-    assert!(league.db.league_tracking.contains(&league.selected));
-    click(&mut league, 350., 100.);
-    assert!(league.view == View::Reset);
-    click(&mut league, 90., 185.);
-    assert!(league.view == View::Recap);
-    assert_eq!(league.totals[&league.selected].score.matches, 10);
+    let mut recap = GamingPage::sample("gaming-recap");
+    click(&mut recap, 360., 195.);
+    assert!(recap.view == View::Reset);
+    click(&mut recap, 90., 185.);
+    assert!(recap.view == View::Recap);
 }
 #[test]
 fn protected_process_names_need_one_matching_install() {

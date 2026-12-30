@@ -7,13 +7,9 @@ use library_ui::btn;
 #[derive(Default)]
 pub(super) struct State {
     pub awards: Option<Result<Awards, String>>,
-    pending: Option<(mpsc::Receiver<bool>, String, bool)>,
-    scores_only: bool,
+    pending: Option<(mpsc::Receiver<bool>, String)>,
     pub online: bool,
     pub stats: bool,
-}
-fn league(g: &Game) -> bool {
-    g.id.starts_with("riot:league_of_legends.") || g.name.eq_ignore_ascii_case("League of Legends")
 }
 fn progress(ui: &mut Ui, r: Rect, accent: Color, fraction: f32) {
     ui.cv.fill_rrect(r, r.h * 0.5, accent.a(0.16));
@@ -36,17 +32,15 @@ impl GamingPage {
             return;
         };
         let (reply, rx) = mpsc::channel();
-        let scores_only = self.recap.scores_only;
         self.feed.borrow_mut().reset = Some(history::Reset {
             id: g.id.clone(),
-            scores_only,
             reply,
             wake,
         });
-        self.recap.pending = Some((rx, g.id.clone(), scores_only));
+        self.recap.pending = Some((rx, g.id.clone()));
     }
     pub(super) fn poll_reset(&mut self) {
-        let Some((rx, key, only)) = &self.recap.pending else {
+        let Some((rx, key)) = &self.recap.pending else {
             return;
         };
         match rx.try_recv() {
@@ -54,37 +48,20 @@ impl GamingPage {
             Ok(true) => {
                 let mut feed = self.feed.borrow_mut();
                 for report in [&mut self.report, &mut feed.report, &mut self.live] {
-                    if let Some(session) = report.as_mut().filter(|s| &s.id == key) {
-                        if *only {
-                            session.score = None
-                        } else {
-                            *report = None
-                        }
+                    if report.as_ref().is_some_and(|s| &s.id == key) {
+                        *report = None
                     }
                 }
                 drop(feed);
-                if *only {
-                    if let Some(play) = self.totals.get_mut(key) {
-                        play.score = Default::default()
-                    }
-                    for s in self.sessions.iter_mut().filter(|s| &s.id == key) {
-                        s.score = None
-                    }
-                } else {
-                    self.totals.remove(key);
-                    self.sessions.retain(|s| &s.id != key);
-                }
+                self.totals.remove(key);
+                self.sessions.retain(|s| &s.id != key);
                 self.hist_rx = None;
                 self.revision = None;
                 self.refilter = true;
                 if self.selected == *key && self.view == View::Reset {
                     self.view = View::Recap
                 }
-                self.flash(if *only {
-                    "Scores cleared"
-                } else {
-                    "Recap cleared"
-                });
+                self.flash("Recap cleared");
             }
             _ => self.flash("Couldn’t clear. Close the game and try again."),
         }
@@ -360,126 +337,19 @@ impl GamingPage {
             self.load_awards(g, false)
         }
     }
-    fn matches_view(&mut self, ui: &mut Ui, th: &Theme, r: Rect, g: &Game) {
-        let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
-        let totals = self.totals.get(&g.id).map(|v| &v.score);
-        let outcome = match totals {
-            Some(c) if c.wins + c.losses > 0 => format!("{} W    {} L", c.wins, c.losses),
-            _ => "Recent matches".into(),
-        };
-        ui.cv.text(
-            &outcome,
-            at(6., 30., r.w * 0.40, 24.),
-            &th.title(13.).color(self.art.tint(g, th)).middle().trim(),
-        );
-        ui.cv.text(
-            "K / D / A",
-            at(r.w * 0.4, 30., r.w * 0.26, 24.),
-            &th.text_dim(11.).middle().center(),
-        );
-        ui.cv.text(
-            "CS",
-            at(r.w * 0.66, 30., r.w * 0.14, 24.),
-            &th.text_dim(11.).middle().center(),
-        );
-        ui.cv.text(
-            "Avg FPS",
-            at(r.w * 0.8, 30., r.w * 0.2 - 8., 24.),
-            &th.text_dim(11.).middle().right(),
-        );
-        let area = at(0., 57., r.w, 154.);
-        let sid = id("game.matches");
-        let origin = ui.scroll_begin(sid, area);
-        let offset = (ui.st.scroll(sid).y / 38.) as usize;
-        let mut selected = None;
-        let mut count = 0;
-        for (pos, s) in self.records().into_iter().enumerate() {
-            let Some(line) = &s.score else { continue };
-            let i = count;
-            count += 1;
-            if i < offset || i >= offset + 6 {
-                continue;
-            }
-            let y = origin.y + 38. * i as f32;
-            let row = rect(origin.x, y, r.w - 6., 36.);
-            if pixo_kit::row_button(ui, th, mix(sid, i as u64), row).clicked {
-                selected = Some(pos)
-            }
-            let (status, color) = match line.won {
-                Some(true) => ("Win", rgb(0x4BD9AB)),
-                Some(false) => ("Loss", rgb(0xFF8492)),
-                None => ("Final", th.dim),
-            };
-            ui.cv
-                .fill_rrect(rect(row.x + 1., y + 5., 3., 26.), 1.5, color);
-            let local = pixo_core::time::local_from_unix(s.ended as i64);
-            ui.cv.text(
-                line.champion.as_deref().unwrap_or("League"),
-                rect(row.x + 10., y, r.w * 0.40 - 12., 19.),
-                &th.title(12.).middle().trim(),
-            );
-            ui.cv.text(
-                &format!(
-                    "{status}   {:02}/{:02}   {}",
-                    local.day,
-                    local.month,
-                    duration(s.seconds)
-                ),
-                rect(row.x + 10., y + 18., r.w * 0.40 - 12., 16.),
-                &th.text_dim(10.).middle().trim(),
-            );
-            ui.cv.text(
-                &format!("{} / {} / {}", line.kills, line.deaths, line.assists),
-                rect(row.x + r.w * 0.4, y, r.w * 0.26, 36.),
-                &th.text(12.).tabular().medium().center().middle().trim(),
-            );
-            ui.cv.text(
-                &line.creeps.map_or_else(|| "—".into(), |n| n.to_string()),
-                rect(row.x + r.w * 0.66, y, r.w * 0.14, 36.),
-                &th.text_dim(12.).tabular().center().middle().trim(),
-            );
-            ui.cv.text(
-                &s.fps.map_or_else(|| "—".into(), |n| format!("{n:.0}")),
-                rect(row.x + r.w * 0.8, y, r.w * 0.2 - 8., 36.),
-                &th.title(12.).tabular().right().middle().trim(),
-            );
-        }
-        ui.scroll_end(sid, area, count as f32 * 38., &th.dim.a(0.45).into());
-        if count == 0 {
-            ui.cv.text(
-                "No recent final scores saved",
-                area,
-                &th.text_dim(12.).center().middle(),
-            );
-        }
-        if let Some(pos) = selected {
-            self.session = pos;
-            self.view = View::Stats;
-            self.from_matches = true;
-            self.from_sessions = false;
-        }
-    }
     pub(super) fn recap_view(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, g: &Game) {
         let th = cx.th;
         let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
-        if self.view == View::Matches {
-            return self.matches_view(ui, th, r, g);
-        }
         if self.view == View::Awards {
             return self.awards_view(ui, th, r, g);
         }
         if self.view == View::Reset {
-            let only = self.recap.scores_only;
             ui.cv.text(
-                if only {
-                    "Clear match scores?"
-                } else {
-                    "Clear this game’s history?"
-                },
+                "Clear this game’s history?",
                 at(8., 49., r.w - 16., 26.),
                 &th.title(17.).middle(),
             );
-            ui.cv.text(if only{"Removes kills, deaths and assists. Keeps playtime and performance charts."}else{"Removes playtime, sessions and scores from Pixo. Your game saves and achievements stay intact."},at(8.,85.,r.w-16.,60.),&th.text(12.).wrap().max_lines(3));
+            ui.cv.text("Removes playtime and session charts from Pixo. Your game saves and achievements stay intact.",at(8.,85.,r.w-16.,60.),&th.text(12.).wrap().max_lines(3));
             if btn(
                 ui,
                 th,
@@ -547,51 +417,7 @@ impl GamingPage {
                     .trim(),
             );
         }
-        let is_league = league(g);
-        let scores = &p.score;
-        let has_scores = scores.matches > 0;
-        let enabled = self.db.league_tracking.contains(&g.id);
-        if is_league && (enabled || has_scores) {
-            let summary = if has_scores {
-                format!(
-                    "{} kills    {} deaths    {} assists",
-                    scores.kills, scores.deaths, scores.assists
-                )
-            } else {
-                "Waiting for a final score".to_owned()
-            };
-            ui.cv.text(
-                &summary,
-                at(7., 83., r.w - 112., 22.),
-                &th.title(13.).middle().trim(),
-            );
-            let detail = if has_scores {
-                format!(
-                    "{} matches   ·   Best  {} kills",
-                    scores.matches, scores.best
-                )
-            } else {
-                "Reads your score at game end".to_owned()
-            };
-            ui.cv.text(
-                &detail,
-                at(7., 107., r.w - 112., 18.),
-                &th.text_dim(11.).middle().trim(),
-            );
-            if has_scores
-                && btn(
-                    ui,
-                    th,
-                    at(r.w - 100., 91., 100., 26.),
-                    "recap.scores",
-                    "Clear scores",
-                    Tone::Plain,
-                )
-            {
-                self.recap.scores_only = true;
-                self.view = View::Reset;
-            }
-        } else {
+        {
             let hours = time / 3600;
             let next = [1, 5, 10, 25, 50, 100, 250, 500, 1000]
                 .into_iter()
@@ -629,34 +455,8 @@ impl GamingPage {
                 cx.settings.gaming_history = true;
                 cx.cmds.push(Cmd::SettingsChanged)
             }
-        } else if is_league {
-            ui.cv.text(
-                "League match scores",
-                at(7., 135., r.w - 141., 30.),
-                &th.text(12.).middle(),
-            );
-            if btn(
-                ui,
-                th,
-                at(r.w - 132., 135., 132., 30.),
-                "recap.track",
-                if enabled {
-                    "K / D / A   On"
-                } else {
-                    "Track K / D / A"
-                },
-                if enabled { Tone::Selected } else { Tone::Plain },
-            ) {
-                let db = Arc::make_mut(&mut self.db);
-                if enabled {
-                    db.league_tracking.remove(&g.id);
-                } else {
-                    db.league_tracking.insert(g.id.clone());
-                }
-                self.save()
-            }
         } else {
-            let msg = if g.id.starts_with("riot:valorant.") {
+            let msg = if g.id.starts_with("riot:") {
                 "Playtime and performance only on this PC."
             } else {
                 "Foreground playtime recorded on this PC."
@@ -667,21 +467,11 @@ impl GamingPage {
                 &th.text_dim(11.).middle().trim(),
             );
         }
-        let show_awards = !g.id.starts_with("riot:") && !is_league;
-        let show_matches = is_league && has_scores;
+        let show_awards = !g.id.starts_with("riot:");
         if btn(
             ui,
             th,
-            at(
-                0.,
-                180.,
-                r.w * if show_awards || show_matches {
-                    0.39
-                } else {
-                    0.76
-                },
-                30.,
-            ),
+            at(0., 180., r.w * if show_awards { 0.39 } else { 0.76 }, 30.),
             "recap.performance",
             "Performance",
             Tone::Selected,
@@ -689,19 +479,6 @@ impl GamingPage {
             self.session = 0;
             self.from_sessions = false;
             self.view = View::Stats
-        }
-        if show_matches
-            && btn(
-                ui,
-                th,
-                at(r.w * 0.4, 180., r.w * 0.37, 30.),
-                "game.matches.show",
-                "Matches   ›",
-                Tone::Plain,
-            )
-        {
-            ui.st.scroll(id("game.matches")).jump(0.);
-            self.view = View::Matches;
         }
         if show_awards
             && btn(
@@ -730,7 +507,6 @@ impl GamingPage {
             "Clear",
             Tone::Plain,
         ) {
-            self.recap.scores_only = false;
             self.view = View::Reset
         }
     }

@@ -1062,25 +1062,31 @@ impl View {
         }
         let side = (cw + 7.0 + if used > 0.0 { used } else { dw }).max(right_w) + 12.0;
         let title = self.notice.as_ref().map_or(pages::NAMES[self.page], |n| n.title.as_str());
-        if !title.is_empty() {
+        let home = self.page == pages::HOME && self.notice.is_none();
+        if !title.is_empty() || (home && self.settings.notch_face) {
             let room = rect(status.x + side, status.y, (status.w - 2.0 * side).max(0.0), STATUS_H);
             let style = self.th.text_dim(12.0).semibold().center().middle().trim();
-            let width = ui.cv.measure(title, &style, f32::INFINITY).w;
+            let width = if home { 0. } else { ui.cv.measure(title, &style, f32::INFINITY).w };
             let left = start + if used>0. {used} else {dw} + 4.;
             let right = status.right() - right_w - 4.;
             if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| n.companion || matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+32. {
-                let center = (room.cx()-width*0.5-16.).clamp(left+15.,(right-width-17.).max(left+15.));
+                let ideal = if home { status.cx() } else { room.cx()-width*0.5-16. };
+                let center = ideal.clamp(left+15.,(right-width-17.).max(left+15.));
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
                 let hit=ui.interact(id("header.face"),crate::face::bounds(slot));
                 self.face.interact(ui,&hit);
                 let hat=if self.page == pages::GAMING { "gaming" } else { crate::outfit::current(&self.settings.face_outfit,now.month,now.day) };
                 let current = &self.pages[self.page];
                 self.face.file_search(self.page == pages::SEARCH && current.file_search_pending(), ui.st.time);
-                let playing = self.page == pages::MUSIC && self.settings.animated_visualizer
+                let scene = self.notice.is_none().then(|| crate::face::Scene {
+                    page: self.page, signal: current.face_signal(),
+                });
+                let playing = scene.is_some() && matches!(self.page, pages::MUSIC | pages::HOME)
+                    && self.settings.animated_visualizer
                     && self.live.song.as_ref().is_some_and(|s| s.playing);
                 let beat = if playing { current.music_beat() } else { 0. };
-                crate::face::draw(ui, &self.th, slot, playing, beat, hat, &self.face);
-                ui.cv.text(title,rect(center+16.,room.y,width+1.,room.h),&style);
+                self.face.header(ui, &self.th, slot, playing, beat, hat, scene);
+                if !home { ui.cv.text(title,rect(center+16.,room.y,width+1.,room.h),&style); }
             } else {
                 // Prefer a shifted title to a zero-width slot beside the quick controls.
                 let room = if room.w < width && right > left {

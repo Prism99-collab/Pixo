@@ -2,17 +2,23 @@
 
 ## [3.8.0] — 2026-12-30
 
+**Already on 3.8.0?** Run the installer again to get these changes. This revision adds new face reactions and removes League match tracking. Your playtime and performance history stay in place. The version number hasn’t changed, so Pixo won’t offer this build automatically.
+
 ### Your games, one click from the notch
 
 Open **Gaming** right after Hardware. Pin a favorite, hit **Play**, then come back after the match. **Recap** shows how long you played and, when frame data is available, your average FPS and 1% lows.
 
 - **Missing a game?** Drop its folder onto Gaming, scan a library on another drive, or choose **+** to add a shortcut.
 - **Play on your terms.** Set volume, quiet notifications, choose an FPS overlay and add a break reminder for each game.
-- **Dig into a session.** Browse performance charts and compare recent runs. Steam achievements and local Playnite SuccessStory records are available for supported games. League of Legends players can opt in to K/D/A tracking. Valorant shows playtime and available performance data.
+- **Dig into a session.** Browse performance charts and compare recent runs. Steam achievements and local Playnite SuccessStory records are available for supported games. League of Legends and Valorant show playtime and available performance data only.
 
 ### See what your CPU is doing
 
 In **Hardware → CPU**, each logical processor has a tiny piston. Open a demanding app and watch the busy threads rise. The pistons settle when the readings do, and smaller charts switch to a compact view.
+
+### Watch the little face next to each page title
+
+Pixo bundles up on cold days, peers through a magnifying glass in Search and notices unread chats in Flow. Play a song on Home and watch Pixo nod along. You can turn the movement down in Preferences.
 
 ### A few details you’ll feel
 

@@ -12,7 +12,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut view = sample_view(args)?;
     let g = Gfx::new(false).map_err(|e| e.to_string())?;
     // A tight, high-DPI preview uses the same Direct2D layout as the notch.
-    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "timer" | "toolbox-fan" | "gaming" | "gaming-detail" | "gaming-matches" | "gaming-awards" | "gaming-recap" | "gaming-profile" | "gaming-stats" | "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "music-lyrics" | "music-stage" | "desk-profile" | "clip-library" | "routines" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "cpu" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-badge" | "flow-preview" | "flow-chats" | "flow-activity" | "flow-day" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "search-results" | "launcher" | "launcher-results" | "launcher-preview" | "update-welcome" | "update-offer" | "update-progress")) {
+    let (win, scale) = if args.get(3).is_some_and(|s| matches!(s.as_str(), "timer" | "toolbox-fan" | "gaming" | "gaming-detail" | "gaming-awards" | "gaming-recap" | "gaming-profile" | "gaming-stats" | "live-audio" | "studio" | "tone" | "mix" | "effects" | "music-cover" | "music-disc" | "music-lyrics" | "music-stage" | "desk-profile" | "clip-library" | "routines" | "clean-ram" | "clean-disk" | "clean-drives" | "hardware" | "cpu" | "network" | "gpu" | "apps" | "io" | "report" | "cost" | "chart" | "flow-home" | "flow-badge" | "flow-preview" | "flow-chats" | "flow-activity" | "flow-day" | "flow-projects" | "flow-inbox" | "download-queue" | "download-preview" | "download-error" | "desk-home" | "desk-edit" | "desk-empty" | "detail" | "search-results" | "launcher" | "launcher-results" | "launcher-preview" | "update-welcome" | "update-offer" | "update-progress")) {
         let panel = view.body_target(660.);
         (pixo_ui::size((panel.w + 32.).ceil(), (panel.bottom() + 10.).ceil()), 2.)
     } else {
@@ -210,7 +210,7 @@ fn gaming_previews(){
     assert!(pixo_core::paths::is_test_copy());
     pixo_ui::win::init_com();
     let root = std::path::PathBuf::from(std::env::var_os("PIXO_DATA").unwrap());
-    for (name,mode,theme) in [("Library","gaming","neon"),("Details","gaming-detail","liquid"),("Report","gaming-stats","neon"),("Profile","gaming-profile","mono"),("Recap","gaming-recap","neon"),("Matches","gaming-matches","neon"),("Achievements","gaming-awards","liquid")]{
+    for (name,mode,theme) in [("Library","gaming","neon"),("Details","gaming-detail","liquid"),("Report","gaming-stats","neon"),("Profile","gaming-profile","mono"),("Recap","gaming-recap","neon"),("Achievements","gaming-awards","liquid")]{
         run(&[root.join(format!("{name}.png")).to_string_lossy().into_owned(),theme.into(),pages::GAMING.to_string(),mode.into()]).unwrap();
     }
 }
@@ -309,7 +309,7 @@ fn page_layouts_and_subviews() {
     }
     // Exercise the shorter text and control boundaries at every panel scale.
     for (page, modes) in [
-        (pages::GAMING, &["gaming", "gaming-detail", "gaming-stats", "gaming-profile", "gaming-recap", "gaming-matches", "gaming-awards"][..]),
+        (pages::GAMING, &["gaming", "gaming-detail", "gaming-stats", "gaming-profile", "gaming-recap", "gaming-awards"][..]),
         (pages::FLOW, &["flow-chats", "flow-badge", "flow-preview", "flow-activity", "flow-day", "flow-projects", "flow-inbox"][..]),
         (pages::DOWNLOADS, &["download-preview", "download-error"][..]),
         (pages::AI_USAGE, &["cost", "chart"][..]),

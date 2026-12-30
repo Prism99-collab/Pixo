@@ -44,7 +44,6 @@ struct Library {
     hidden: HashSet<String>,
     profiles: HashMap<String, Profile>,
     award_files: HashMap<String, PathBuf>,
-    league_tracking: HashSet<String>,
 }
 static INDEX: OnceLock<RwLock<Arc<Library>>> = OnceLock::new();
 fn index() -> &'static RwLock<Arc<Library>> {
@@ -67,11 +66,6 @@ fn tracked<'a>(db: &'a Library, path: &str) -> Option<&'a Game> {
     });
     let game = found.next()?;
     found.next().is_none().then_some(game)
-}
-pub fn league_enabled(id: &str) -> bool {
-    index()
-        .read()
-        .is_ok_and(|db| db.league_tracking.contains(id))
 }
 pub fn identify(path: &str) -> Option<(String, String)> {
     let db = index().read().ok()?;
@@ -173,7 +167,6 @@ enum View {
     Library,
     Details,
     Recap,
-    Matches,
     Awards,
     Reset,
     Stats,
@@ -244,7 +237,6 @@ pub struct GamingPage {
     held: bool,
     volume_drag: Option<u8>,
     from_sessions: bool,
-    from_matches: bool,
     companions: Vec<(String, String)>,
 }
 impl GamingPage {
@@ -476,13 +468,17 @@ impl GamingPage {
         self.session = 0;
         self.metric = 0;
         self.from_sessions = self.view == View::Sessions;
-        self.from_matches = false;
         self.view = view;
         self.focus = false;
         self.volume_drag = None;
     }
 }
 impl Page for GamingPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.live.is_some() { Playing } else { Quiet }
+    }
+
     fn shown(&mut self, _cx: &mut Cx) {
         self.poll();
         self.history();
@@ -563,7 +559,6 @@ impl Page for GamingPage {
             View::Library => self.library(ui, cx, r),
             View::Sessions => self.sessions_view(ui, cx, r),
             View::Recap
-            | View::Matches
             | View::Awards
             | View::Reset
             | View::Details

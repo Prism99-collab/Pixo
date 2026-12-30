@@ -17,8 +17,6 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub score: Option<Score>,
     pub id: String,
     pub name: String,
     /// UTC Unix seconds. Playtime excludes loss of focus and sleep.
@@ -55,44 +53,6 @@ pub struct Point {
     pub vram: Option<f32>,
 }
 
-/// Only final, personal score lines are recorded. No account or participant IDs.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Score {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub champion: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub won: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creeps: Option<u32>,
-    pub kills: u32,
-    pub deaths: u32,
-    pub assists: u32,
-}
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct Counter {
-    pub matches: u64,
-    pub kills: u64,
-    pub deaths: u64,
-    pub assists: u64,
-    pub best: u32,
-    pub wins: u64,
-    pub losses: u64,
-}
-impl Counter {
-    fn add(&mut self, s: &Score) {
-        match s.won {
-            Some(true) => self.wins = self.wins.saturating_add(1),
-            Some(false) => self.losses = self.losses.saturating_add(1),
-            None => {}
-        }
-        self.matches = self.matches.saturating_add(1);
-        self.kills = self.kills.saturating_add(s.kills.into());
-        self.deaths = self.deaths.saturating_add(s.deaths.into());
-        self.assists = self.assists.saturating_add(s.assists.into());
-        self.best = self.best.max(s.kills);
-    }
-}
 pub fn revision() -> u64 {
     REVISION.load(Ordering::Acquire)
 }
@@ -110,7 +70,6 @@ pub(crate) struct Book {
 pub(crate) struct Playtime {
     pub count: u64,
     pub longest: u64,
-    pub score: Counter,
     pub lifetime: u64,
     pub days: std::collections::BTreeMap<i64, u64>,
 }
@@ -126,9 +85,6 @@ impl Book {
         let play = self.totals.entry(s.id.clone()).or_default();
         play.count = play.count.saturating_add(1);
         play.longest = play.longest.max(s.seconds);
-        if let Some(score) = &s.score {
-            play.score.add(score)
-        }
         play.lifetime = play.lifetime.saturating_add(s.seconds);
         let bucket = play.days.entry(day(s.ended)).or_default();
         *bucket = bucket.saturating_add(s.seconds);
@@ -171,7 +127,6 @@ pub struct Writer {
 /// snapshot cannot restore data after the user cleared it.
 pub struct Reset {
     pub id: String,
-    pub scores_only: bool,
     pub reply: std::sync::mpsc::Sender<bool>,
     pub wake: pixo_core::Wake,
 }
@@ -186,20 +141,9 @@ enum Change {
     Clear(Reset),
 }
 impl Book {
-    fn clear(&mut self, id: &str, scores_only: bool) {
-        if scores_only {
-            if let Some(play) = self.totals.get_mut(id) {
-                play.score = Counter::default();
-            }
-            for s in &mut self.sessions {
-                if s.id == id {
-                    s.score = None
-                }
-            }
-        } else {
-            self.sessions.retain(|s| s.id != id);
-            self.totals.remove(id);
-        }
+    fn clear(&mut self, id: &str) {
+        self.sessions.retain(|s| s.id != id);
+        self.totals.remove(id);
     }
 }
 impl Writer {
@@ -230,7 +174,7 @@ impl Writer {
                         saves.push(Change::Save(session))
                     }
                     Change::Clear(reset) => {
-                        book.clear(&reset.id, reset.scores_only);
+                        book.clear(&reset.id);
                         resets.push(reset)
                     }
                 }
@@ -270,35 +214,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resets_are_per_game_and_scores_can_reset_independently() {
+    fn older_recaps_keep_playtime_and_discard_retired_fields() {
+        let book: Book = serde_json::from_str(r#"{"sessions":[{"id":"g","seconds":41,"score":{"kills":2}}],"totals":{"g":{"lifetime":41,"score":{"wins":1}}}}"#).unwrap();
+        assert_eq!(book.sessions[0].seconds, 41);
+        assert_eq!(book.totals["g"].lifetime, 41);
+        assert!(!serde_json::to_string(&book).unwrap().contains("score"));
+    }
+    #[test]
+    fn resets_are_per_game() {
         let mut b = Book::default();
         for id in ["a", "a", "b"] {
             b.add(Session {
                 id: id.into(),
                 seconds: 90,
-                score: Some(Score {
-                    kills: 2,
-                    deaths: 3,
-                    assists: 4,
-                    won: Some(true),
-                    ..Default::default()
-                }),
                 ..Default::default()
             });
         }
-        assert_eq!(b.totals["a"].score.kills, 4);
-        assert_eq!(b.totals["a"].score.wins, 2);
         assert_eq!(b.totals["a"].count, 2);
-        b.clear("a", true);
-        assert_eq!(b.totals["a"].score.matches, 0);
-        assert_eq!(b.totals["a"].score.wins, 0);
         assert_eq!(b.totals["a"].lifetime, 180);
-        assert!(b.sessions[0].score.is_none());
-        b.clear("a", false);
+        b.clear("a");
         assert!(!b.totals.contains_key("a"));
         assert_eq!(b.sessions.len(), 1);
-        assert_eq!(b.totals["b"].score.assists, 4);
-        assert_eq!(b.sessions[0].score.as_ref().unwrap().deaths, 3);
     }
     #[test]
     fn totals_survive_chart_retention() {

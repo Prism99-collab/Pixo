@@ -22,11 +22,6 @@ impl GamingPage {
                 db.pinned.insert(name.to_string());
             }
         }
-        let league = matches!(mode, "gaming-recap" | "gaming-matches");
-        if league {
-            db.games[0].name = "League of Legends".into();
-            db.league_tracking.insert(db.games[0].id.clone());
-        }
         let g = &db.games[0];
         db.pinned.insert(g.id.clone());
         let mut s = Session {
@@ -54,30 +49,8 @@ impl GamingPage {
         prev.ended -= 86400;
         prev.seconds = 1605;
         prev.fps = Some(119.);
-        let mut sessions = vec![s, prev];
-        if league {
-            let mut third = sessions[1].clone();
-            third.ended -= 86400;
-            third.seconds = 1973;
-            third.fps = Some(132.);
-            sessions.push(third);
-            for (s, (name, won, k, d, a, cs)) in sessions.iter_mut().zip([
-                ("Ahri", true, 12, 3, 9, 216),
-                ("Ashe", false, 5, 7, 11, 187),
-                ("Lux", true, 7, 2, 14, 98),
-            ]) {
-                s.score = Some(history::Score {
-                    champion: Some(name.into()),
-                    won: Some(won),
-                    kills: k,
-                    deaths: d,
-                    assists: a,
-                    creeps: Some(cs),
-                });
-            }
-        }
+        let sessions = vec![s, prev];
         let view = match mode {
-            "gaming-matches" => View::Matches,
             "gaming-awards" => View::Awards,
             "gaming-detail" => View::Details,
             "gaming-stats" => View::Stats,
@@ -110,7 +83,7 @@ impl GamingPage {
         Self {
             recap,
             demo: true,
-            totals: if !league {
+            totals: if mode != "gaming-recap" {
                 Default::default()
             } else {
                 HashMap::from([(
@@ -119,15 +92,6 @@ impl GamingPage {
                         count: 12,
                         longest: 2962,
                         lifetime: 26490,
-                        score: history::Counter {
-                            matches: 10,
-                            kills: 72,
-                            deaths: 36,
-                            assists: 97,
-                            best: 16,
-                            wins: 6,
-                            losses: 4,
-                        },
                         ..Default::default()
                     },
                 )])

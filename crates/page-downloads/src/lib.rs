@@ -576,6 +576,11 @@ fn anticipate_only_measured_transfers_once_per_running_batch() {
 }
 
 impl Page for DownloadsPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.snap.running > 0 { Busy } else { Quiet }
+    }
+
     fn picker_open(&self) -> bool { self.picker.is_some() }
 
     fn take_download_anticipation(&mut self) -> bool {

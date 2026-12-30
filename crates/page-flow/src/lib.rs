@@ -508,6 +508,11 @@ impl FlowPage {
     }
 }
 impl Page for FlowPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.unread_heads.is_empty() { Quiet } else { Unread }
+    }
+
     fn open_reply(&mut self, entry_id: &str) -> bool {
         self.switch(1);
         self.select_chat(entry_id, true)

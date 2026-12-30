@@ -665,6 +665,10 @@ fn tone(fx: bool, ui: &mut Ui, th: &Theme, r: Rect, f: &mut AudioFx) -> bool {
     held
 }
 impl Page for Studio {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.player.as_ref().is_some_and(|p| p.status() == LIVE) { Playing } else { Quiet }
+    }
     fn shown(&mut self, _: &mut Cx) {
         if let Some(a) = &self.audio {
             a.refresh_devices();

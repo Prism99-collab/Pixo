@@ -150,7 +150,42 @@ pub(super) fn paint(
                     );
                 }
             }
-            "concerned" => {
+            "peaceful" | "cozy" => ui.cv.arc(eye, 1.45, 110., 140., ink, &Stroke::round(1.25)),
+            "inbox" | "sleuth" | "attentive" | "ready" => {
+                let r = match mood {
+                    "sleuth" if side < 0. => 1.35,
+                    "inbox" => 1.85,
+                    "attentive" => 1.48,
+                    _ => 1.65,
+                };
+                ui.cv
+                    .fill_ellipse(eye, r, (r + 0.35 + pulse * 0.32) * open.max(0.25), ink);
+                if mood == "inbox" && open > 0.6 {
+                    ui.cv.fill_circle(
+                        pt(x + 0.55, y - 0.65),
+                        0.56,
+                        if th.is_neon() {
+                            rgb(0x091022)
+                        } else {
+                            rgb(0xf5f6ff)
+                        },
+                    );
+                }
+            }
+            "focused" | "locked-in" | "reading" | "calculating" | "working" => {
+                let h = (if mood == "reading" { 2.3 } else { 3.2 } * open).max(0.95);
+                ui.cv
+                    .fill_rrect(rect(x - 1.48, y - h * 0.5, 2.96, h), 0.82, ink);
+                if mood == "locked-in" || (side > 0. && mood == "calculating") {
+                    ui.cv.line(
+                        pt(x - side * 1.4, y - 2.3),
+                        pt(x + side * 1.35, y - 3.1),
+                        ink,
+                        &Stroke::round(0.88),
+                    );
+                }
+            }
+            "brr" | "toasty" | "concerned" => {
                 ui.cv.fill_ellipse(eye, 1.22, 1.54 * open.max(0.28), ink);
                 ui.cv.line(
                     pt(x - side * 1.35, y - 2.95),
@@ -240,6 +275,14 @@ pub(super) fn paint(
             ink,
             &Stroke::round(0.84),
         ),
+        "brr" => ui.cv.stroke_path(
+            "M-1.65 0 L-.8 -.7 L0 0 L.85 -.7 L1.65 0",
+            mouth,
+            1.,
+            ink,
+            &Stroke::round(0.85),
+        ),
+        "inbox" | "toasty" | "raincoat" => ui.cv.fill_circle(mouth, 0.85, ink),
         "sad" | "overload" | "concerned" => ui.cv.arc(
             pt(c.x, c.y + 4.3),
             1.4,
@@ -264,14 +307,29 @@ pub(super) fn paint(
         _ if playing && mood == "idle" && beat > 0.24 => {
             ui.cv.fill_ellipse(mouth, 1.36, 0.45 + beat, ink)
         }
-        _ if smile || matches!(mood, "wink" | "love" | "proud") => ui.cv.arc(
-            pt(c.x, c.y + 2.5),
-            1.35,
-            112.,
-            136.,
-            ink,
-            &Stroke::round(0.82),
-        ),
+        _ if smile
+            || matches!(
+                mood,
+                "wink"
+                    | "love"
+                    | "proud"
+                    | "content"
+                    | "attentive"
+                    | "cozy"
+                    | "ready"
+                    | "sleuth"
+                    | "peaceful"
+            ) =>
+        {
+            ui.cv.arc(
+                pt(c.x, c.y + 2.5),
+                1.35,
+                112.,
+                136.,
+                ink,
+                &Stroke::round(0.82),
+            )
+        }
         _ => {}
     }
     if !motion || e == 0. {

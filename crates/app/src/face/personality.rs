@@ -129,6 +129,7 @@ pub(crate) fn preview(
         hat,
         &face,
         Some(animate),
+        None,
     );
     ui.pop();
 }

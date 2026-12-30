@@ -446,6 +446,11 @@ impl Drop for CallsPage {
     }
 }
 impl Page for CallsPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.active.is_some() { Linked } else { Quiet }
+    }
+
     fn shown(&mut self, cx: &mut Cx) {
         self.visible = true;
         // Validate the call before displaying a previously typed reply.

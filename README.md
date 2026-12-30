@@ -16,6 +16,8 @@ A small notch at the top of your screen. Change the song, check your mic or jot 
 
 ## Getting started
 
+Already installed the first 3.8.0 build? Run the installer above once more to get the revised build. The version number is unchanged, so the updater won’t prompt you.
+
 Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the Intel or AMD download. Choose ARM64 for a Snapdragon PC.
 
 1. Run the installer. Move your pointer to the top edge of the screen or press <kbd>Win</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd>.

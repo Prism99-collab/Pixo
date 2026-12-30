@@ -723,6 +723,10 @@ impl Costs {
 }
 
 impl Page for UsagePage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.rx.is_some() { Busy } else { Quiet }
+    }
     fn shown(&mut self, _: &mut Cx) {
         self.poll();
         if time::now_unix() >= self.next {

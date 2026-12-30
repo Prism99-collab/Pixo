@@ -643,6 +643,9 @@ impl HomePage {
 }
 
 impl Page for HomePage {
+    fn music_beat(&self) -> f32 {
+        if self.s.media.playing && !self.feed.eco { self.beat } else { 0. }
+    }
     fn draw_status(&self, ui: &mut Ui, th: &Theme, room: Rect) -> f32 {
         device_rings(ui, th, pt(room.x, room.cy()), room.w, self.batteries())
     }

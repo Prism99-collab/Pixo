@@ -280,6 +280,26 @@ impl WeatherPage {
     }
 }
 impl Page for WeatherPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        let Some(f) = self.state.last.as_ref().filter(|_| !self.finding) else { return Quiet };
+        if !self.preview && time::parse_iso(&f.fetched_utc).is_none_or(|t| !(0..3600).contains(&(time::now_unix() - t))) {
+            return Quiet;
+        }
+        let now = &f.current;
+        match now.code {
+            95..=99 => Storm,
+            71..=77 | 85..=86 => Chilly,
+            51..=67 | 80..=82 => Rain,
+            _ if now.temp <= 8. => Chilly,
+            _ if now.temp >= 32. => Hot,
+            2 | 3 | 45 | 48 => Overcast,
+            0 | 1 if now.is_day => Sun,
+            0 | 1 => Moon,
+            _ => Quiet,
+        }
+    }
+
     fn shown(&mut self, _cx: &mut Cx) {
         if self.preview {
             return;
@@ -376,6 +396,22 @@ impl Page for WeatherPage {
         }
         self.forecast(ui, cx, r);
     }
+}
+
+#[test]
+fn header_uses_current_conditions_in_celsius_and_ignores_stale_forecasts() {
+    use pixo_kit::page::FaceSignal::*;
+    let mut page = WeatherPage::sample();
+    page.state.fahrenheit = Some(true);
+    for (code,temp,day,signal) in [(0,6.,true,Chilly),(3,21.,true,Overcast),
+        (0,18.,false,Moon),(1,23.,true,Sun),(95,7.,true,Storm),(63,16.,true,Rain),(0,36.,true,Hot)] {
+        let current = &mut page.state.last.as_mut().unwrap().current;
+        (current.code,current.temp,current.is_day) = (code,temp,day);
+        assert_eq!(page.face_signal(),signal);
+    }
+    page.preview = false;
+    page.state.last.as_mut().unwrap().fetched_utc.clear();
+    assert_eq!(page.face_signal(),Quiet);
 }
 
 #[test]

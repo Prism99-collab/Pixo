@@ -380,6 +380,21 @@ pub(crate) fn head(ui: &mut Ui, th: &Theme, c: Rect, title: &str, facts: &str) {
 }
 
 impl Page for HardwarePage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        let s = &self.snap;
+        let gpu = s.gpus.iter().filter_map(|g| g.temp_c).reduce(f32::max);
+        let system = s.thermal_zone.as_ref().map(|z| z.celsius);
+        let load = s.cpu.into_iter().chain(s.gpu_load()).reduce(f32::max);
+        if gpu >= Some(88.) || system >= Some(92.) || load >= Some(95.) || (s.memory.total > 0 && s.memory.percent() >= 95.) {
+            Strained
+        } else if gpu >= Some(78.) || system >= Some(80.) || load >= Some(80.) {
+            Warm
+        } else if load.is_some() || gpu.is_some() || system.is_some() {
+            Comfortable
+        } else { Quiet }
+    }
+
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         self.refresh(ui);
         let th = cx.th;

@@ -484,6 +484,11 @@ fn mono(th: &Theme, size: f32) -> TextStyle {
     th.text(size).font(Font::MONO)
 }
 impl Page for TerminalPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.pending { Busy } else { Quiet }
+    }
+
     fn restart_blocked(&self) -> bool {
         self.pending && self.session.as_ref().is_some_and(Session::busy)
     }

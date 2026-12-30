@@ -1,7 +1,6 @@
 //! Foreground game policy. Never start a trace for an unclassified app.
 //! Trace startup/shutdown can block. One lazy worker serializes the two, and
 //! each target gets an independent result so late frames cannot cross games.
-mod league;
 mod recording;
 
 use pixo_core::settings::Settings;
@@ -319,7 +318,6 @@ struct Game {
     handle: Option<OwnedHandle>,
     check_at: f64,
     recording: Option<Recording>,
-    league: Option<league::Reader>,
 }
 
 impl Game {
@@ -337,7 +335,6 @@ impl Game {
             handle,
             check_at: 0.,
             recording: None,
-            league: None,
         }
     }
 
@@ -370,8 +367,7 @@ impl Game {
             (r.id, r.name) = (id, name);
         }
         r.sample(None, false);
-        let mut s = r.summary();
-        s.score = self.league.take().and_then(|reader| reader.score());
+        let s = r.summary();
         (s.seconds > 0).then_some(s)
     }
 }
@@ -659,30 +655,6 @@ impl Tracker {
         }
         self.sample(hw, now);
         self.trace(s, changed);
-        if self.focused || changed || !s.gaming_history {
-            let focused = self.focused;
-            let len = self.running.len();
-            for (i, g) in self.running.iter_mut().enumerate() {
-                if !s.gaming_history || g.recording.is_none() {
-                    g.league = None;
-                    continue;
-                }
-                if changed || focused && i + 1 == len {
-                    if !league::eligible(&g.path) {
-                        continue;
-                    }
-                    let enabled = g
-                        .recording
-                        .as_ref()
-                        .is_some_and(|r| pixo_page_gaming::league_enabled(&r.id));
-                    if !enabled {
-                        g.league = None
-                    } else if g.league.is_none() {
-                        g.league = league::Reader::start()
-                    }
-                }
-            }
-        }
         let extra =
             s.fps_cpu || s.fps_gpu || s.fps_cpu_temp || s.fps_gpu_temp || s.fps_ram || s.fps_ping;
         let stats = s.gaming_history || self.counting() && extra;

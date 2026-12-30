@@ -378,6 +378,11 @@ impl Drop for ToolboxPage {
     }
 }
 impl Page for ToolboxPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.rx.is_some() { Busy } else { Quiet }
+    }
+
     fn restart_blocked(&self) -> bool { self.rx.is_some() || self.dialog }
     fn picker_open(&self) -> bool { self.dialog }
 

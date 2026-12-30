@@ -121,6 +121,11 @@ impl ToolsPage {
     }
 }
 impl Page for ToolsPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.running_seconds().is_some() { Busy } else { Quiet }
+    }
+
     fn picker_open(&self) -> bool { self.picker.is_some() }
 
     fn hidden(&mut self) {

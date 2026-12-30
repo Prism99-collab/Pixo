@@ -291,6 +291,11 @@ impl PhonePage {
     }
 }
 impl Page for PhonePage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.snapshot.busy { Busy } else if self.code.is_some() { Linked } else { Quiet }
+    }
+
     fn restart_blocked(&self) -> bool {
         !self.pending.is_empty() || self.link.as_ref().is_some_and(|link| link.snapshot().busy)
     }

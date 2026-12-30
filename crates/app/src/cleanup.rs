@@ -375,6 +375,11 @@ fn line(
 }
 
 impl Page for CleanupPage {
+    fn face_signal(&self) -> pixo_kit::page::FaceSignal {
+        use pixo_kit::page::FaceSignal::*;
+        if self.pending.is_some() || self.ram_job.is_some() { Busy } else { Quiet }
+    }
+
     fn shown(&mut self, _: &mut Cx) {
         self.next = 0.;
         if self.checked.is_some_and(|t| t.elapsed().as_secs() > 30)
