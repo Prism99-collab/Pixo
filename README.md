@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/Pixo-Setup-3.7.3-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/Pixo-Setup-3.7.3-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/Pixo-Setup-3.8.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/Pixo-Setup-3.8.0-arm64.exe)**
 
-[What’s new in 3.7.3](https://github.com/Prism99-collab/Pixo/releases/tag/v3.7.3) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.8.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.8.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -30,7 +30,7 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.7.3/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/SHA256SUMS.txt).
 
 ## Gaming
 
@@ -67,6 +67,12 @@ Open **Preferences → Appearance → Face** and hover over a personality to pre
 - **Phone** sends files and text both ways over your local network. Scan the QR code with your phone and keep the link private. For desktop control, [set up Phone Remote](docs/PHONE-REMOTE.md) with TailRemote.
 - **Hardware** shows recent activity and the readings your PC makes available.
 - **AI usage** shows limits and estimated costs. To see Claude or ChatGPT limits, open **Limits → Choose providers** and choose which sign-ins Pixo can use.
+
+### Seeing an unread badge without a message?
+
+In **Windows Settings → System → Notifications → Discord**, allow notifications in Notification Center. You can leave banners off. Check that Discord’s desktop notifications are enabled too. Flow can show the text of new notifications when Discord shares it.
+
+For a badge without text, open the conversation in **Flow → Chats** and choose **Load preview**. This opens the selected DM in Discord and may mark it read. Pixo shows the last visible message it can verify for that chat. If you’re scrolled up, the newest message may be farther down.
 
 ### Saving music
 
