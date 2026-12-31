@@ -23,6 +23,7 @@ The same little space holds your notes, recent files and PC controls. Pick the p
 
 **Windows 11 or Windows 10 version 2004 and later.** Press <kbd>Win</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> to open Pixo. The official app is free at home and at work.
 
-[Website](https://getpixo.github.io/) · [Setup and help](docs/GUIDE.md) · [Releases and checksums](https://github.com/Prism99-collab/Pixo/releases/latest) · [Report an issue](https://github.com/Prism99-collab/Pixo/issues/new)
+[🌐 Website](https://getpixo.github.io/) · [📖 Setup and help](docs/GUIDE.md) · [📦 Releases and checksums](https://github.com/Prism99-collab/Pixo/releases/latest) · [🐛 Report an issue](https://github.com/Prism99-collab/Pixo/issues/new)
 
-[Privacy](PRIVACY.md) · [License](LICENSE) · [Name and artwork](TRADEMARKS.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+[🔒 Privacy](PRIVACY.md) · [⚖️ License](LICENSE) · [🎨 Name and artwork](TRADEMARKS.md) · [🧩 Third-party notices](THIRD-PARTY-NOTICES.md)
+
