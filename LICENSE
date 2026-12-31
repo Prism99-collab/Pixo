@@ -3,14 +3,25 @@ Copyright (c) 2026 Prism. All rights reserved, except as granted below.
 
 Required Notice: Copyright (c) 2026 Prism (https://github.com/Prism99-collab/Pixo)
 
-## Using Pixo
+## Using the Windows app
 
-On top of the PolyForm Strict License below, Prism lets anyone download, install and use the official, unchanged
-builds of Pixo (the installers published on this repository's Releases page) for any purpose, including at work.
-This does not allow copying, changing, redistributing or building on the source code.
+Prism gives everyone permission to download, install and use the official,
+unchanged builds of Pixo for any purpose, including at work.
 
-Versions before 1.0.6 were published under the MIT license. These terms apply to version 1.0.6 and later.
-Open-source parts that ship with Pixo keep their own licenses (see THIRD-PARTY-NOTICES.md).
+This permission supplements the PolyForm Strict License below and grants
+no extra rights to the source code.
+
+To get Pixo for free or share it with a friend, use the official release page.
+https://github.com/Prism99-collab/Pixo/releases
+
+## Using the source code
+
+The PolyForm Strict License allows noncommercial use. It does not grant
+permission to distribute Pixo, modify it or create new works based on it.
+
+These terms apply from Pixo 1.0.6 onward. Earlier versions remain under
+the MIT License. Third-party components keep their own licenses, listed
+in THIRD-PARTY-NOTICES.md.
 
 ---
 

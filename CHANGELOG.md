@@ -558,7 +558,7 @@ If something still feels off, [tell us which page and theme you were using](http
   turn it back on in Settings.
 - French and Arabic now cover every page and every setting, and long words fit.
 - Settings: long choices drop under their title, and every section uses the full window.
-- The license is now PolyForm Strict: free to install and use, not to copy or redistribute. Earlier versions stay MIT.
+- Pixo now uses PolyForm Strict. Official builds remain free to use. Earlier versions keep their MIT license.
 
 ## [1.0.5] — 2026-12-02
 
