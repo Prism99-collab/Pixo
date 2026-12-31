@@ -2,12 +2,12 @@
 
 <img src="docs/logo.png" alt="" width="60" />
 
-# Pixo for Windows
+# Pixo 4 for Windows
 
 **A little notch for the things you reach for all day.**<br>
 Built in Rust by Prism.
 
-[**Download for Intel or AMD**](https://github.com/Prism99-collab/Pixo/releases/download/v3.9.0/Pixo-Setup-3.9.0-x64.exe)　·　[**Download for ARM64**](https://github.com/Prism99-collab/Pixo/releases/download/v3.9.0/Pixo-Setup-3.9.0-arm64.exe)
+[**Download for Intel or AMD**](https://github.com/Prism99-collab/Pixo/releases/download/v4.0.0/Pixo-Setup-4.0.0-x64.exe)　·　[**Download for ARM64**](https://github.com/Prism99-collab/Pixo/releases/download/v4.0.0/Pixo-Setup-4.0.0-arm64.exe)
 
 </div>
 

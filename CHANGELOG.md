@@ -1,5 +1,30 @@
 # Changelog
 
+## [4.0.0] — 2026-12-31
+
+### A quieter way to check Caps Lock
+
+Tap Caps Lock and Pixo briefly shows **Caps On** or **Caps Off**. Even the thin Line opens just enough to show the change, then slips back into place. There’s no sound to interrupt you.
+
+**Gaming** now takes your first keystroke when you click **Find a game**. Press **Ctrl+F** in the library to jump back to search. Large collections filter as you type without sorting every game again.
+
+**Toolbox** reads photos directly from disk to use less memory while resizing. If a conversion needs FFmpeg, Pixo asks before downloading it and checks the files before reusing them.
+
+### A few more fixes
+
+- **Ask Pixo** loads the chat list without reading every attachment into memory.
+- **Scrolling** stops at the spot where you let go, even in a short list. Holding the scrollbar still no longer keeps the page redrawing.
+- **First launch** starts with the Original theme, the Classic island, page transitions, Pixo’s face and sounds. You choose whether Pixo starts with Windows. Updating keeps your saved preferences.
+- **Preferences** now finds the System alerts switch when you search for “Caps Lock”. That switch also controls Wi-Fi and power alerts.
+
+### Getting Pixo 4
+
+Already using Pixo 3.0.4 or later? Open **Preferences → Updates** and choose **Install and restart**. You can leave the existing installation and profile folders in place.
+
+For a new installation, download **x64** for Intel or AMD, or **ARM64** for Windows on Arm. The installers are unsigned. You can compare your download with **SHA256SUMS.txt** on the [release page](https://github.com/Prism99-collab/Pixo/releases/tag/v4.0.0).
+
+[Setup and help](https://github.com/Prism99-collab/Pixo/blob/v4.0.0/docs/GUIDE.md) · [Full changes](https://github.com/Prism99-collab/Pixo/compare/v3.9.0...v4.0.0)
+
 ## [3.9.0] — 2026-12-31
 
 ### A smaller alert for the little things
