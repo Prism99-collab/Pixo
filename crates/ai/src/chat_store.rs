@@ -7,7 +7,9 @@
 use crate::util::{iso_local, lock, text_of};
 use pixo_core::{paths, store, time};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -98,16 +100,20 @@ pub fn usage() -> (usize, u64) {
 
 /// What a chat keeps on disk: the words, not the bulk. Long results of older steps (a web page it read, a folder
 /// listing) are cut to their start: the answer that used them is kept whole.
-fn slim(messages: &[Value]) -> Vec<Value> {
-    let mut copy = messages.to_vec();
+fn slim(messages: &[Value]) -> Vec<Cow<'_, Value>> {
+    let mut copy: Vec<_> = messages.iter().map(Cow::Borrowed).collect();
     let old = copy.len().saturating_sub(6);
     for m in &mut copy[..old] {
         if m.get("role").and_then(Value::as_str) != Some("tool") {
             continue;
         }
-        let content = text_of(m.get("content"));
+        let content = match m.get("content") {
+            Some(Value::String(s)) => Cow::Borrowed(s.as_str()),
+            other => Cow::Owned(text_of(other)),
+        };
         if crate::util::len(&content) > 1200 {
-            m["content"] = Value::String(format!("{}\n…(shortened when saved)", crate::util::cut(&content, 1200)));
+            let short = format!("{}\n…(shortened when saved)", crate::util::cut(&content, 1200));
+            m.to_mut()["content"] = Value::String(short);
         }
     }
     copy
@@ -119,10 +125,15 @@ static SAVE: Mutex<()> = Mutex::new(());
 pub fn save(s: &ChatSession) {
     let _one = lock(&SAVE);
     let _ = fs::create_dir_all(folder());
-    let o = json!({
-        "id": s.id, "title": s.title, "created": iso_local(s.created), "updated": iso_local(s.updated),
-        "model": s.model, "messages": slim(&s.messages),
-    });
+    #[derive(serde::Serialize)]
+    struct Saved<'a> {
+        id: &'a str, title: &'a str, created: String, updated: String,
+        model: &'a str, messages: Vec<Cow<'a, Value>>,
+    }
+    let o = Saved {
+        id: &s.id, title: &s.title, created: iso_local(s.created), updated: iso_local(s.updated),
+        model: &s.model, messages: slim(&s.messages),
+    };
     // (a write cut short keeps the last good one: id.json.bak)
     if !store::save_path(&file_of(&s.id), &o) {
         pixo_core::log!("chats: not saved");
@@ -152,14 +163,24 @@ fn current() -> Summary {
         return known.clone();
     }
     let files = files();
-    let latest = files.first().and_then(|f| f.0.file_stem()).and_then(|id| load(&id.to_string_lossy())).map(|s| Info { turns: s.user_turns(), id: s.id, title: s.title, updated: s.updated, model: s.model });
+    let latest = files.first().and_then(|(path, modified, _)| {
+        read_info(path, *modified).or_else(|| {
+            // Keep the full reader's recovery path for a damaged primary file.
+            let s = load(&path.file_stem()?.to_string_lossy())?;
+            Some(Info { turns: s.user_turns(), id: s.id, title: s.title, updated: s.updated, model: s.model })
+        })
+    });
     let fresh = (latest, files.len(), stamp);
     *lock(&SUMMARY) = Some(fresh.clone());
     fresh
 }
 
 pub fn load(id: &str) -> Option<ChatSession> {
-    let o: Value = store::load_path(&file_of(id))?;
+    let mut o: Value = store::load_path(&file_of(id))?;
+    let messages = match o.get_mut("messages").map(Value::take) {
+        Some(Value::Array(values)) => values,
+        _ => Vec::new(),
+    };
     let now = time::now_unix();
     let date = |name: &str| o.get(name).and_then(Value::as_str).and_then(time::parse_iso).unwrap_or(now);
     Some(ChatSession {
@@ -168,7 +189,7 @@ pub fn load(id: &str) -> Option<ChatSession> {
         model: text_of(o.get("model")),
         created: date("created"),
         updated: date("updated"),
-        messages: o.get("messages").and_then(Value::as_array).cloned().unwrap_or_default(),
+        messages,
     })
 }
 
@@ -177,21 +198,39 @@ pub fn list() -> Vec<Info> {
     recent(usize::MAX)
 }
 
+/// Skip message bodies, attachments and tool output while listing history.
+fn read_info(path: &std::path::Path, modified: SystemTime) -> Option<Info> {
+    #[derive(serde::Deserialize)]
+    struct Turn {
+        role: Option<String>,
+        auto: Option<serde::de::IgnoredAny>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Header {
+        title: Value,
+        updated: Option<String>,
+        model: Option<Value>,
+        messages: Option<Vec<Turn>>,
+    }
+    let mut reader = BufReader::new(fs::File::open(path).ok()?);
+    if reader.fill_buf().ok()?.starts_with(b"\xEF\xBB\xBF") { reader.consume(3); }
+    let h: Header = serde_json::from_reader(reader).ok()?;
+    let written = modified.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    Some(Info {
+        id: path.file_stem()?.to_string_lossy().into_owned(),
+        title: text_of(Some(&h.title)),
+        updated: h.updated.as_deref().and_then(time::parse_iso).unwrap_or(written),
+        turns: h.messages.into_iter().flatten().filter(|m| m.role.as_deref() == Some("user") && m.auto.is_none()).count(),
+        model: text_of(h.model.as_ref()),
+    })
+}
+
 /// The newest few kept chats: only their files are read (newest first by the file's own date), so showing the last
 /// two doesn't parse sixty chats, pictures and all.
 pub fn recent(count: usize) -> Vec<Info> {
     let mut list = Vec::new();
     for (path, modified, _) in files().into_iter().take(count) {
-        let Some(r) = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()) else { continue };
-        let (Some(title), Some(id)) = (r.get("title"), path.file_stem()) else { continue };
-        let written = modified.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        list.push(Info {
-            id: id.to_string_lossy().into_owned(),
-            title: text_of(Some(title)),
-            updated: r.get("updated").and_then(Value::as_str).and_then(time::parse_iso).unwrap_or(written),
-            turns: r.get("messages").and_then(Value::as_array).map_or(0, |m| user_turns(m)),
-            model: text_of(r.get("model")),
-        });
+        if let Some(info) = read_info(&path, modified) { list.push(info); }
     }
     list.sort_by(|a, b| b.updated.cmp(&a.updated));
     list
@@ -330,6 +369,25 @@ mod tests {
         assert_eq!(usage().0, 1);
         delete(&s.id);
         assert_eq!((count(), latest(), load(&s.id)), (0, None, None));
+    }
+
+    #[test]
+    fn history_skips_attachments_and_counts_the_same_user_turns() {
+        let (_guard, _dir) = crate::util::testing::data();
+        let mut s = ChatSession::new();
+        s.title = "History".into();
+        s.messages = vec![
+            json!({"role":"user","content":[{"data":"a".repeat(128 * 1024)}]}),
+            json!({"role":"assistant","content":"ok"}),
+            json!({"role":"user","auto":null}),
+            json!({"role":"user","auto":false}),
+        ];
+        assert!(slim(&s.messages).iter().all(|v| matches!(v, Cow::Borrowed(_))));
+        save(&s);
+        let info = read_info(&file_of(&s.id), SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(info.turns, s.user_turns());
+        assert_eq!(load(&s.id).unwrap(), s);
+        delete(&s.id);
     }
 
     #[test]

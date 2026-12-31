@@ -74,6 +74,7 @@ impl Gfx {
     }
 
     fn decode_bytes(&self, bytes: &[u8]) -> Option<IWICBitmapSource> {
+        if bytes.is_empty() || bytes.len() > u32::MAX as usize { return None; }
         unsafe {
             let stream = self.wic.CreateStream().ok()?;
             stream.InitializeFromMemory(bytes).ok()?;
@@ -84,9 +85,6 @@ impl Gfx {
 
     /// Decodes a picture held in memory. `max_px` caps its longer side (0: as it is).
     pub fn image_from_bytes(&self, bytes: &[u8], max_px: u32) -> Option<Image> {
-        if bytes.is_empty() {
-            return None;
-        }
         // the stream reads `bytes` lazily: the bitmap is made before this returns
         let frame = self.decode_bytes(bytes)?;
         self.from_source(&frame, max_px)
@@ -103,7 +101,10 @@ impl Gfx {
 
     /// From premultiplied BGRA pixels, top row first.
     pub fn image_from_bgra(&self, width: u32, height: u32, bgra: &[u8]) -> Option<Image> {
-        if width == 0 || height == 0 || bgra.len() < (width * height * 4) as usize {
+        // Validate the pitch and total before handing a raw pointer to Direct2D.
+        let pitch = width.checked_mul(4)?;
+        let required = pitch.checked_mul(height)?;
+        if required == 0 || bgra.len() < required as usize {
             return None;
         }
         unsafe {
@@ -114,7 +115,7 @@ impl Gfx {
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                 ..Default::default()
             };
-            let bmp = self.dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(bgra.as_ptr() as *const _), width * 4, &props).ok()?;
+            let bmp = self.dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(bgra.as_ptr() as *const _), pitch, &props).ok()?;
             Some(Image { bmp, width, height })
         }
     }
@@ -171,9 +172,25 @@ impl Pixels {
         unsafe {
             let (mut w, mut h) = (0u32, 0u32);
             conv.GetSize(&mut w, &mut h).ok()?;
-            let mut bgra = vec![0u8; w.checked_mul(4)?.checked_mul(h)? as usize];
-            conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ok()?;
+            let pitch = w.checked_mul(4)?;
+            let len = pitch.checked_mul(h)? as usize;
+            if len == 0 { return None; }
+            let mut bgra = Vec::new();
+            bgra.try_reserve_exact(len).ok()?;
+            bgra.resize(len, 0);
+            conv.CopyPixels(std::ptr::null(), pitch, &mut bgra).ok()?;
             Some(Pixels { width: w, height: h, bgra })
         }
     }
+}
+
+#[test]
+fn upload_rejects_invalid_sizes_before_calling_direct2d() {
+    crate::win::init_com();
+    let gfx = Gfx::new(true).unwrap();
+    for (w, h) in [(0, 1), (1, 0), (1, 2), (u32::MAX, 2), (32768, 32768)] {
+        assert!(gfx.image_from_bgra(w, h, &[0; 4]).is_none());
+    }
+    assert!(gfx.image_from_bgra(1, 1, &[0; 4]).is_some());
+    assert!(gfx.pixels_from_bytes(&[], 64).is_none());
 }

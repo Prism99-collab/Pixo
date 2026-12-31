@@ -132,15 +132,45 @@ fn tile_name(name: &str) -> std::borrow::Cow<'_, str> {
     name.into()
 }
 
+fn matches_query(name: &str, store: &str, lower: &str) -> bool {
+    if lower.is_empty() { return true; }
+    let contains = |s: &str| {
+        if s.is_ascii() {
+            s.as_bytes().windows(lower.len()).any(|w| w.eq_ignore_ascii_case(lower.as_bytes()))
+        } else {
+            s.to_lowercase().contains(lower)
+        }
+    };
+    contains(name) || contains(store)
+        || matches!(tile_name(name), std::borrow::Cow::Owned(alias) if contains(&alias))
+}
+
+#[test]
+fn search_handles_abbreviations_stores_and_unicode() {
+    assert!(matches_query("Grand Theft Auto V", "Epic", "gta v"));
+    assert!(matches_query("Été", "Steam", "été"));
+    assert!(matches_query("North", "Game Pass", "pass"));
+    assert!(!matches_query("North", "Steam", "south"));
+}
+
 impl GamingPage {
+    fn apply_query(&mut self) {
+        let lower = self.query.trim().to_lowercase();
+        self.order.clear();
+        let games = &self.db.games;
+        self.order.extend(self.ranked.iter().copied().filter(|&i| {
+            let game = &games[i];
+            matches_query(&game.name, &game.store, &lower)
+        }));
+    }
+
     pub(super) fn filter(&mut self) {
-        let q = self.query.trim().to_lowercase();
         let mut recency = HashMap::new();
         for s in self.sessions.iter().rev() {
             recency.insert(&s.id, s.ended);
         }
         let games = &self.db.games;
-        self.order = (0..games.len())
+        self.ranked = (0..games.len())
             .filter(|&i| {
                 let g = &games[i];
                 self.db.hidden.contains(&g.id) == self.hidden_only
@@ -151,13 +181,9 @@ impl GamingPage {
                             3 => recency.contains_key(&g.id),
                             _ => true,
                         })
-                    && (q.is_empty()
-                        || g.name.to_lowercase().contains(&q)
-                        || tile_name(&g.name).to_lowercase().contains(&q)
-                        || g.store.to_lowercase().contains(&q))
             })
             .collect();
-        self.order.sort_by_cached_key(|&i| {
+        self.ranked.sort_by_cached_key(|&i| {
             let g = &games[i];
             let rank = if self.sort == 4 {
                 (false, 0, false)
@@ -175,6 +201,7 @@ impl GamingPage {
             )
         });
         self.refilter = false;
+        self.apply_query();
     }
 
     pub(super) fn sessions_view(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
@@ -302,25 +329,38 @@ impl GamingPage {
         let search = id("games.find");
         let density_w = if r.w >= 370. { 56. } else { 29. };
         let density = at(r.w - 102. - density_w, 0., density_w, 27.);
+        let mut field_w = r.w - 214. - density_w;
+        let mut focus_search = cx.current && !cx.menu.is_open() && ui.take_key(70, true, false);
+        if !self.query.is_empty() && field_w >= 95. {
+            field_w -= 26.;
+            if icon(ui, th, at(107. + field_w, 1., 24., 25.), "game.clear.query", "\u{E711}", "Clear search") {
+                self.query.clear();
+                if !self.refilter { self.apply_query(); }
+                ui.st.scroll(sid).jump(0.);
+                focus_search = true;
+            }
+        }
+        if focus_search { ui.set_focus(search); }
         let edit = field(
             ui,
             th,
             search,
-            at(105., 0., r.w - 214. - density_w, 27.),
+            at(105., 0., field_w, 27.),
             &mut self.query,
             "Find a game",
         );
-        self.focus = edit.focused;
+        self.focus = edit.wants_keyboard() || focus_search;
         if edit.changed {
-            self.refilter = true;
+            if !self.refilter { self.apply_query(); }
             ui.st.scroll(sid).jump(0.)
         }
         if edit.submitted {
-            self.filter();
+            if self.refilter { self.filter(); }
             if let Some(&i) = self.order.first() {
                 let k = self.db.games[i].id.clone();
                 self.select(&k, View::Details);
                 ui.set_focus(0);
+                self.focus = false;
                 return;
             }
         }
@@ -441,9 +481,10 @@ impl GamingPage {
         }
         if self.order.is_empty() {
             let loading = self.worker.is_some();
+            let offset = ((r.h - 216.) * 0.5).max(-16.);
             ui.cv.text(
                 "\u{E7FC}",
-                at(0., 54., r.w, 39.),
+                at(0., 54. + offset, r.w, 39.),
                 &th.icon(31.).color(th.accent).center().middle(),
             );
             ui.cv.text(
@@ -454,7 +495,7 @@ impl GamingPage {
                 } else {
                     "No matching games"
                 },
-                at(0., 97., r.w, 24.),
+                at(0., 97. + offset, r.w, 24.),
                 &th.title(16.).center().middle(),
             );
             ui.cv.text(
@@ -463,14 +504,14 @@ impl GamingPage {
                 } else {
                     "Try another filter or refresh your library"
                 },
-                at(0., 123., r.w, 18.),
+                at(0., 123. + offset, r.w, 18.),
                 &th.text_dim(12.).center().middle(),
             );
             if !loading {
                 if btn(
                     ui,
                     th,
-                    at(r.w / 2. - 111., 150., 107., 30.),
+                    at(r.w / 2. - 111., 150. + offset, 107., 30.),
                     "game.empty",
                     "Add game",
                     Tone::Accent,
@@ -480,7 +521,7 @@ impl GamingPage {
                 if btn(
                     ui,
                     th,
-                    at(r.w / 2. + 4., 150., 107., 30.),
+                    at(r.w / 2. + 4., 150. + offset, 107., 30.),
                     "game.import",
                     "Import Steam",
                     Tone::Plain,
@@ -635,13 +676,15 @@ impl GamingPage {
                     ui.cv
                         .fill_rrect(rect(b.cx() - 9., b.bottom() - 2., 18., 2.), 1., c.a(0.9));
                 }
-                let size = (b.h - 20.).min(if compact { 25. } else { 40. })
+                let two_lines = b.h >= 76.;
+                let art_h = b.h - if two_lines { 30. } else { 18. };
+                let size = (art_h - 4.).min(if compact { 25. } else { 40. })
                     + if ui.st.reduce_motion || th.quiet {
                         0.
                     } else {
                         (lift - press) * 1.5
                     };
-                let center = pt(b.cx(), b.y + (b.h - 16.) * 0.5 - lift);
+                let center = pt(b.cx(), b.y + art_h * 0.5 - lift);
                 if lift > 0.01 {
                     ui.cv.fill_ellipse(
                         center,
@@ -658,7 +701,6 @@ impl GamingPage {
                     self.wake.as_ref(),
                 );
                 let label = tile_name(&g.name);
-                let two_lines = b.h >= 76.;
                 let font = if compact || (!two_lines && label.chars().count() > 14) {
                     10.
                 } else {
@@ -672,11 +714,11 @@ impl GamingPage {
                     .trim();
                 let (label_rect, style) = if two_lines {
                     (
-                        rect(b.x, b.bottom() - 28., b.w, 28.),
+                        rect(b.x, b.bottom() - 30., b.w, 28.),
                         style.wrap().max_lines(2),
                     )
                 } else {
-                    (rect(b.x, b.bottom() - 17., b.w, 16.), style.middle())
+                    (rect(b.x, b.bottom() - 18., b.w, 16.), style.middle())
                 };
                 ui.cv.text(&label, label_rect, &style);
                 if !g.installed || db.pinned.contains(&g.id) {

@@ -1,10 +1,12 @@
-# Privacy in Pixo 3
+# Privacy in Pixo
 
 You can use Pixo without creating an account. This page explains what stays on your PC, when Pixo contacts an outside service and what to check before sharing a screenshot.
 
 ## On your PC
 
-Pixo 3 stores your profile in `%APPDATA%\Pixo3`. The first time you open it, Pixo can copy settings, notes, reminders, chats, clipboard items and activity history from `%APPDATA%\Pixo`. Your Pixo 2 profile stays separate. Changes you make later don’t sync between versions.
+Pixo 4 keeps using `%APPDATA%\Pixo3` so you can pick up where you left off after an update. On first launch, Pixo can copy settings, notes, reminders, chats, clipboard items and activity history from the older `%APPDATA%\Pixo` folder. Your Pixo 2 profile stays separate. Changes you make later don’t sync between the two profiles.
+
+- **Caps Lock** shows the current on or off state reported by Windows. The indicator doesn’t record what you type or add an entry to your notifications. You can turn it off with **Preferences → Alerts → System alerts**.
 
 - **Audio** processes local files on your PC. When you start Live, Pixo processes the mix of every app on the playback device you select. Live does not use the microphone, save the stream or upload it.
 - **Home, Hardware and Music** read system status, active media, audio devices and available sensor data. Optional battery helpers can query supported wireless receivers.

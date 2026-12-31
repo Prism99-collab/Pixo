@@ -155,9 +155,9 @@ impl Window {
         let h = win::create_window(
             class,
             if chat.is_some() {
-                "Pixo 3  ·  Ask Pixo"
+                "Pixo 4  ·  Ask Pixo"
             } else {
-                "Pixo 3  ·  Preferences"
+                "Pixo 4  ·  Preferences"
             },
             WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             WS_OVERLAPPEDWINDOW,

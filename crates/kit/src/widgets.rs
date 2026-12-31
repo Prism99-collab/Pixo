@@ -579,7 +579,7 @@ pub fn field(ui: &mut Ui, th: &Theme, id: Id, r: Rect, text: &mut String, placeh
     let accent = th.accent.mix(th.ink, (0.64 - th.accent.luma()).max(0.18));
     style.selection = accent.a(0.32);
     style.caret = accent;
-    ui.edit(id, r.inset_xy(10.0, 0.0), text, &style)
+    ui.edit_in(id, r, r.inset_xy(10.0, 0.0), text, &style)
 }
 
 /// A setting's row: its name on the left (and a line under it, if any), the switch on the right.

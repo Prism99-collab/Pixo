@@ -9,8 +9,10 @@ use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapPropertySet, BitmapRotation, BitmapTransform, BitmapTypedValue, ColorManagementMode,
     ExifOrientationMode,
 };
-use windows::Storage::StorageFile;
-use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
+use windows::Storage::{FileAccessMode, StorageFile};
+use windows::Storage::Streams::{DataReader, FileRandomAccessStream, InMemoryRandomAccessStream};
+#[cfg(test)]
+use windows::Storage::Streams::DataWriter;
 
 /// A picture's pixels, upright (the camera's turn applied), as straight BGRA.
 #[derive(Clone, Debug, Default)]
@@ -39,6 +41,7 @@ pub(super) enum Format {
     Tiff,
 }
 
+#[cfg(test)]
 fn stream_of(bytes: &[u8]) -> Result<InMemoryRandomAccessStream> {
     let stream = InMemoryRandomAccessStream::new()?;
     // (written through its own writer, so the stream itself still stands at the start)
@@ -79,10 +82,21 @@ pub(super) fn byte_len(w: u32, h: u32) -> Option<usize> {
     (n > 0).then_some(n as usize)
 }
 
-/// Reads a picture file's bytes into upright pixels, optionally smaller and turned.
+/// Let the Windows codec seek in the file. Staging both a Vec and a WinRT
+/// memory stream kept two full compressed copies alive during the decode.
+pub(super) fn decode_file(path: &Path, fit_longest: Option<u32>, scale: f64, turn: Turn) -> Result<Pixels> {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let stream = FileRandomAccessStream::OpenAsync(&HSTRING::from(full.as_os_str()), FileAccessMode::Read)?.get()?;
+    pixels(BitmapDecoder::CreateAsync(&stream)?.get()?, fit_longest, scale, turn)
+}
+
+#[cfg(test)]
 pub(super) fn decode(bytes: &[u8], fit_longest: Option<u32>, scale: f64, turn: Turn) -> Result<Pixels> {
     let stream = stream_of(bytes)?;
-    let dec = BitmapDecoder::CreateAsync(&stream)?.get()?;
+    pixels(BitmapDecoder::CreateAsync(&stream)?.get()?, fit_longest, scale, turn)
+}
+
+fn pixels(dec: BitmapDecoder, fit_longest: Option<u32>, scale: f64, turn: Turn) -> Result<Pixels> {
     // the upright size (a phone photo is often stored on its side with a note to turn it)
     let (w, h) = (dec.OrientedPixelWidth()?, dec.OrientedPixelHeight()?);
     let (ow, oh, scaled) = scaled_size(w, h, fit_longest, scale);
@@ -102,11 +116,14 @@ pub(super) fn decode(bytes: &[u8], fit_longest: Option<u32>, scale: f64, turn: T
         t.SetScaledHeight(if sideways { ow } else { oh })?;
     }
     let data = dec.GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Straight, &t, ExifOrientationMode::RespectExifOrientation, ColorManagementMode::ColorManageToSRgb)?.get()?;
-    let bgra = data.DetachPixelData()?.to_vec();
+    let detached = data.DetachPixelData()?;
     let (pw, ph) = if matches!(turn, Turn::Right | Turn::Left) { (oh, ow) } else { (ow, oh) };
-    if bgra.len() != expected {
+    if detached.len() != expected {
         return Err(Error::from(HRESULT(0x8000_4005u32 as i32)));
     }
+    let mut bgra = Vec::new();
+    bgra.try_reserve_exact(expected).map_err(|_| Error::from(HRESULT(0x8007_000Eu32 as i32)))?;
+    bgra.extend_from_slice(&detached);
     let dpi = dec.DpiX().ok().filter(|d| *d > 0.0).unwrap_or(96.0);
     Ok(Pixels { bgra, w: pw, h: ph, dpi, scaled })
 }

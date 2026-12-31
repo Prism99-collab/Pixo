@@ -8,7 +8,9 @@ The installers are unsigned. Each release includes a file called **SHA256SUMS.tx
 
 - **Pixo 3.0.4 or later** checks for updates at startup when enabled. Choose **Install and restart** when you’re ready. To check manually or change that setting, open **Preferences → Updates**.
 - **Pixo 3.0.3 or earlier** needs one manual upgrade. Install over your existing copy to keep your settings.
-- **Pixo 2** should be closed before setup. You can remove the old app and keep its profile. Pixo 3 copies supported settings, notes and reminders on first launch. If you keep both, turn off startup for Pixo 2 to avoid shortcut conflicts.
+- **Pixo 2** should be closed before setup. You can remove the old app and keep its profile. Pixo copies supported settings, notes and reminders on first launch. If you keep both, turn off startup for Pixo 2 to avoid shortcut conflicts.
+
+Pixo 4 uses the same installation and profile folders as Pixo 3. You can leave those folders in place. To launch Pixo at sign-in, turn on **Preferences → General → Start with Windows**.
 
 ## Make it yours
 
@@ -20,13 +22,21 @@ The gear beside Search opens Preferences. Under **Appearance → Idle**, choose 
 
 ## Common questions
 
+**Can I turn off the Caps Lock indicator?**
+
+Search for **Caps Lock** in Preferences. The **System alerts** switch also controls Wi-Fi and power notices.
+
 **Why does Flow show an unread badge without a message?**
 
 Flow can show the text an app shares with Windows. For Discord, enable desktop notifications in Discord and allow Notification Center entries under **Windows Settings → System → Notifications → Discord**. Banners can stay off. **Load preview** in Flow opens the conversation in Discord and may mark it as read.
 
 **Why is the first conversion slower?**
 
-Pixo downloads larger tools such as FFmpeg when they’re needed. The files you convert stay on your PC. A Spotify link in Downloads looks up matching recordings on other services. The result can differ from the original. Only save material you have permission to use.
+Toolbox uses Windows’ built-in picture tools where possible. If a conversion needs FFmpeg and a verified copy isn’t available, Toolbox asks before downloading it. The files you convert stay on your PC.
+
+**Why does a song sound different from the one I linked?**
+
+A Spotify link in Downloads looks up matching recordings on other services. The result can differ from the original. Only save material you have permission to use.
 
 **Where are the other guides?**
 

@@ -66,6 +66,37 @@ fn file_stack(ui: &mut Ui, th: &pixo_kit::Theme, box_: Rect) {
 }
 
 impl ToolboxPage {
+    pub(super) fn confirm_ffmpeg(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        let Some((act, option)) = self.pending_ffmpeg.as_ref() else { return };
+        let th = cx.th;
+        let name = self.item.as_ref().map_or("", |item| &item.name);
+        let context = match option {
+            Some(value) => format!("{} · {} · {name}", t(act.label), t(value)),
+            None => format!("{} · {name}", t(act.label)),
+        };
+        let top = r.cy() - 68.;
+        let line = |y, h| rect(r.x + 4., top + y, r.w - 8., h);
+        ui.cv.text(&context, line(0., 17.), &th.text_dim(11.).center().middle().trim());
+        ui.cv.text(&t("Download and run FFmpeg?"), line(20., 24.), &th.title(16.).center().middle().trim());
+        ui.cv.text(
+            &t("This action needs a one-time download from GitHub (about 100 MB). Pixo checks the download before use. Your files stay local."),
+            line(47., 49.),
+            &th.text(11.5).center().wrap().line_height(15.),
+        );
+        let width = ((r.w - 10.) * 0.5).min(154.);
+        let y = top + 105.;
+        let cancel = capsule(ui, th, id("tb.ffmpeg.cancel"), rect(r.cx() - width - 5., y, width, 29.), &t("Cancel"), Tone::Plain);
+        let accept = capsule(ui, th, id("tb.ffmpeg.download"), rect(r.cx() + 5., y, width, 29.), &t("Download and run"), Tone::Accent);
+        ui.tip(&accept, rect(r.cx() + 5., y, width, 29.), "github.com/yt-dlp/FFmpeg-Builds");
+        if cancel.clicked {
+            self.pending_ffmpeg = None;
+        } else if accept.clicked {
+            if let Some((act, option)) = self.pending_ffmpeg.take() {
+                self.run(act, option, cx.settings, true);
+            }
+        }
+    }
+
     pub(super) fn empty(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
         let recent = cx.settings.toolbox_show_recent && !self.recent.is_empty();
@@ -429,7 +460,7 @@ impl ToolboxPage {
                 self.choice = Some(act);
                 ui.st.scroll(id("tb.options")).jump(0.);
             } else {
-                self.run(act, option, cx.settings);
+                self.run(act, option, cx.settings, false);
             }
         }
     }

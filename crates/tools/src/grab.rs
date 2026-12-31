@@ -1395,7 +1395,7 @@ fn ensure_tools(st: &mut State, report: Report, cancel: &Cancel) -> Result<(), G
 fn prepare_tools(tools: &[Tool], st: &mut State, report: Report, cancel: &Cancel) -> Result<(), GrabError> {
     for &tool in tools {
         if is_cancelled(cancel) { return Err(stopped()); }
-        if heavy::is_ready(tool) {
+        if heavy::is_ready(tool) && (tool != Tool::Ffmpeg || heavy::checked_ffmpeg(cancel).is_some()) {
             continue;
         }
         st.stage = Stage::Tools(tool, heavy::Step::Checking);
@@ -1631,6 +1631,7 @@ fn media(url: &str, o: &Options, audio: bool, st: &mut State, report: Report, ca
 
 fn media_prepared(url: &str, o: &Options, audio: bool, st: &mut State, report: Report, cancel: &Cancel) -> Result<PathBuf, GrabError> {
     if is_cancelled(cancel) { return Err(stopped()); }
+    let _runtime = heavy::checked_ffmpeg(cancel).ok_or_else(|| if is_cancelled(cancel) { stopped() } else { fail("Could not verify FFmpeg") })?;
     report(st);
     let quickjs = heavy::is_ready(Tool::QuickJs).then(|| heavy::tool_path(Tool::QuickJs));
     let mut cmd = Command::new(heavy::tool_path(Tool::YtDlp));
@@ -1857,6 +1858,7 @@ pub fn thumb(result: &str, thumb_url: &str, cancel: &Cancel) -> Option<PathBuf> 
     if out.is_file() {
         return Some(out);
     }
+    let _runtime = heavy::checked_ffmpeg(cancel)?;
     fs::create_dir_all(thumb_dir()).ok()?;
     let mut temp = None;
     let result_path = Path::new(result);
@@ -1877,7 +1879,7 @@ pub fn thumb(result: &str, thumb_url: &str, cancel: &Cancel) -> Option<PathBuf> 
         return None;
     };
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-protocol_whitelist", "file"]);
     if kind_of(&src, Mode::Auto) == Kind::Video {
         cmd.args(["-ss", "1"]);
     }
@@ -1920,8 +1922,9 @@ pub fn media_info(file: &Path, cancel: &Cancel) -> (f64, i32) {
     if !probe.is_file() || !file.is_file() {
         return (-1.0, -1);
     }
+    let Some(_runtime) = heavy::checked_ffmpeg(cancel) else { return (-1.0, -1) };
     let mut cmd = Command::new(probe);
-    cmd.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "format=duration:stream=height,width", "-of", "default=noprint_wrappers=1"]).arg(file);
+    cmd.args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_entries", "format=duration:stream=height,width", "-of", "default=noprint_wrappers=1"]).arg("-i").arg(file);
     let mut text = String::new();
     match run_program(&mut cmd, Some(Duration::from_secs(20)), cancel, &mut |l| {
         text.push_str(l);

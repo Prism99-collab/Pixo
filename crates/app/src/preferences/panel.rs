@@ -375,10 +375,7 @@ impl Panel {
                         if self.reset { "Confirm" } else { "Reset" },
                     ) {
                         if self.reset {
-                            pixo_page_settings::shape_prefs::reset_shape(s);
-                            s.theme = "mono".into();
-                            s.neon = false;
-                            s.body_opacity = 100;
+                            reset_appearance(s);
                             form.changed = true;
                         }
                         self.reset = !self.reset;
@@ -413,6 +410,17 @@ impl Panel {
         changed || undone
     }
 }
+fn reset_appearance(s: &mut Settings) {
+    let defaults = Settings::default();
+    pixo_page_settings::shape_prefs::reset_shape(s);
+    s.closed_style = defaults.closed_style;
+    s.island_look = defaults.island_look;
+    s.island_style = defaults.island_style;
+    s.theme = defaults.theme;
+    s.neon = defaults.neon;
+    s.body_opacity = defaults.body_opacity;
+}
+
 fn open_path(path: std::path::PathBuf) {
     if path.exists() {
         let _ = std::process::Command::new("explorer.exe").arg(path).spawn();

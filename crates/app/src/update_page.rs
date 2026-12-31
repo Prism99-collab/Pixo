@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E7F4}",
-        "Compact alerts",
-        "Short alerts take up less space in every mode.",
+        "\u{E765}",
+        "Caps Lock",
+        "A quiet On or Off cue, even in Line mode.",
     ),
     (
         "\u{E7FC}",
         "Gaming",
-        "Fit more games in view with the compact grid.",
+        "Click Find a game or press Ctrl+F and start typing.",
     ),
     (
-        "\u{E8D6}",
-        "Music",
-        "Pixo checks again if browser artwork arrives late.",
+        "\u{E90F}",
+        "Toolbox",
+        "Resize photos with less memory. Approve extra tools first.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.9.0",
+        VERSION, "4.0.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

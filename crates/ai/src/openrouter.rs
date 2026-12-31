@@ -514,7 +514,7 @@ pub fn make_image(model: &str, prompt: &str, from: Option<&str>, cancel: &Atomic
         if let Some((_, data)) = url.split_once(',').filter(|_| url.starts_with("data:")) {
             images.extend(base64_decode(data).filter(|b| !b.is_empty()));
         } else if url.starts_with("http") && !cancel.load(Ordering::Relaxed) {
-            images.extend(http::send(&http::Request::get(url).timeout(60_000)).ok().filter(|r| r.ok() && r.body.len() <= crate::picture::MAX_BYTES).map(|r| r.body));
+            images.extend(http::send_limited(&http::Request::get(url).timeout(60_000), crate::picture::MAX_BYTES).ok().filter(|r| r.ok()).map(|r| r.body));
         }
     }
     if images.is_empty() {

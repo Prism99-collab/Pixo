@@ -372,6 +372,21 @@ mod tests {
     }
 
     #[test]
+    fn both_windows_builds_can_upgrade_from_three_to_four() {
+        let doc = serde_json::json!({
+            "tag_name":"v4.0.0", "draft":false, "prerelease":false,
+            "assets":(["x64","arm64"].map(|arch| serde_json::json!({
+                "name":format!("Pixo-Setup-4.0.0-{arch}.exe"),
+                "state":"uploaded","size":7500000,"digest":format!("sha256:{}", "a".repeat(64))
+            })))
+        }).to_string();
+        for arch in ["x64", "arm64"] {
+            assert_eq!(package(doc.as_bytes(), arch, "3.9.0").unwrap().unwrap().tag, "4.0.0");
+            assert!(package(doc.as_bytes(), arch, "4.0.0").unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn previous_release_receives_the_patch_once() {
         let release = serde_json::json!({"tag_name":"v3.6.1","draft":false,"prerelease":false,
             "assets":[{"state":"uploaded","name":format!("Pixo-Setup-3.6.1-{ARCH}.exe"),

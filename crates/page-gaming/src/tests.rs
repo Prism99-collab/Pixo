@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn first_press_requests_the_keyboard_before_windows_activates_the_notch() {
+    pixo_ui::win::init_com();
+    let gfx = pixo_ui::Gfx::new(true).unwrap();
+    let surface = gfx.offscreen(440, 216, 1.).unwrap();
+    let mut settings = pixo_core::settings::Settings::default();
+    let th = Theme::from_settings(&settings, 12);
+    for (view, x, y, name, value) in [
+        (View::Library, 170., 13., "games.find", "wild"),
+        (View::Library, 126., 13., "games.find", "wild"),
+        (View::Steam, 70., 92., "game.steam.id", "123"),
+        (View::Steam, 70., 128., "game.key", "test"),
+    ] {
+        let mut page = GamingPage::sample("gaming");
+        page.view = view;
+        let mut state = pixo_ui::UiState::default();
+        let mut input = pixo_ui::Input::default();
+        let mut menu = pixo_kit::Menu::default();
+        input.mouse_in = true;
+        input.mouse = pt(x, y);
+        for frame in 0..4 {
+            input.down[0] = frame == 1;
+            input.pressed[0] = frame == 1;
+            input.released[0] = frame == 2;
+            if frame == 3 { input.text.push_str(value); }
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+            let mut commands = Vec::new();
+            let mut cx = Cx { th: &th, cmds: &mut commands, settings: &mut settings, menu: &mut menu, current: true };
+            page.draw(&mut ui, &mut cx, rect(0., 0., 440., 216.));
+            surface.end(&gfx, ui.end()).unwrap();
+            if frame == 1 {
+                assert_eq!(state.engaged_editor, id(name));
+                assert!(commands.iter().any(|c| matches!(c, Cmd::WantKeyboard(true))), "{name}");
+                assert!(commands.iter().any(|c| matches!(c, Cmd::HoldOpen(true))));
+                input.focused = true;
+            }
+            input.end_frame();
+        }
+        match name {
+            "games.find" => {
+                assert_eq!(page.query, value);
+                assert_eq!(page.order.len(), 1);
+                assert_eq!(page.db.games[page.order[0]].name, "Wildwood");
+            }
+            "game.key" => assert_eq!(page.steam_key, value),
+            _ => assert_eq!(page.steam_id, value),
+        }
+    }
+}
+
+#[test]
 fn library_and_profile_mouse_navigation_uses_the_real_widgets() {
     pixo_ui::win::init_com();
     let gfx = pixo_ui::Gfx::new(true).unwrap();

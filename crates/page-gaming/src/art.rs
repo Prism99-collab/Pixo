@@ -33,6 +33,8 @@ fn initials(name: &str) -> String {
     out
 }
 
+type Artwork = (Arc<Icon>, Option<Color>);
+
 #[derive(Default)]
 pub(super) struct Cache {
     banner_game: Option<(pixo_ui::Id, bool)>,
@@ -41,7 +43,7 @@ pub(super) struct Cache {
     order: std::collections::VecDeque<String>,
     pending: HashSet<String>,
     tx: Option<mpsc::SyncSender<(String, bool)>>,
-    rx: Option<mpsc::Receiver<(String, Option<Arc<Icon>>)>>,
+    rx: Option<mpsc::Receiver<(String, Option<Artwork>)>>,
 }
 
 impl Cache {
@@ -51,7 +53,18 @@ impl Cache {
     }
     pub fn pump(&mut self, ui: &mut Ui) {
         if let Some(rx) = &self.rx {
-            while let Ok((key, data)) = rx.try_recv() {
+            // Don't upload a whole newly scanned library in one frame.
+            for _ in 0..3 {
+                let (key, data) = match rx.try_recv() {
+                    Ok(item) => item,
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.pending.clear();
+                        self.tx = None;
+                        self.rx = None;
+                        return;
+                    }
+                };
                 self.pending.remove(&key);
                 if self.images.len() >= 64 {
                     if let Some(old) = self.order.pop_front() {
@@ -61,9 +74,7 @@ impl Cache {
                 self.order.push_back(key.clone());
                 self.images.insert(
                     key,
-                    data.and_then(|pic| {
-                        let tint = icons::accent(&pic)
-                            .map(|(r, g, b)| rgb(u32::from_be_bytes([0, r, g, b])));
+                    data.and_then(|(pic, tint)| {
                         ui.cv
                             .g
                             .image_from_bgra(pic.width, pic.height, &pic.bgra)
@@ -71,6 +82,7 @@ impl Cache {
                     }),
                 );
             }
+            if !self.pending.is_empty() { ui.animate(); }
         }
     }
     fn request(&mut self, key: &str, cover: bool, wake: Option<&Wake>) {
@@ -80,14 +92,18 @@ impl Cache {
         let Some(wake) = wake else { return };
         if self.tx.is_none() {
             let (tx, inbox) = mpsc::sync_channel::<(String, bool)>(16);
-            let (send, rx) = mpsc::channel();
+            let (send, rx) = mpsc::sync_channel(4);
             let wake = wake.clone();
             if std::thread::Builder::new()
                 .name("gaming-art".into())
                 .spawn(move || {
                     pixo_ui::win::init_com();
                     for (path, wide) in inbox {
-                        let data = load_art(&path, wide);
+                        let data = load_art(&path, wide).map(|pic| {
+                            let tint = icons::accent(&pic)
+                                .map(|(r, g, b)| rgb(u32::from_be_bytes([0, r, g, b])));
+                            (pic, tint)
+                        });
                         if send.send((path, data)).is_err() {
                             break;
                         }

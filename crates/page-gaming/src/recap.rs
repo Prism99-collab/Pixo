@@ -133,7 +133,7 @@ impl GamingPage {
                     &mut self.steam_key,
                     &style,
                 )
-                .focused;
+                .wants_keyboard();
             let cancel = btn(
                 ui,
                 th,

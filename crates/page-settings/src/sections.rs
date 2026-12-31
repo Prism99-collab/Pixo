@@ -176,8 +176,8 @@ pub(super) fn calls(
         text,
         &EditStyle::new(th.text(12.)).multiline(false),
     );
-    if ed.focused != *typing && cx.current {
-        *typing = ed.focused;
+    if ed.wants_keyboard() != *typing && cx.current {
+        *typing = ed.wants_keyboard();
         cx.cmds.push(Cmd::WantKeyboard(*typing));
         cx.cmds.push(Cmd::HoldOpen(*typing));
     }
@@ -259,6 +259,38 @@ pub(super) fn calls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_click_in_quick_replies_requests_keyboard_and_keeps_the_page_open() {
+        use pixo_ui::{win, Gfx, Input, UiState};
+        win::init_com();
+        let gfx = Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 220, 1.).unwrap();
+        let mut settings = pixo_core::settings::Settings::default();
+        let th = pixo_kit::Theme::from_settings(&settings, 12);
+        let mut state = UiState::default();
+        let mut input = Input::default();
+        let mut text = String::new();
+        let mut typing = false;
+        input.mouse_in = true;
+        input.mouse = pixo_ui::pt(82., 100.);
+        for frame in 0..4 {
+            input.down[0] = frame == 1;
+            input.pressed[0] = frame == 1;
+            input.released[0] = frame == 2;
+            if frame == 3 { input.text.push_str("Back soon"); }
+            let mut cx = Cx { th: &th, settings: &mut settings, cmds: &mut vec![], menu: &mut Default::default(), current: true };
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+            calls(&mut ui, &mut cx, rect(20., 5., 400., 200.), &mut text, &mut typing);
+            surface.end(&gfx, ui.end()).unwrap();
+            if frame == 1 {
+                assert!(cx.cmds.iter().any(|c| matches!(c, Cmd::WantKeyboard(true))));
+                assert!(cx.cmds.iter().any(|c| matches!(c, Cmd::HoldOpen(true))));
+                input.focused = true;
+            }
+            input.end_frame();
+        }
+        assert_eq!(settings.call_replies, vec!["Back soon"]);
+    }
     #[test]
     fn custom_call_volume_changes_one_percent_without_scrolling() {
         use pixo_ui::{win, Gfx, Input, UiState};

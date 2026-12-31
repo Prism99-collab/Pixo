@@ -88,6 +88,7 @@ enum Reply {
     Folder(Option<String>),
     Loaded(Result<Option<Item>, String>),
     Progress(Progress),
+    NeedsFfmpeg(Act, Option<&'static str>),
     Finished(Result<Done, ToolboxError>),
 }
 
@@ -97,6 +98,7 @@ pub struct ToolboxPage {
     item: Option<Item>,
     image: Option<pixo_ui::Image>,
     choice: Option<Act>,
+    pending_ffmpeg: Option<(Act, Option<&'static str>)>,
     recent: Vec<Recent>,
     recent_check: Option<Receiver<Vec<String>>>,
     initialized: bool,
@@ -119,6 +121,7 @@ impl ToolboxPage {
             item: None,
             image: None,
             choice: None,
+            pending_ffmpeg: None,
             recent: vec![],
             recent_check: None,
             initialized: false,
@@ -184,6 +187,7 @@ impl ToolboxPage {
         self.done = None;
         self.error = None;
         self.choice = None;
+        self.pending_ffmpeg = None;
         self.progress = Progress::default();
         self.label.clear();
     }
@@ -214,7 +218,7 @@ impl ToolboxPage {
             wake();
         });
     }
-    fn run(&mut self, act: Act, option: Option<&'static str>, s: &Settings) {
+    fn run(&mut self, act: Act, option: Option<&'static str>, s: &Settings, allow_ffmpeg_download: bool) {
         if self.sample || self.rx.is_some() {
             return;
         }
@@ -226,7 +230,7 @@ impl ToolboxPage {
         let (files, text) = (item.source.files.clone(), item.source.text.clone());
         let copied = item.source.copied.clone();
         let (wake, cancel) = (self.wake.clone(), self.cancel.clone());
-        let options = ToolboxOptions::from_settings(s);
+        let options = ToolboxOptions { allow_ffmpeg_download, ..ToolboxOptions::from_settings(s) };
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
@@ -253,7 +257,13 @@ impl ToolboxPage {
                 },
                 &cancel,
             );
-            let _ = tx.send(Reply::Finished(result));
+            // Drop the worker and decoded image while waiting for the decision.
+            // A new selection discards this channel and any pending request.
+            let reply = match result {
+                Err(ToolboxError::NeedsFfmpeg) => Reply::NeedsFfmpeg(act, option),
+                result => Reply::Finished(result),
+            };
+            let _ = tx.send(reply);
             wake();
         });
     }
@@ -336,6 +346,7 @@ impl ToolboxPage {
                 Reply::Loaded(Err(e)) | Reply::Finished(Err(ToolboxError::Refused(e))) => {
                     self.error = Some(e)
                 }
+                Reply::NeedsFfmpeg(act, option) => self.pending_ffmpeg = Some((act, option)),
                 Reply::Finished(Ok(mut done)) => {
                     if let Some(copy) = done.copy.as_ref() {
                         if !s.toolbox_copy_text {
@@ -436,13 +447,17 @@ impl Page for ToolboxPage {
             self.load(windows_io::paste);
         }
         if cx.current && ui.take_key(27, false, false) {
-            if self.choice.take().is_none() {
+            if self.pending_ffmpeg.take().is_none() && self.choice.take().is_none() {
                 self.reset();
                 self.item = None;
                 self.image = None;
             }
         }
         let area = r.inset_xy(18., 6.);
+        if self.pending_ffmpeg.is_some() {
+            self.confirm_ffmpeg(ui, cx, area);
+            return;
+        }
         let bar = self.rx.is_some() || self.done.is_some() || self.error.is_some();
         let body = area.margin(0., 0., 0., if bar { 38. } else { 0. });
         if self.item.is_some() {
@@ -476,6 +491,26 @@ impl Page for ToolboxPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn download_confirmation_belongs_to_the_current_selection_only() {
+        let mut page = ToolboxPage::sample_files(&["picture.webp"]);
+        let mut s = Settings::default();
+        let (tx, rx) = mpsc::channel();
+        page.rx = Some(rx);
+        let resize = Act { key: "resize", label: "Resize", ..Default::default() };
+        tx.send(Reply::NeedsFfmpeg(resize.clone(), Some("50%"))).unwrap();
+        page.receive(&mut s);
+        assert!(page.rx.is_none() && !page.restart_blocked());
+        assert_eq!(page.pending_ffmpeg, Some((resize.clone(), Some("50%"))));
+        page.reset();
+        assert!(page.pending_ffmpeg.is_none());
+        let (tx, rx) = mpsc::channel();
+        page.rx = Some(rx);
+        page.cancel.store(true, Ordering::Release);
+        tx.send(Reply::NeedsFfmpeg(resize, Some("25%"))).unwrap();
+        page.receive(&mut s);
+        assert!(page.pending_ffmpeg.is_none());
+    }
     #[test]
     fn delayed_recent_check_only_prunes_missing_results() {
         let mut p = ToolboxPage::sample_empty();

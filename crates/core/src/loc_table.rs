@@ -1553,6 +1553,7 @@ translations![
     ("Shorten long alerts", "Raccourcir les longues alertes", "اختصار التنبيهات الطويلة"),
     ("Shorter pop-ups; offers and floods only make the face glance (all kept in Notifs & alerts)", "Pop-ups plus courts ; les offres et les rafales font juste lever les yeux au visage (tout est gardé dans Notifs et alertes)", "نوافذ منبثقة أقصر؛ العروض والدفعات الكثيرة تجعل الوجه يلتفت فقط (كلها محفوظة في الإشعارات والتنبيهات)"),
     ("Show", "Afficher", "إظهار"),
+    ("Show Caps Lock, Wi-Fi and power changes", "Afficher les changements de Verr. Maj, de Wi-Fi et d’alimentation", "عرض تغييرات مفتاح Caps Lock وشبكة Wi-Fi والطاقة"),
     ("Show Desks in Pages to enable its shortcuts.", "Affichez Bureaux dans Pages pour activer ses raccourcis.", "أظهر مساحات العمل في الصفحات لتفعيل الاختصارات."),
     ("Show Pixo’s face", "Afficher le visage de Pixo", "إظهار وجه بيكسو"),
     ("Show all icons", "Toutes les icônes", "عرض كل الأيقونات"),

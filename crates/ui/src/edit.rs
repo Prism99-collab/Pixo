@@ -176,6 +176,14 @@ pub struct EditResult {
     pub content_h: f32,
 }
 
+impl EditResult {
+    /// The notch starts without OS focus. The first press must request the keyboard
+    /// even though text input stays disabled until Windows grants focus.
+    pub fn wants_keyboard(&self) -> bool {
+        self.focused || self.gained_focus
+    }
+}
+
 fn display_text(text: &str, secret: bool) -> std::borrow::Cow<'_, str> {
     if secret {
         "\u{25CF}".repeat(text.chars().count()).into()
@@ -284,8 +292,14 @@ impl Ui<'_, '_> {
 
     /// A text box in `r`. The app draws the box's chrome; this draws the text, selection and caret.
     pub fn edit(&mut self, id: Id, r: Rect, text: &mut String, style: &EditStyle) -> EditResult {
+        self.edit_in(id, r, r, text, style)
+    }
+
+    /// Include the visible padding in hit testing without moving the caret
+    /// origin or changing the available space for rendering text.
+    pub fn edit_in(&mut self, id: Id, hit: Rect, r: Rect, text: &mut String, style: &EditStyle) -> EditResult {
         let mut out = EditResult::default();
-        let resp = self.drag_interact(id, r);
+        let resp = self.drag_interact(id, hit);
         if resp.hovered || resp.held {
             self.cursor(Cursor::Text);
         }
@@ -296,6 +310,7 @@ impl Ui<'_, '_> {
         }
         if resp.right_clicked {
             self.set_focus(id);
+            out.gained_focus = !had_focus;
             out.menu = true;
         }
         let focused = self.st.focus == id;

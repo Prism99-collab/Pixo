@@ -67,16 +67,32 @@ pub fn sync(start_with_windows: bool, keep_running: bool) {
         let r = (|| -> windows_core::Result<()> {
             let folder = task_folder()?;
             let name = BSTR::from(TASK_NAME);
-            if !start_with_windows && !keep_running {
-                let _ = unsafe { folder.DeleteTask(&name, 0) };
+            let existing = match unsafe { folder.GetTask(&name) } {
+                Ok(task) => {
+                    let xml = unsafe { task.Xml() }?.to_string();
+                    if !ours(&xml) {
+                        pixo_core::log!("startup: a different task has the same name");
+                        return Ok(());
+                    }
+                    Some(xml)
+                }
+                Err(e) if e.code().0 as u32 == 0x80070002 => None, // ERROR_FILE_NOT_FOUND
+                Err(e) => return Err(e),
+            };
+            if !start_with_windows {
+                // Crash recovery above only applies to a running instance.
+                // An unlock or timer must never bypass a startup opt-out.
+                if existing.is_some() {
+                    unsafe { folder.DeleteTask(&name, 0) }?;
+                }
                 return Ok(());
             }
             let Some(exe) = std::env::current_exe().ok().and_then(|p| p.to_str().map(str::to_string)) else { return Ok(()) };
             let xml = task_xml(&exe, &user_name(), start_with_windows, keep_running);
-            // already right (and switched on: an interrupted upgrade may have left it disabled)
-            let existing = unsafe { folder.GetTask(&name).and_then(|t| t.Xml()) }.map(|x| x.to_string()).ok();
-            if existing.is_some_and(|e| !e.contains("<Enabled>false</Enabled>") && normalize(&e) == normalize(&xml)) {
-                return Ok(());
+            if let Some(previous) = existing {
+                if leave_unchanged(&previous, &xml) {
+                    return Ok(());
+                }
             }
             unsafe { folder.RegisterTask(&name, &BSTR::from(xml.as_str()), TASK_CREATE_OR_UPDATE.0, &VARIANT::default(), &VARIANT::default(), TASK_LOGON_INTERACTIVE_TOKEN, &VARIANT::default()) }?;
             Ok(())
@@ -93,7 +109,10 @@ pub fn remove_all() {
         UnregisterApplicationRestart();
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Ok(folder) = task_folder() {
-            let _ = folder.DeleteTask(&BSTR::from(TASK_NAME), 0);
+            let name = BSTR::from(TASK_NAME);
+            if folder.GetTask(&name).and_then(|t| t.Xml()).is_ok_and(|xml| ours(&xml.to_string())) {
+                let _ = folder.DeleteTask(&name, 0);
+            }
         }
     }
 }
@@ -189,10 +208,26 @@ fn normalize(xml: &str) -> String {
         out += &format!("{tag}={n};");
     }
     out += &between(xml, "Command").map(|c| c.trim_matches('"').to_lowercase()).unwrap_or_default();
+    out += ";";
+    out += between(xml, "Arguments").unwrap_or_default().trim();
     if let Some(every) = between(xml, "Interval") {
         out += &format!(";{every}"); // (a new pace re-registers the task once)
     }
     out
+}
+
+fn ours(xml: &str) -> bool {
+    between(xml, "Author") == Some("Prism")
+        && between(xml, "Command").is_some_and(|cmd| {
+            std::path::Path::new(cmd.trim_matches('"')).file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Pixo.exe"))
+        })
+}
+
+fn leave_unchanged(existing: &str, wanted: &str) -> bool {
+    // Respect a task or trigger disabled in Task Scheduler. Switching
+    // startup off and back on in Pixo explicitly creates a fresh task.
+    existing.contains("<Enabled>false</Enabled>") || normalize(existing) == normalize(wanted)
 }
 
 fn task_xml(exe: &str, user: &str, logon: bool, guard: bool) -> String {
@@ -202,7 +237,7 @@ fn task_xml(exe: &str, user: &str, logon: bool, guard: bool) -> String {
     if logon {
         triggers += &format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>");
     }
-    if guard {
+    if logon && guard {
         for change in ["SessionUnlock", "ConsoleConnect"] {
             triggers += &format!("<SessionStateChangeTrigger><Enabled>true</Enabled><StateChange>{change}</StateChange><UserId>{user}</UserId></SessionStateChangeTrigger>");
         }
@@ -247,12 +282,27 @@ mod tests {
     fn the_task_is_compared_by_what_we_control() {
         let ours = task_xml("C:\\Apps\\Pixo & co\\Pixo.exe", "PC\\me", true, true);
         assert!(ours.contains("<Command>C:\\Apps\\Pixo &amp; co\\Pixo.exe</Command><Arguments>--auto</Arguments><WorkingDirectory>C:\\Apps\\Pixo &amp; co</WorkingDirectory>"));
-        assert_eq!(normalize(&ours), "LogonTrigger=1;SessionStateChangeTrigger=2;TimeTrigger=1;Command=1;Arguments=1;c:\\apps\\pixo &amp; co\\pixo.exe;PT15M");
+        assert_eq!(normalize(&ours), "LogonTrigger=1;SessionStateChangeTrigger=2;TimeTrigger=1;Command=1;Arguments=1;c:\\apps\\pixo &amp; co\\pixo.exe;--auto;PT15M");
         // as Windows hands it back: reformatted, quoted, with fields of its own
         let theirs = ours.replace("<Command>", "<Command>\"").replace("</Command>", "\"</Command>").replace("<LogonTrigger>", "<LogonTrigger id=\"x\">\r\n  ").replace("<Priority>4</Priority>", "<Priority>4</Priority><UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>");
         assert_eq!(normalize(&theirs), normalize(&ours));
         assert_ne!(normalize(&task_xml("C:\\Apps\\Pixo & co\\Pixo.exe", "PC\\me", true, false)), normalize(&ours));
         assert_ne!(normalize(&task_xml("D:\\Pixo.exe", "PC\\me", true, true)), normalize(&ours));
-        assert_eq!(normalize(&task_xml("D:\\Pixo.exe", "PC\\me", false, false)), "LogonTrigger=0;SessionStateChangeTrigger=0;TimeTrigger=0;Command=1;Arguments=1;d:\\pixo.exe");
+        assert_eq!(normalize(&task_xml("D:\\Pixo.exe", "PC\\me", false, false)), "LogonTrigger=0;SessionStateChangeTrigger=0;TimeTrigger=0;Command=1;Arguments=1;d:\\pixo.exe;--auto");
+    }
+
+    #[test]
+    fn recovery_respects_startup_and_scheduler_opt_outs() {
+        let make = |login, recover| task_xml("Pixo.exe", "me", login, recover);
+        assert_eq!(make(false, true), make(false, false));
+        let normal = make(true, false);
+        assert!(ours(&normal));
+        assert!(!ours(&normal.replace("Prism", "Other")));
+        assert!(!ours(&normal.replace("Pixo.exe", "Other.exe")));
+        let guard = make(true, true);
+        assert!(!normal.contains("<TimeTrigger>"));
+        assert!(!leave_unchanged(&normal, &guard));
+        assert!(leave_unchanged(&normal.replace("<Enabled>true", "<Enabled>false"), &guard));
+        assert!(!leave_unchanged(&normal.replace("--auto", "--other"), &normal));
     }
 }

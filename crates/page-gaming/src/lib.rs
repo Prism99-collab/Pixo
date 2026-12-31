@@ -222,6 +222,7 @@ pub struct GamingPage {
     compact_grid: bool,
     query: String,
     sort: usize,
+    ranked: Vec<usize>,
     order: Vec<usize>,
     refilter: bool,
     view: View,

@@ -11,6 +11,7 @@ use crate::island::Style as Island;
 
 mod navigation;
 mod notice;
+mod caps;
 pub(crate) mod line;
 
 const STATUS_H: f32 = 34.0;
@@ -125,6 +126,7 @@ fn alert_face_offset(glyph: &str, app_icon: bool, companion: bool, width: f32) -
 
 pub struct View {
     pub notice: Option<Notice>,
+    pub(crate) caps: Option<caps::Cue>,
     pub settings: Settings,
     pub th: Theme,
     pub sizes: Sizes,
@@ -223,6 +225,7 @@ impl View {
             bend,
             shape: Shape::new(t),
             notice: None,
+            caps: None,
             live: Live::default(),
             line_progress: None,
             line_head: Default::default(),
@@ -787,7 +790,15 @@ impl View {
 
     pub fn draw(&mut self, ui: &mut Ui, win: Size) {
         if self.mode == Mode::Activity {
-            self.fit_notice(ui.cv.g);
+            if let Some(cue) = self.caps {
+                let target = cue.size(self.sizes.style);
+                if self.sizes.activity != target {
+                    self.sizes.activity = target;
+                    self.retarget();
+                }
+            } else {
+                self.fit_notice(ui.cv.g);
+            }
         }
         self.face.configure(&self.settings);
         if self.mode != Mode::Idle {
@@ -1076,7 +1087,7 @@ impl View {
         // Home refreshes its device snapshot in draw(). Render outside the pager clip.
         let start = status.x + cw + 7.0;
         let available = status.right() - right_w - 12.0 - start;
-        let used = if self.notice.is_none() {
+        let used = if self.notice.is_none() && self.caps.is_none() {
             self.pages[self.page].draw_status(ui, &self.th, rect(start, status.y, available, STATUS_H))
         } else { 0.0 };
         if used == 0.0 {
@@ -1089,13 +1100,16 @@ impl View {
         let side = (cw + 7.0 + if used > 0.0 { used } else { dw }).max(right_w) + 12.0;
         let title = self.notice.as_ref().map_or(pages::NAMES[self.page], |n| n.title.as_str());
         let home = self.page == pages::HOME && self.notice.is_none();
-        if !title.is_empty() || (home && self.settings.notch_face) {
+        if !title.is_empty() || (home && self.settings.notch_face) || self.caps.is_some() {
             let room = rect(status.x + side, status.y, (status.w - 2.0 * side).max(0.0), STATUS_H);
             let style = self.th.text_dim(12.0).semibold().center().middle().trim();
             let width = if home { 0. } else { ui.cv.measure(title, &style, f32::INFINITY).w };
             let left = start + if used>0. {used} else {dw} + 4.;
             let right = status.right() - right_w - 4.;
-            if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| n.companion || matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+32. {
+            if let Some(cue) = self.caps.filter(|_| self.mode == Mode::Expanded && right-left >= 72.) {
+                let cx = status.cx().clamp(left + 36., right - 36.);
+                cue.draw(ui, &self.th, rect(cx - 42., status.y, 84., STATUS_H));
+            } else if self.settings.notch_face && self.notice.as_ref().is_none_or(|n| n.companion || matches!(n.glyph.as_str(), "\u{E896}" | "\u{E7BA}")) && right-left >= width+32. {
                 let ideal = if home { status.cx() } else { room.cx()-width*0.5-16. };
                 let center = ideal.clamp(left+15.,(right-width-17.).max(left+15.));
                 let slot = rect(center-21.,status.cy()-12.,42.,24.);
@@ -1307,7 +1321,10 @@ impl View {
             crate::face::draw(ui, &self.th, body, music, self.live.level, hat, &self.face);
         }
         match self.mode {
-            Mode::Activity => self.draw_notice(ui, body, now),
+            Mode::Activity => match self.caps {
+                Some(cue) => cue.draw(ui, &self.th, body),
+                None => self.draw_notice(ui, body, now),
+            },
             Mode::Media if self.resting_style()==Island::Eclipse => {}
             Mode::Media => {
                 let Some(song) = self.live.song.clone() else { return };

@@ -251,6 +251,36 @@ fn sample_page_frames() {
     }
 }
 
+/// Sample redraw requests separately from paint time. A delayed wake (clock,
+/// caret or service refresh) does not require rendering every intervening frame.
+#[test]
+#[ignore = "requires isolated PIXO_DATA and Windows offscreen rendering"]
+fn resting_page_redraws() {
+    assert!(pixo_core::paths::is_test_copy());
+    pixo_ui::win::init_com();
+    let g = Gfx::new(true).unwrap();
+    let win = pixo_ui::size(660., shape::WINDOW.h);
+    let off = g.offscreen(win.w as u32, win.h as u32, 1.).unwrap();
+    let mut busy = Vec::new();
+    for (page, name) in pages::NAMES.iter().enumerate() {
+        let mut view = sample_view(&[String::new(), "original".into(), page.to_string()]).unwrap();
+        view.measure_parts(&g);
+        let (mut input, mut state) = (Input::default(), UiState::default());
+        input.mouse = pt(-100., -100.);
+        state.reduce_motion = true;
+        let mut redraws = 0;
+        for frame in 0..12 {
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, frame as f64 / 60.);
+            view.draw(&mut ui, win);
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+            if frame >= 4 && state.animating { redraws += 1; }
+        }
+        if redraws == 8 { busy.push(if page == pages::HOME { "Home" } else { *name }); }
+    }
+    assert!(busy.is_empty(), "continuous redraws under reduced motion: {busy:?}");
+}
+
 /// Exercise the actual layout, hover and wheel paths without interacting with
 /// the desktop, invoking commands, or requesting live user data.
 #[test]
@@ -305,6 +335,7 @@ fn page_layouts_and_subviews() {
             .into_iter().zip(["mono", "neon", "crystal", "neon"])
         {
             check(page, "", key, theme);
+            check(page, "", key, "original");
         }
     }
     // Exercise the shorter text and control boundaries at every panel scale.

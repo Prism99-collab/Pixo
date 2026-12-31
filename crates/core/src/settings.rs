@@ -275,7 +275,7 @@ pub struct Settings {
     #[doc(hidden)]
     #[serde(rename = "Cyberpunk", skip_serializing)]
     pub legacy_neon: bool,
-    /// "original", "neon", "liquid", "crystal", "abyss", "g6" (Dusk), "coffee", "minimal" or "mono" (the default).
+    /// "original" (the default), "neon", "liquid", "crystal", "abyss", "g6" (Dusk), "coffee", "minimal" or "mono".
     pub theme: String,
     #[serde(skip_serializing_if = "Particles::unchanged")]
     pub particles: Particles,
@@ -706,13 +706,14 @@ impl Default for Settings {
             gaming_history: true,
             gaming_reports: true,
             slim_over_windows: true,
-            start_with_windows: true,
-            keep_running: true,
+            // Signing in and automatic recovery are separate, opt-in choices.
+            start_with_windows: false,
+            keep_running: false,
             shelf_drop: true,
             locked: false,
             neon: false,
             legacy_neon: false,
-            theme: "mono".into(),
+            theme: "original".into(),
             particles: Particles::default(),
             mono_particles: Particles::mono(),
             neon_particles: Particles::neon(),
@@ -1350,6 +1351,9 @@ mod tests {
         let defaults = |fresh: Settings| {
             assert!(fresh.page_slide && !fresh.eco_on_battery && fresh.animated_visualizer);
             assert_eq!(fresh.island_style, "classic");
+            assert_eq!(fresh.theme, "original");
+            assert!(fresh.notch_face && fresh.face_companion && fresh.face_sounds && fresh.ui_sounds);
+            assert!(fresh.typing_sounds && fresh.face_movement > 0 && fresh.sounds_off.is_empty());
         };
         defaults(load_from(&dir));
         for old in [r#"{}"#, r#"{"Welcomed":true}"#, r#"{"PageSlide":null}"#] {
@@ -1358,7 +1362,9 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
 
-        let saved = parse(br#"{"PageSlide":false,"EcoOnBattery":true,"IslandStyle":"mercury","AnimatedVisualizer":false}"#).unwrap();
+        let saved = parse(br#"{"PageSlide":false,"EcoOnBattery":true,"IslandStyle":"mercury","AnimatedVisualizer":false,"Theme":"mono","FaceSounds":false,"NotchFace":false}"#).unwrap();
+        assert_eq!(saved.theme, "mono");
+        assert!(!saved.face_sounds && !saved.notch_face);
         assert!(!saved.page_slide && saved.eco_on_battery && !saved.animated_visualizer);
         assert_eq!(saved.island_style, "mercury");
         assert_eq!(parse(&serde_json::to_vec(&saved).unwrap()), Some(saved));
@@ -1367,6 +1373,9 @@ mod tests {
     #[test]
     fn default_preferences() {
         let s = Settings::default();
+        assert!(!s.start_with_windows && !s.keep_running);
+        let previous = parse(br#"{"StartWithWindows":true,"KeepRunning":true}"#).unwrap();
+        assert!(previous.start_with_windows && previous.keep_running);
         assert!(s.minimal_when_idle && !s.show_all_page_icons && s.line_progress && s.check_updates);
         assert_eq!((s.pinned_pages.clone(), s.notch_size.as_str(), s.body_opacity, s.closed_style.as_str()), (None, "standard", 100, ""));
         assert_eq!((s.notch_width, s.edge_gap, s.line_length, s.line_thickness, s.pos_x), (0.0, 7.0, 118.0, 6.0, 0.0));
@@ -1374,7 +1383,7 @@ mod tests {
         assert_eq!((s.alert_sound.as_str(), s.phone_open.as_str(), s.phone_stop_after, s.phone_port, s.phone_keep_code), ("soft", "nothing", 15, 48654, false));
         assert_eq!((s.toolbox_save_to.as_str(), s.toolbox_gif_seconds, s.toolbox_gif_fps, s.toolbox_gif_width), ("beside", 10, 15, 480));
         assert_eq!((s.alert_same, s.alert_seconds, s.clip_keep_texts, s.notif_keep_days, s.snooze_hours), (false, 3.0, 40, 14, 3));
-        assert_eq!((s.music_wave.as_str(), s.island_style.as_str(), s.theme.as_str(), s.settings_look.as_str(), s.neon, s.locked), ("ribbon", "classic", "mono", "notch", false, false));
+        assert_eq!((s.music_wave.as_str(), s.island_style.as_str(), s.theme.as_str(), s.settings_look.as_str(), s.neon, s.locked), ("ribbon", "classic", "original", "notch", false, false));
         assert_eq!((s.dl_kind.as_str(), s.dl_page.as_str(), s.dl_quality.as_str(), s.dl_audio.as_str(), s.dl_at_once, s.dl_playlist), ("auto", "pdf", "best", "mp3", 2, false));
         assert_eq!((s.timer_focus_min, s.timer_break_min, s.timer_long_break_min, s.timer_rounds, s.timer_auto_next.as_str()), (25, 5, 15, 4, "off"));
         assert_eq!((s.temp_unit.as_str(), s.wind_unit.as_str(), s.strain_cpu_temp, s.strain_gpu_temp), ("c", "auto", false, true));
@@ -1393,7 +1402,7 @@ mod tests {
         assert_eq!(parse(b"{}"), Some(Settings::default()));
         assert_eq!(parse("\u{FEFF}{ \"Theme\": null, \"EdgeGap\": null }".as_bytes()), Some(Settings::default()), "null: the default");
         assert_eq!(parse(br#"{"Theme":"a","Theme":"liquid"}"#).map(|s| s.theme), Some("liquid".to_string()), "said twice: the last one");
-        assert_eq!(parse(br#"{"theme":"liquid"}"#).map(|s| s.theme), Some("mono".to_string()), "names are case-sensitive, as in C#");
+        assert_eq!(parse(br#"{"theme":"liquid"}"#).map(|s| s.theme), Some(Settings::default().theme), "names are case-sensitive, as in C#");
         for bad in [&b""[..], b"   ", b"null", b"[]", b"{\"Theme\": \"neo", b"\0\0\0\0", br#"{"BodyOpacity":"100"}"#, br#"{"BodyOpacity":99.5}"#, br#"{"PageOrder":[1,"2"]}"#] {
             assert_eq!(parse(bad), None, "{}", String::from_utf8_lossy(bad));
         }

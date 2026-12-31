@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
+mod binaries;
+pub(crate) use binaries::checked_ffmpeg;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
     /// Videos and music from about 1,800 sites.
@@ -102,7 +105,8 @@ pub fn ffmpeg_dir() -> PathBuf {
 /// True when the tool is there. Instant (one look at the disk).
 pub fn is_ready(tool: Tool) -> bool {
     let present = |p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
-    present(tool_path(tool)) && (tool != Tool::Ffmpeg || present(ffmpeg_dir().join("ffprobe.exe")))
+    present(tool_path(tool)) && (tool != Tool::Ffmpeg
+        || (present(ffmpeg_dir().join("ffprobe.exe")) && present(ffmpeg_dir().join(binaries::RECORD))))
 }
 
 /// The tool's path, fetched first when it's missing. BLOCKS (seconds to minutes: yt-dlp is about 20 MB, ffmpeg
@@ -136,12 +140,15 @@ pub fn fetch_tool(tool: Tool, force: bool, progress: &mut dyn FnMut(&ToolProgres
         }
     };
     let path = tool_path(tool);
-    if !force && is_ready(tool) {
+    if !force && is_ready(tool) && (tool != Tool::Ffmpeg || checked_ffmpeg(cancel).is_some()) {
         return Ok(path);
     }
-    let staging = pixo_core::paths::tools_dir().join(".fetch");
-    let _ = fs::remove_dir_all(&staging);
-    let result = fs::create_dir_all(&staging).map_err(|e| ToolError::Failed(format!("The tools folder can't be written ({e})"))).and_then(|()| fetch(tool, &staging, progress, cancel));
+    if cancel.load(Ordering::Relaxed) { return Err(ToolError::Cancelled); }
+    // Never empty a pre-existing folder or unpack into somebody else's files.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let staging = pixo_core::paths::tools_dir().join(format!(".fetch-{}-{stamp}", std::process::id()));
+    fs::create_dir(&staging).map_err(|e| ToolError::Failed(format!("The tools folder can't be written ({e})")))?;
+    let result = fetch(tool, &staging, progress, cancel);
     let _ = fs::remove_dir_all(&staging);
     match &result {
         Ok(()) => log!("tools: {tool:?} fetched"),
@@ -175,7 +182,7 @@ fn net(e: String) -> ToolError {
 }
 
 fn get_text(url: &str) -> Result<String, ToolError> {
-    let res = http::get(url).map_err(net)?;
+    let res = http::send_limited(&Request::get(url), 4 << 20).map_err(net)?;
     if res.ok() {
         Ok(res.text())
     } else {
@@ -203,7 +210,7 @@ fn quickjs_asset(release_json: &str) -> Option<(String, String)> {
     let url = asset["browser_download_url"].as_str()?;
     let digest = asset["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
     // (only GitHub's own download address is followed)
-    (url.starts_with("https://github.com/quickjs-ng/quickjs/releases/download/") && digest.len() == 64).then(|| (url.to_string(), digest))
+    (url.starts_with("https://github.com/quickjs-ng/quickjs/releases/download/") && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then(|| (url.to_string(), digest))
 }
 
 fn download_checked(tool: Tool, url: &str, sum: &str, dest: &Path, progress: &mut dyn FnMut(&ToolProgress), cancel: &Cancel) -> Result<(), ToolError> {
@@ -264,13 +271,14 @@ fn fetch(tool: Tool, staging: &Path, progress: &mut dyn FnMut(&ToolProgress), ca
     let entries = std::mem::take(&mut reader.entries);
     for e in entries.iter().filter(|e| !e.is_dir) {
         let Some(name) = ffmpeg_keeps(&e.name) else { continue };
-        let mut out = fs::File::create(fresh.join(name)).map_err(|e| failed("The tools folder can't be written", e))?;
+        let mut out = fs::File::create_new(fresh.join(name)).map_err(|e| failed("The tools folder can't be written", e))?;
         reader.extract(e, &mut out, &stopped).map_err(unzip_error)?;
     }
     drop(reader);
     if !fresh.join("ffmpeg.exe").is_file() || !fresh.join("ffprobe.exe").is_file() {
         return Err(ToolError::Failed("The FFmpeg download is incomplete".into()));
     }
+    binaries::record(&fresh, cancel)?;
     let dir = ffmpeg_dir();
     let old = staging.join("ffmpeg.old");
     if dir.exists() {
@@ -290,7 +298,7 @@ fn ffmpeg_keeps(entry: &str) -> Option<&str> {
     let (_root, second, third, fourth) = (parts.next()?, parts.next()?, parts.next(), parts.next());
     let name = match (second, third, fourth) {
         ("LICENSE.txt", None, None) => second,
-        ("bin", Some(file), None) if !file.eq_ignore_ascii_case("ffplay.exe") => file,
+        ("bin", Some(file), None) if binaries::runtime(file) => file,
         _ => return None,
     };
     (crate::zip::safe_relative(name).is_some_and(|p| p.components().count() == 1) && !name.contains('\\')).then_some(name)

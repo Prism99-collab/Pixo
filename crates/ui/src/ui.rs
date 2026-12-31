@@ -986,24 +986,29 @@ impl<'a, 'g> Ui<'a, 'g> {
             (max, sc.y, clamped)
         };
         self.st.animating |= clamped;
-        if max <= 0.5 {
+        if max <= 0.5 || viewport.h < 12. || viewport.w < 8. {
             return;
         }
         let track = rect(viewport.right() - 8.0, viewport.y + 2.0, 8.0, viewport.h - 4.0);
-        let h = (track.h * viewport.h / content_h).max(18.0);
-        let top = track.y + (track.h - h) * (y / max);
+        // A short list still needs room for the grip to travel in both directions.
+        let h = (track.h * viewport.h / content_h)
+            .clamp(18.0_f32.min(track.h * 0.6), track.h - 1.);
+        let travel = track.h - h;
+        let top = track.y + travel * (y / max);
         let grip = rect(track.x, top, track.w, h);
         let r = self.drag_interact(mix(id, 0x5c2011), grip);
         if r.pressed {
             let m = self.mouse();
             self.st.scroll(id).grab = m.y - top;
         }
-        if r.held {
+        if (r.held || r.released) && !r.pressed && !self.input.direct.cancelled {
             let m = self.mouse();
             let sc = self.st.scroll(id);
-            let t = ((m.y - sc.grab - track.y) / (track.h - h).max(1.0)).clamp(0.0, 1.0);
+            let t = ((m.y - sc.grab - track.y) / travel).clamp(0.0, 1.0);
             sc.jump(t * max);
-            self.st.animating = true;
+            self.st.animating |= sc.y != y;
+        } else if r.pressed {
+            self.st.scroll(id).jump(y);
         }
         let wide = self.fade(mix(id, 0x5c2012), r.hovered || r.held, 0.12);
         let w = 3.0 + 2.0 * wide;
@@ -1134,6 +1139,36 @@ mod tests {
         assert_eq!(st.tweens.len(), 1);
         assert_eq!(st.tweens[&1].v.value(), 1.);
         assert!(st.tweens.capacity() < peak / 2);
+    }
+
+    #[test]
+    fn small_scrollbar_follows_release_and_sleeps_when_held_still() {
+        crate::win::init_com();
+        let gfx = crate::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(80, 24, 1.).unwrap();
+        let mut state = UiState::default();
+        state.reduce_motion = true;
+        let mut input = Input::default();
+        input.mouse_in = true;
+        let area = rect(0., 0., 80., 18.);
+        let thumb = Paint::Solid(crate::color::Color::WHITE);
+        for frame in 0..8 {
+            input.mouse = pt(76., if frame == 7 { 14. } else if frame >= 3 { 7. } else { 5. });
+            input.pressed[LEFT] = frame == 2;
+            input.down[LEFT] = (2..7).contains(&frame);
+            input.released[LEFT] = frame == 7;
+            let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, frame as f64 / 60.);
+            ui.scroll_begin(7, area);
+            ui.scroll_end(7, area, 180., &thumb);
+            surface.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+            if frame == 6 {
+                assert!(!state.animating);
+                assert!((1.0..161.).contains(&state.scroll(7).y));
+            }
+        }
+        assert_eq!(state.scroll(7).y, 162.);
+        assert!(state.animating);
     }
 
     #[test]

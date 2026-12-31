@@ -92,14 +92,18 @@ impl Form<'_, '_, '_> {
         if self.visible(0, "Start with Windows") {
             self.toggle(
                 "Start with Windows",
-                "Open Pixo when you sign in",
+                "Use Windows Task Scheduler to open Pixo at sign-in",
                 &mut s.start_with_windows,
             );
         }
         if self.visible(0, "Always keep running") {
             self.toggle(
                 "Always keep running",
-                "Recover after a crash or sleep",
+                if s.start_with_windows {
+                    "Recover after crashes, on unlock and every 15 minutes until you choose Exit"
+                } else {
+                    "Let Windows restart a running Pixo after a crash or hang"
+                },
                 &mut s.keep_running,
             );
         }
@@ -854,8 +858,9 @@ impl Form<'_, '_, '_> {
         if self.visible(12, "Quiet alerts") {
             self.toggle("Quiet alerts", "", &mut s.calm_alerts);
         }
-        if self.visible(12, "System alerts") {
-            self.toggle("System alerts", "", &mut s.system_alerts);
+        let system_hint = "Show Caps Lock, Wi-Fi and power changes";
+        if self.visible(12, "System alerts") || self.visible(12, system_hint) {
+            self.toggle("System alerts", system_hint, &mut s.system_alerts);
         }
         if self.visible(12, "App launch alerts") {
             self.toggle("App launch alerts", "", &mut s.app_launch_alerts);

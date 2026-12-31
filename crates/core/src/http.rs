@@ -77,12 +77,23 @@ impl Response {
 
 /// Sends and waits for the whole answer. An answer with an error status (404, 500…) is still `Ok`: see `Response::ok`.
 pub fn send(req: &Request) -> Result<Response, String> {
+    send_limited(req, 128 << 20)
+}
+
+/// Limit actual decoded bytes, including when the server omits Content-Length.
+pub fn send_limited(req: &Request, max_bytes: usize) -> Result<Response, String> {
     let mut body = Vec::new();
+    let mut overflow = false;
     let decompress = !req.headers.iter().any(|(k,v)| k.eq_ignore_ascii_case("Accept-Encoding") && v.eq_ignore_ascii_case("identity"));
     let mut res = run(req, decompress, &mut |_, chunk| {
+        if chunk.len() > max_bytes.saturating_sub(body.len()) || body.try_reserve(chunk.len()).is_err() {
+            overflow = true;
+            return false;
+        }
         body.extend_from_slice(chunk);
         true
     })?;
+    if overflow { return Err("response too large".into()); }
     res.body = body;
     Ok(res)
 }
@@ -107,30 +118,25 @@ pub fn get_text(url: &str) -> Result<String, String> {
     }
 }
 
-/// Downloads to a file (written to `<dest>.part` then renamed). `progress(done, total)` returns false to cancel.
+/// Download to a private sibling file then rename. Only clean up a file we created.
 pub fn download(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<(), String> {
-    let part = crate::store::with_suffix(dest, ".part");
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let part = crate::store::with_suffix(dest, &format!(".{}.{}.part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     if let Some(dir) = dest.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let mut file = None;
+    let mut file = File::create_new(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     let (mut done, mut total, mut stopped) = (0u64, None, None::<String>);
     // (asked for as it is, not gzipped: the length the server announces is then the file's)
     let result = run(&Request::get(url), false, &mut |head, chunk| {
         if !head.ok() {
             return false;
         }
-        if file.is_none() {
+        if done == 0 {
             total = head.header("content-length").and_then(|v| v.trim().parse::<u64>().ok());
-            match File::create(&part) {
-                Ok(f) => file = Some(f),
-                Err(e) => stopped = Some(format!("{}: {e}", part.display())),
-            }
         }
-        if let Some(f) = file.as_mut() {
-            if let Err(e) = f.write_all(chunk) {
-                stopped = Some(e.to_string());
-            }
+        if let Err(e) = file.write_all(chunk) {
+            stopped = Some(e.to_string());
         }
         done += chunk.len() as u64;
         if stopped.is_none() && !progress(done, total) {
@@ -142,20 +148,12 @@ pub fn download(url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64
         Err(e) => Err(e),
         Ok(res) if !res.ok() => Err(format!("HTTP {}", res.status)),
         Ok(_) if stopped.is_some() => Err(stopped.unwrap_or_default()),
-        Ok(_) if total.is_some_and(|t| t != done) => Err("the download stopped before the end".into()),
-        Ok(_) => (|| {
-            let f = match file.take() {
-                Some(f) => f,
-                None => File::create(&part)?, // (an empty file)
-            };
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&part, dest)
-        })()
-        .map_err(|e| format!("{}: {e}", dest.display())),
+        Ok(res) if res.header("content-length").and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n != done) => Err("the download stopped before the end".into()),
+        Ok(_) => file.sync_all().map_err(|e| format!("{}: {e}", dest.display())),
     };
+    drop(file);
+    let outcome = outcome.and_then(|()| fs::rename(&part, dest).map_err(|e| format!("{}: {e}", dest.display())));
     if outcome.is_err() {
-        drop(file);
         let _ = fs::remove_file(&part);
     }
     outcome
@@ -274,6 +272,11 @@ fn run(req: &Request, decompress: bool, on_chunk: &mut dyn FnMut(&Response, &[u8
     if !secure && parts.nScheme != WINHTTP_INTERNET_SCHEME_HTTP {
         return Err("not a web address (http or https only)".into());
     }
+    let private = req.headers.iter().any(|(name, _)| {
+        ["x-webapi-key", "x-goog-api-key", "x-api-key", "authorization", "cookie"]
+            .iter().any(|key| name.trim().eq_ignore_ascii_case(key))
+    });
+    if private && !secure { return Err("Credentials require HTTPS".into()); }
     let mut object: Vec<u16> = path[..parts.dwUrlPathLength as usize].to_vec();
     object.extend(extra[..parts.dwExtraInfoLength as usize].iter().take_while(|&&c| c != u16::from(b'#')));
     object.push(0);
@@ -287,9 +290,8 @@ fn run(req: &Request, decompress: bool, on_chunk: &mut dyn FnMut(&Response, &[u8
     )?;
 
     unsafe {
-        // Keep a user-supplied Steam Web API key on the original HTTPS request.
-        if req.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("x-webapi-key")) {
-            if !secure {return Err("Steam keys require HTTPS".into())}
+        // Keep credentials on the original HTTPS request.
+        if private {
             WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))
                 .map_err(|e| fail("redirect policy", &e))?;
         }
@@ -355,7 +357,7 @@ fn run(req: &Request, decompress: bool, on_chunk: &mut dyn FnMut(&Response, &[u8
             break;
         }
         unsafe { WinHttpReadData(request.0, piece.as_mut_ptr() as *mut c_void, waiting.min(piece.len() as u32), &mut got) }.map_err(|e| fail("WinHttpReadData", &e))?;
-        if got > 0 && !on_chunk(&head, &piece[..got as usize]) {
+        if got == 0 || !on_chunk(&head, &piece[..got as usize]) {
             break;
         }
     }
@@ -365,6 +367,27 @@ fn run(req: &Request, decompress: bool, on_chunk: &mut dyn FnMut(&Response, &[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_require_secure_transport() {
+        for name in ["X-WebAPI-Key", "X-Goog-API-Key", "Authorization", "Cookie", "X-API-Key"] {
+            let req = Request::get("http://localhost/").header(name, "fixture");
+            assert_eq!(send(&req).unwrap_err(), "Credentials require HTTPS");
+        }
+    }
+
+    #[test]
+    fn failed_download_preserves_existing_files() {
+        let dir = crate::test_dir("http-no-clobber");
+        let dest = dir.join("item.bin");
+        fs::write(&dest, "original").unwrap();
+        fs::write(dir.join("item.bin.part"), "other job").unwrap();
+        assert!(download("", &dest, &mut |_, _| true).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(fs::read(dir.join("item.bin.part")).unwrap(), b"other job");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn encodes_urls() {

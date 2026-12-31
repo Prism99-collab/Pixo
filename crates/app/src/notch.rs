@@ -24,7 +24,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, SetFocus, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, RegisterHotKey, UnregisterHotKey, SetFocus, HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_CAPITAL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::shape::{self, ClosedStyle, Mode};
@@ -38,6 +38,10 @@ fn leave_due(since: &mut Option<f64>, now: f64, retained: bool, unvisited_hotkey
     }
     let wait = if unvisited_hotkey { 5.0 } else { 0.3 };
     now - *since.get_or_insert(now) >= wait
+}
+
+fn caps_state() -> bool {
+    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
 }
 
 // Use the existing one-shot wake timer when the UI is still. Pointer
@@ -285,6 +289,8 @@ pub struct Notch {
     hold_open: bool,
     // ── what's in front
     startup: (bool, bool),
+    // Just the toggle state. No global keyboard hook or typed characters.
+    caps_on: bool,
     background_at: f64,
     next_reminder: f64,
     fg_checked: f64,
@@ -422,6 +428,7 @@ impl Notch {
             previous_window: None,
             hold_open: false,
             startup,
+            caps_on: caps_state(),
             background_at: -1.0,
             next_reminder: 0.,
             fg_checked: -10.0,
@@ -518,7 +525,7 @@ impl Notch {
     /// The mode the notch rests in right now.
     fn base_mode(&self) -> Mode {
         if self.view.game.is_some() { return Mode::Game; }
-        if self.view.notice.is_some() { return Mode::Activity; }
+        if self.view.notice.is_some() || self.view.caps.is_some() { return Mode::Activity; }
         let line = self.view.sizes.style == ClosedStyle::Line;
         if !line && self.view.live.song.as_ref().is_some_and(|s| s.playing) {
             return Mode::Media;
@@ -1010,10 +1017,33 @@ impl Notch {
     }
 
     fn expire_notice(&mut self, now: f64) {
+        if self.view.caps.is_some_and(|c| now >= c.until) {
+            self.clear_caps();
+        }
         if self.view.notice.as_ref().is_some_and(|n| now >= n.until) {
             self.view.notice = None;
             self.sync_alerts();
             if self.view.mode == Mode::Activity { self.view.set_mode(self.base_mode()); }
+            self.dirty = true;
+        }
+    }
+
+    fn clear_caps(&mut self) {
+        if self.view.caps.take().is_some() {
+            if self.view.mode == Mode::Activity { self.view.set_mode(self.base_mode()); }
+            self.dirty = true;
+        }
+    }
+
+    fn check_caps(&mut self, now: f64) {
+        // Sample on the existing pointer poll, even when suppressed. No extra
+        // timer while idle and no queued feedback after a full-screen session.
+        let on = caps_state();
+        let previous = std::mem::replace(&mut self.caps_on, on);
+        if self.session_locked || self.fullscreen || self.gaming.quiet || !self.view.can_show_caps() {
+            self.clear_caps();
+        } else if on != previous {
+            self.view.show_caps(on, now);
             self.dirty = true;
         }
     }
@@ -1143,6 +1173,7 @@ impl Notch {
         } else if self.game.counting() {
             self.update_game();
         }
+        self.check_caps(now);
         if self.trace {
             log!("poll {now:.3} every {} ms at {},{} over_top {} full {} shown {}", self.poll_ms, p.x, p.y, self.over_top, self.fullscreen, self.view.shown);
         }
@@ -1279,7 +1310,9 @@ impl Notch {
             350
         } else if follow {
             33
-        } else if self.view.mode == Mode::Expanded {
+        } else if self.view.mode == Mode::Expanded || self.view.caps.is_some() {
+            // A second press should reverse the current cue promptly, even
+            // when the mouse hasn't moved for a while.
             60
         } else if still {
             if dy < 160.0 {
@@ -1306,6 +1339,9 @@ impl Notch {
                 self.interaction_at = self.now();
             }
             if matches!(msg, WM_DEVICECHANGE | WM_SETTINGCHANGE) { self.digitizer = win::digitizer(); }
+            if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && wparam.0 == VK_CAPITAL.0 as usize {
+                self.check_caps(self.now());
+            }
             if msg == WM_POINTERDOWN && (wparam.0 >> 16) as u32 & POINTER_MESSAGE_FLAG_PRIMARY != 0 {
                 self.touch_until = self.now() + 12.;
                 if self.view.mode.is_base() && self.view.shown && !self.session_locked
@@ -1329,6 +1365,8 @@ impl Notch {
                     }
                     if self.session_locked != locked {
                         self.session_locked = locked;
+                        self.caps_on = caps_state();
+                        self.clear_caps();
                         self.bind_shortcuts();
                         if locked {
                             self.game.suspend();
@@ -1360,6 +1398,8 @@ impl Notch {
                     self.services.hw.set_suspended(true);
                 }
                 WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) => {
+                    self.caps_on = caps_state();
+                    self.clear_caps();
                     self.services.hw.set_suspended(false);
                     if let Some(a) = &mut self.alerts { a.resume(); }
                     self.device_feedback.resume(self.now());
@@ -1573,7 +1613,9 @@ impl Notch {
         if previous_page != self.view.page {
             self.sync_monitor();
         }
-        let direct_edit = self.input.touch && self.input.pressed[0] && self.st.engaged_editor != 0;
+        let direct_edit = self.input.pressed[0] && self.st.engaged_editor != 0;
+        let touch_edit = direct_edit && self.input.touch;
+        let keyboard_handled = direct_edit && self.view.cmds.iter().any(|c| matches!(c, Cmd::WantKeyboard(_)));
         self.input.end_frame();
         CURSOR.set(self.st.cursor);
         if self.input.mouse_in {
@@ -1597,12 +1639,18 @@ impl Notch {
         for cmd in std::mem::take(&mut self.view.cmds) {
             self.run(cmd);
         }
-        if direct_edit && self.view.mode == Mode::Expanded && self.st.focus != 0 {
-            self.take_keys(true);
-            let _ = win::show_touch_keyboard(self.hwnd);
+        // A visible editor can already be selected while another window has OS
+        // focus. A new press should recover typing even on pages that only
+        // request activation when the selected editor changes.
+        if direct_edit && self.view.mode == Mode::Expanded && self.st.focus == self.st.engaged_editor && self.st.focus != 0 {
+            if !keyboard_handled { self.take_keys(true); }
+            if touch_edit && TAKES_KEYS.get() {
+                let _ = win::show_touch_keyboard(self.hwnd);
+            }
         }
         if !self.st.animating {
-            if let Some(at) = next_wake(self.st.wake_at, self.view.notice.as_ref().map(|n| n.until)) {
+            let deadline = self.view.notice.as_ref().map(|n| n.until).or_else(|| self.view.caps.map(|c| c.until));
+            if let Some(at) = next_wake(self.st.wake_at, deadline) {
                 let ms = ((at - self.now()).max(0.0) * 1000.0).ceil() as u32;
                 unsafe { SetTimer(Some(self.hwnd), TIMER_WAKE, ms.max(1), None) };
             }
@@ -1917,6 +1965,7 @@ impl Notch {
             }
             Cmd::Notice { .. } if self.session_locked || self.view.game.is_some() => return,
             Cmd::Notice { glyph, title, sub } => {
+                self.view.caps = None;
                 let duration = self.view.settings.alert_duration(4.);
                 self.view.notice = Some(crate::view::Notice { app_icon:None, companion:false, glyph, title, sub, until: self.now() + duration, toast: None, action: None, clicked: false });
                 if self.view.mode.is_base() { self.view.set_mode(Mode::Activity); }

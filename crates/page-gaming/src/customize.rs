@@ -297,7 +297,7 @@ impl GamingPage {
                 &mut self.steam_id,
                 "SteamID64 · 17 digits",
             )
-            .focused;
+            .wants_keyboard();
             let key = at(0., 114., r.w, 29.);
             ui.cv.fill_rrect(key, 7., th.ink.a(0.065));
             let mut style = pixo_ui::EditStyle::new(th.text(12.))
@@ -311,7 +311,7 @@ impl GamingPage {
                     &mut self.steam_key,
                     &style,
                 )
-                .focused;
+                .wants_keyboard();
             if btn(
                 ui,
                 th,

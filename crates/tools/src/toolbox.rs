@@ -1,6 +1,6 @@
 //! The Toolbox page's work: what a file (or some copied text) can become, and making it. Everything happens on this
-//! PC: pictures through Windows' own image engine, sound and video through ffmpeg (fetched the first time it's
-//! needed, see `heavy`), PDFs through a small reader of our own and Windows' PDF renderer, QR codes through `qr`.
+//! PC: pictures through Windows' own image engine, unsupported codecs and media through FFmpeg (downloaded
+//! only after confirmation), PDFs through a small reader of our own and Windows' PDF renderer, QR codes through `qr`.
 //! The original is never changed: each result is a new file beside it (or in Downloads when that folder can't be
 //! written), under a name that's free.
 //!
@@ -54,6 +54,8 @@ pub struct Done {
 pub enum ToolboxError {
     /// Stopped by the user: nothing to show.
     Cancelled,
+    /// Retry only after the user approves the optional media tools for this job.
+    NeedsFfmpeg,
     /// A job that can't be done, said plainly in English (shown as is, translated by the page).
     Refused(String),
 }
@@ -62,6 +64,7 @@ impl std::fmt::Display for ToolboxError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToolboxError::Cancelled => f.write_str("Cancelled"),
+            ToolboxError::NeedsFfmpeg => f.write_str("This action needs FFmpeg"),
             ToolboxError::Refused(why) => f.write_str(why),
         }
     }
@@ -89,6 +92,8 @@ fn win<T>(r: windows::core::Result<T>) -> R<T> {
 /// The choices from Settings → Toolbox, passed with each job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolboxOptions {
+    /// Transient, never loaded from preferences or inherited by the next job.
+    pub allow_ffmpeg_download: bool,
     /// "beside" the original, "downloads", or "folder" (then `folder`).
     pub save_to: String,
     pub folder: String,
@@ -102,7 +107,7 @@ pub struct ToolboxOptions {
 
 impl Default for ToolboxOptions {
     fn default() -> Self {
-        ToolboxOptions { save_to: "beside".into(), folder: String::new(), picture_level: 1, video_level: 1, gif_seconds: 10, gif_fps: 15, gif_width: 480 }
+        ToolboxOptions { allow_ffmpeg_download: false, save_to: "beside".into(), folder: String::new(), picture_level: 1, video_level: 1, gif_seconds: 10, gif_fps: 15, gif_width: 480 }
     }
 }
 
@@ -119,6 +124,7 @@ impl ToolboxOptions {
     /// The user's choices, kept within what works (a GIF of 3 to 30 s, 5 to 30 pictures a second, 160 to 1280 wide). Instant.
     pub fn from_settings(s: &Settings) -> ToolboxOptions {
         ToolboxOptions {
+            allow_ffmpeg_download: false,
             save_to: s.toolbox_save_to.clone(),
             folder: s.toolbox_folder.clone(),
             picture_level: level_of(&s.toolbox_picture_quality),
@@ -349,11 +355,12 @@ fn read_text(path: &Path) -> std::io::Result<String> {
     })
 }
 
-/// True when this job would first download ffmpeg (about 100 MB, once): the page can ask before starting it.
-/// Instant (one look at the disk).
+/// Known requirements only. Some image inputs also need FFmpeg depending on the
+/// codecs Windows has installed. The actual permission check is at point of use.
 pub fn will_fetch_ffmpeg(key: &str, files: &[PathBuf]) -> bool {
     let webp_in = files.iter().any(|f| ext_of(f) == ".webp");
-    !heavy::is_ready(Tool::Ffmpeg) && (matches!(key, "mp4" | "vsmall" | "mp3" | "gif" | "wav" | "flac" | "even" | "webp") || (webp_in && matches!(key, "resize" | "rotate")))
+    (matches!(key, "mp4" | "vsmall" | "mp3" | "gif" | "wav" | "flac" | "even" | "webp") || (webp_in && matches!(key, "resize" | "rotate" | "clean")))
+        && !heavy::is_ready(Tool::Ffmpeg)
 }
 
 // ───────────────────────────── running ─────────────────────────────
@@ -383,8 +390,8 @@ impl Ctx<'_> {
     }
 }
 
-/// Makes it. BLOCKS until it's made (milliseconds for text, minutes for a long video, and the first sound, video or
-/// WebP job also downloads ffmpeg): call it from a worker thread. `progress` is called on that thread; setting
+/// Makes it. BLOCKS until it's made. Missing FFmpeg returns NeedsFfmpeg unless this
+/// job explicitly allows downloading it. `progress` is called on the worker thread; setting
 /// `cancel` stops the job within a moment and removes what was half made. Never panics.
 pub fn run(job: &Job, progress: &mut dyn FnMut(&Progress), cancel: &Cancel) -> Result<Done, ToolboxError> {
     let (key, option, files) = (job.key, job.option, job.files);
@@ -611,26 +618,45 @@ fn done(made: PathBuf, before: Option<u64>) -> R<Done> {
 
 // ───────────────────────────── pictures ─────────────────────────────
 
-fn temp_png() -> PathBuf {
-    std::env::temp_dir().join(format!("pixo-{}.png", unique()))
+fn temp_png(ctx: &Ctx) -> R<PathBuf> {
+    let scratch = ctx.outputs.borrow_mut().in_folder(&std::env::temp_dir())?;
+    Ok(scratch.join(format!("pixo-{}.png", unique())))
+}
+
+// Never let a failed Windows decode turn arbitrary content into an auto-probed
+// media input. Require the signature and select exactly one image demuxer.
+fn image_reader(bytes: &[u8]) -> Option<&'static str> {
+    Some(match bytes {
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', b'V', b'P', b'8', b' ' | b'X' | b'L', ..] => "webp_pipe",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] if matches!(bytes.get(8..12)?, b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"avif" | b"avis") => "mov",
+        [0xff, 0xd8, 0xff, ..] => "jpeg_pipe",
+        [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "png_pipe",
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => "tiff_pipe",
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif_pipe",
+        [b'B', b'M', ..] => "bmp_pipe",
+        [0, 0, 1, 0, ..] => "ico",
+        _ => return None,
+    })
 }
 
 fn load(path: &Path, fit_longest: Option<u32>, scale: f64, turn: Turn, ctx: &mut Ctx) -> R<Pixels> {
-    let bytes = io(fs::read(path))?;
     ctx.check()?;
-    if let Ok(p) = image::decode(&bytes, fit_longest, scale, turn) {
+    if let Ok(p) = image::decode_file(path, fit_longest, scale, turn) {
         return Ok(p);
     }
-    // a format Windows has no reader for here (WebP, HEIC or AVIF without their extension): ffmpeg reads it
-    let png = temp_png();
-    let read = ffmpeg(vec!["-i".into(), path.into(), "-frames:v".into(), "1".into(), png.clone().into()], false, 0.0, ctx)
-        .and_then(|()| fs::read(&png).ok().and_then(|b| image::decode(&b, fit_longest, scale, turn).ok()).ok_or(ToolboxError::Cancelled));
+    ctx.check()?;
+    let mut header = Vec::with_capacity(16);
+    io(fs::File::open(path).and_then(|file| file.take(16).read_to_end(&mut header)))?;
+    let Some(reader) = image_reader(&header) else { return refuse("This picture can't be read") };
+    let png = temp_png(ctx)?;
+    let read = ffmpeg(vec!["-f".into(), reader.into(), "-i".into(), path.into(), "-frames:v".into(), "1".into(), png.clone().into()], false, 0.0, ctx)
+        .and_then(|()| image::decode_file(&png, fit_longest, scale, turn).map_err(|_| ToolboxError::Refused("This picture can't be read".into())));
     let _ = fs::remove_file(&png);
     match read {
         Ok(p) => Ok(p),
-        Err(ToolboxError::Cancelled) if is_cancelled(ctx.cancel) => Err(ToolboxError::Cancelled),
+        Err(e @ (ToolboxError::Cancelled | ToolboxError::NeedsFfmpeg)) => Err(e),
         // (no internet to fetch the reader with: said as it is)
-        Err(ToolboxError::Refused(why)) if !heavy::is_ready(Tool::Ffmpeg) => Err(ToolboxError::Refused(why)),
+        Err(ToolboxError::Refused(why)) if !heavy::is_ready(Tool::Ffmpeg) || ctx.o.allow_ffmpeg_download => Err(ToolboxError::Refused(why)),
         Err(_) => refuse("This picture can't be read"),
     }
 }
@@ -751,7 +777,7 @@ fn save_like(p: &Pixels, src: &Path, suffix: &str, before: Option<u64>, keep: Op
 
 /// WebP through ffmpeg (Windows reads WebP but can't write it), from a lossless copy of the pixels.
 fn webp(p: &Pixels, src: &Path, suffix: &str, quality: i32, ctx: &mut Ctx) -> R<PathBuf> {
-    let png = temp_png();
+    let png = temp_png(ctx)?;
     let made = out(src, suffix, ".webp", ctx)?;
     let result = save(&png, p, Format::Png).and_then(|()| {
         let args: Vec<OsString> = vec!["-i".into(), png.clone().into(), "-c:v".into(), "libwebp".into(), "-quality".into(), quality.to_string().into(), "-map_metadata".into(), "-1".into(), made.clone().into()];
@@ -932,21 +958,37 @@ impl FfmpegProgress {
     }
 }
 
-/// Runs ffmpeg (fetched first when it's not there yet); `args` end with the file to make. A failure or a stop
-/// deletes the half-made file.
+/// Runs FFmpeg on local inputs. Only the current job can authorize a missing tool download.
+/// A failure or a stop deletes the half-made file.
 fn ffmpeg(args: Vec<OsString>, report: bool, cap: f64, ctx: &mut Ctx) -> R<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    let progress = &mut *ctx.progress;
-    let exe = heavy::ensure_tool(Tool::Ffmpeg, &mut |p| progress(&Progress { fraction: None, fetching: Some(p.clone()) }), ctx.cancel).map_err(|e| match e {
-        heavy::ToolError::Cancelled => ToolboxError::Cancelled,
-        other => ToolboxError::Refused(other.to_string()),
-    })?;
+    ctx.check()?;
+    // Keep the no-download path separate. Even if the tool disappears between
+    // the readiness check and launch, an unapproved job cannot start a fetch.
+    let _runtime = if let Some(locks) = heavy::checked_ffmpeg(ctx.cancel) {
+        locks
+    } else if ctx.o.allow_ffmpeg_download {
+        let progress = &mut *ctx.progress;
+        heavy::ensure_tool(Tool::Ffmpeg, &mut |p| progress(&Progress { fraction: None, fetching: Some(p.clone()) }), ctx.cancel).map_err(|e| match e {
+            heavy::ToolError::Cancelled => ToolboxError::Cancelled,
+            other => ToolboxError::Refused(other.to_string()),
+        })?;
+        ctx.check()?;
+        heavy::checked_ffmpeg(ctx.cancel).ok_or_else(|| ToolboxError::Refused("Could not verify FFmpeg".into()))?
+    } else {
+        ctx.check()?;
+        return Err(ToolboxError::NeedsFfmpeg);
+    };
+    let exe = heavy::tool_path(Tool::Ffmpeg);
+    ctx.check()?;
     let made = PathBuf::from(args.last().cloned().unwrap_or_default());
     // no window, and below normal priority: the PC stays quick while it works
-    let spawned = Command::new(exe).args(["-hide_banner", "-nostdin", "-y"]).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(0x0800_0000 | 0x0000_4000).spawn();
+    let spawned = Command::new(exe).args(["-hide_banner", "-nostdin", "-y", "-protocol_whitelist", "file"]).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(0x0800_0000 | 0x0000_4000).spawn();
     let Ok(mut child) = spawned else { return refuse("ffmpeg didn't start") };
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    // Media metadata also goes to stderr. Bound both the queue and the size of
+    // a single progress line while still draining the entire stream.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(32);
     let reader = child.stderr.take().map(|stderr| {
         std::thread::spawn(move || {
             // (ffmpeg ends its progress lines with a bare carriage return)
@@ -959,7 +1001,8 @@ fn ffmpeg(args: Vec<OsString>, report: bool, cap: f64, ctx: &mut Ctx) -> R<()> {
                         }
                         line.clear();
                     }
-                    Ok(b) => line.push(b),
+                    Ok(b) if line.len() < 4096 => line.push(b),
+                    Ok(_) => {}
                     Err(_) => break,
                 }
             }
@@ -2085,6 +2128,42 @@ mod tests {
 
     fn checker(w: u32, h: u32, alpha: bool) -> Vec<u8> {
         (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, ((i * 7919) % 251) as u8, if alpha && i % w < w / 2 { 0 } else { 255 }]).collect()
+    }
+
+    #[test]
+    fn fallback_is_limited_to_recognized_pictures() {
+        assert_eq!(image_reader(b"RIFF....WEBPVP8X"), Some("webp_pipe"));
+        assert_eq!(image_reader(b"....ftypavif"), Some("mov"));
+        assert_eq!(image_reader(b"....ftypheic"), Some("mov"));
+        for invalid in [b"....ftyp".as_slice(), b"....ftypmp42", b"RIFF....WAVE", b"#EXTM3U", b""] {
+            assert_eq!(image_reader(invalid), None);
+        }
+        let dir = crate::test_dir("toolbox-invalid-image");
+        for name in ["invalid.png", "invalid.webp"] {
+            let path = dir.join(name);
+            fs::write(&path, b"Not an image").unwrap();
+            assert_eq!(refused(go("resize", Some("50%"), std::slice::from_ref(&path), None)), "This picture can't be read");
+            assert_eq!(fs::read(path).unwrap(), b"Not an image");
+        }
+    }
+
+    #[test]
+    fn missing_tools_need_approval_even_when_a_picture_requires_them_unexpectedly() {
+        let dir = crate::test_dir("toolbox-consent");
+        if heavy::is_ready(Tool::Ffmpeg) { return; }
+        let opts = ToolboxOptions::from_settings(&Settings::default());
+        assert!(!opts.allow_ffmpeg_download);
+        let good = dir.join("transparent.png");
+        fs::write(&good, image::encode(&Pixels { bgra: checker(16, 16, true), w: 16, h: 16, dpi: 96.0, scaled: false }, Format::Png).unwrap()).unwrap();
+        let unsupported = dir.join("truncated.heic");
+        fs::write(&unsupported, b"....ftypheic").unwrap();
+        for (key, option, path) in [("small", None, &good), ("webp", None, &good), ("resize", Some("50%"), &unsupported)] {
+            let job = Job { key, option, files: std::slice::from_ref(path), text: None, options: &opts, pdf_text: None };
+            let got = run(&job, &mut |p| assert!(p.fetching.is_none()), &crate::new_cancel());
+            assert_eq!(got, Err(ToolboxError::NeedsFfmpeg));
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        }
+        assert!(!heavy::is_ready(Tool::Ffmpeg));
     }
 
     #[test]

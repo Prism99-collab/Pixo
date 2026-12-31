@@ -1,15 +1,15 @@
-; Pixo 3 uses a separate folder and offers to retire Pixo 2 on upgrade.
+; Keep the Pixo 3 app ID and folder so updates replace the existing app.
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\Pixo3.iss
 
 #ifndef AppVersion
-  #define AppVersion "3.9.0"
+  #define AppVersion "4.0.0"
 #endif
 
 #ifndef Arch
   #define Arch "x64"
 #endif
 
-#define AppName "Pixo 3"
+#define AppName "Pixo"
 #define AppExe "Pixo.exe"
 #define AppPublisher "Prism"
 
@@ -48,14 +48,14 @@ OutputDir=..\target\installer
 OutputBaseFilename=Pixo-Setup-{#AppVersion}-{#Arch}
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\app.ico
-UninstallDisplayName={#AppName}
+UninstallDisplayName={#AppName} 4
 LicenseFile=..\LICENSE
 WizardStyle=modern
 Compression=lzma2/max
 LZMANumFastBytes=273
 SolidCompression=yes
 
-; Restart Manager closes the running Pixo 3 during an upgrade.
+; Restart Manager closes the running app during an upgrade.
 CloseApplications=yes
 RestartApplications=no
 
@@ -78,8 +78,8 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\app.ico"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Pixo 4"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\app.ico"
+Name: "{autodesktop}\Pixo 4"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsPixoUpdate
@@ -185,12 +185,36 @@ begin
   CloseHandle(Parent);
 end;
 
+{ Retire only standard shortcuts after their replacements exist. Leave
+  customized shortcuts and shortcuts for other copies alone. }
+procedure RetireOldShortcut(Folder: String);
+var
+  Previous: String;
+  Shell, Link: Variant;
+begin
+  Previous := AddBackslash(Folder) + 'Pixo 3.lnk';
+  if not FileExists(Previous) then exit;
+  if not FileExists(AddBackslash(Folder) + 'Pixo 4.lnk') then exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Previous);
+    if (CompareText(Link.TargetPath, ExpandConstant('{app}\{#AppExe}')) = 0)
+       and (Link.Arguments = '') then
+      DeleteFile(Previous);
+  except
+    Log('Kept the previous shortcut.');
+  end;
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 var
   Profile: String;
 begin
   if Step = ssPostInstall then
   begin
+    RetireOldShortcut(ExpandConstant('{autoprograms}'));
+    if WizardIsTaskSelected('desktopicon') then
+      RetireOldShortcut(ExpandConstant('{autodesktop}'));
     if Upgrading then
     begin
       Profile := ExpandConstant('{userappdata}\Pixo3');

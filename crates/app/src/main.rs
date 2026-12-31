@@ -83,6 +83,13 @@ fn main() {
     pixo_core::log::install_panic_log();
     pixo_core::import::import_from_pixo2_once();
     let settings = Settings::load();
+    // A scheduled launch can still arrive after the user opts out, for
+    // example if Windows was shutting down before task removal completed.
+    if auto {
+        let recovery = args.iter().any(|arg| arg == keepalive::RESTART_ARG);
+        let allowed = if recovery { settings.keep_running } else { settings.start_with_windows };
+        if !allowed { return; }
+    }
     pixo_core::loc::set_language(&settings.language);
     let startup = (settings.start_with_windows, settings.keep_running);
     match notch::Notch::new(settings, started) {

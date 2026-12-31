@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn resetting_appearance_uses_the_same_theme_and_shape_as_first_launch() {
+    let mut s = Settings {
+        theme: "neon".into(), neon: true, closed_style: "line".into(),
+        island_look: false, island_style: "mercury".into(), line_length: 306.,
+        notch_width: 390., body_opacity: 55, ui_sounds: false, page_slide: false,
+        ..Settings::default()
+    };
+    reset_appearance(&mut s);
+    assert_eq!(Theme::from_settings(&s, 12).key, "original");
+    assert_eq!(pixo_page_settings::shape_prefs::closed_style(&s), "capsule");
+    assert_eq!(s.island_style, "classic");
+    assert_eq!((s.line_length, s.notch_width, s.body_opacity), (118., 0., 100));
+    assert!(!s.ui_sounds && !s.page_slide);
+}
+
+#[test]
 fn history_tracks_delayed_menu_picks_and_quick_reply_removal() {
     pixo_ui::win::init_com();
     let g = pixo_ui::Gfx::new(true).unwrap();
@@ -407,6 +423,11 @@ fn page_slide_is_on_in_layout_and_search_edits_the_same_preference() {
 
 #[test]
 fn find_setting_then_change_it() {
+    change_search_result("battery on home", |s| s.show_battery_tile);
+    change_search_result("caps lock", |s| s.system_alerts);
+}
+
+fn change_search_result(query: &str, value: fn(&Settings) -> bool) {
     pixo_ui::win::init_com();
     let g = pixo_ui::Gfx::new(true).unwrap();
     let off = g.offscreen(906, 710, 1.).unwrap();
@@ -416,7 +437,7 @@ fn find_setting_then_change_it() {
     let mut st = pixo_ui::UiState::default();
     input.focused = true;
     input.mouse_in = true;
-    let before = s.show_battery_tile;
+    let before = value(&s);
     for i in 0..10 {
         input.mouse = if i < 5 {
             pixo_ui::pt(340., 34.)
@@ -427,15 +448,15 @@ fn find_setting_then_change_it() {
         input.down[0] = input.pressed[0];
         input.released[0] = matches!(i, 3 | 8);
         if i == 4 {
-            input.text = "battery on home".into();
+            input.text = query.into();
         }
         let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, i as f64);
         panel.draw(&mut ui, &mut s, 906., 710., false);
         off.end(&g, ui.end()).unwrap();
         input.end_frame();
     }
-    assert_eq!(panel.filter, "battery on home");
-    assert_ne!(s.show_battery_tile, before);
+    assert_eq!(panel.filter, query);
+    assert_ne!(value(&s), before, "{query}");
 }
 
 #[test]
