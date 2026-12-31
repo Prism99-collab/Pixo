@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.9.0] — 2026-12-31
+
+### A smaller alert for the little things
+
+Copy an image and you’ll see a small **Copied** banner with **Open** right beside it. Longer messages get more room. This works in Notch, Dynamic Island and Line mode.
+
+- **Line** has a softer finish and a rounded edge. Even at 2 px, you can see how far a song has played. Hovering over a long line no longer makes it shrink.
+- **Gaming** has a compact grid for larger libraries. Use the grid button to fit more titles on screen without losing your place. Select a game and its icon colors carry into the highlight.
+- **Music** checks again when a browser sends artwork late. Pixo also checks the artist and track title more closely so a remix is less likely to get the original cover.
+
+### Get 3.9.0
+
+Already on 3.8.0? Open **Preferences → Updates** and choose **Install and restart** when offered. Both builds of 3.8.0 can update this way.
+
+For a fresh install, choose **x64** for Intel or AMD, or **ARM64** for Windows on Arm. The installers are unsigned. You can check your download against `SHA256SUMS.txt`.
+
+[Full changes](https://github.com/Prism99-collab/Pixo/compare/v3.8.0...v3.9.0)
+
 ## [3.8.0] — 2026-12-30
 
 **Already on 3.8.0?** Run the installer again to get these changes. This revision adds new face reactions and removes League match tracking. Your playtime and performance history stay in place. The version number hasn’t changed, so Pixo won’t offer this build automatically.

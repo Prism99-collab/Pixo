@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
+        "\u{E7F4}",
+        "Compact alerts",
+        "Short alerts take up less space in every mode.",
+    ),
+    (
         "\u{E7FC}",
         "Gaming",
-        "Launch a game, then check Recap after you play.",
+        "Fit more games in view with the compact grid.",
     ),
     (
-        "\u{E7F4}",
-        "CPU pistons",
-        "Watch each thread in Hardware → CPU.",
-    ),
-    (
-        "\u{E8F2}",
-        "Chats in Flow",
-        "Load a preview when Discord sends only a badge.",
+        "\u{E8D6}",
+        "Music",
+        "Pixo checks again if browser artwork arrives late.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "3.8.0",
+        VERSION, "3.9.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

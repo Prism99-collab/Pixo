@@ -35,6 +35,8 @@ pub const EXPANDED_RADIUS: f32 = 30.0;
 pub const DROP: Size = size(440.0, 92.0);
 pub const DROP_RADIUS: f32 = 28.0;
 pub const GAME: Size = size(54.0, 18.0);
+/// A short two-line event. Longer messages expand to fit their measured text.
+pub const NOTICE: Size = size(176., 40.);
 /// The window the notch lives in (it never moves or resizes while the notch changes shape).
 pub const WINDOW: Size = size(560.0, 420.0);
 
@@ -118,9 +120,9 @@ impl Sizes {
             style,
             idle: size(w, h),
             slim: size((s.line_length as f32).clamp(MIN_WIDTH, MAX_WIDTH), (s.line_thickness as f32).clamp(MIN_LINE, MAX_LINE)),
-            // the music and a live activity stay as much wider and taller than the notch as they always were
+            // Only the music layout inherits the resting dimensions.
             media: size((252.0 + dw).clamp(190.0, 330.0).max(w), (30.0 + dh).clamp(26.0, 44.0)),
-            activity: size((230.0 + dw).clamp(180.0, 310.0).max(w), (30.0 + dh).clamp(26.0, if line {40.} else {44.})),
+            activity: NOTICE,
             gap,
             k: match s.panel_size.as_str() {
                 "compact" => 0.9,
@@ -165,7 +167,11 @@ pub fn target(mode: Mode, z: &Sizes, b: &Bend) -> (Target, Option<SpringStyle>) 
         Mode::Osd => (b.osd.w, b.osd.h, (b.osd.h / 2.0).min(25.0)),
         Mode::Media if b.rest && b.parts_w == 0. => (z.idle.w.max(z.media.w - 80.0), z.idle.h.max(26.0), z.idle.h.max(26.0) / 2.0),
         Mode::Media => (if b.parts_w > 0. {z.media.w.max(236.)} else {z.media.w}, z.media.h, z.media.h / 2.0),
-        Mode::Activity => (z.activity.w, z.activity.h, z.media.h / 2.0),
+        Mode::Activity => (z.activity.w, z.activity.h, match z.style {
+            ClosedStyle::Notch => 14.,
+            ClosedStyle::Line => 16.,
+            ClosedStyle::Capsule => z.activity.h / 2.,
+        }),
         Mode::Game => {
             let z = if b.game.w > 0. { b.game } else { GAME };
             (z.w, z.h, z.h / 2.)
@@ -174,12 +180,18 @@ pub fn target(mode: Mode, z: &Sizes, b: &Bend) -> (Target, Option<SpringStyle>) 
         Mode::Idle => (if b.parts_w > 0.0 { z.idle.w.max(b.parts_w) } else if b.rest { z.idle.w - 32.0 } else { z.idle.w }, z.idle.h, idle_r),
     };
     let mut style = None;
-    if b.peek && matches!(mode, Mode::Slim | Mode::Idle) {
+    if b.peek && mode == Mode::Slim && z.style == ClosedStyle::Line {
+        // A long line shouldn't shrink to an unrelated notch preset on hover.
+        w += (w * 0.055).min(10.);
+        h += 1.5;
+        r = h / 2.;
+        style = Some(SpringStyle::Peek);
+    } else if b.peek && matches!(mode, Mode::Slim | Mode::Idle) {
         w = z.idle.w.max(b.parts_w) + 16.0;
         h = z.idle.h + 3.0;
         r = h / 2.0;
         style = Some(SpringStyle::Peek);
-    } else if b.peek && matches!(mode, Mode::Media | Mode::Activity) {
+    } else if b.peek && mode == Mode::Media {
         w += 16.0;
         h += 4.0;
         r += 2.0;

@@ -75,6 +75,12 @@ fn library_and_profile_mouse_navigation_uses_the_real_widgets() {
     click(&mut page, 65., 127.);
     assert!(page.view == View::Details);
     assert_eq!(page.selected, "Wildwood");
+    click(&mut page, 32., 14.);
+    click(&mut page, 285., 14.);
+    assert!(page.compact_grid);
+    click(&mut page, 54., 53.);
+    assert!(page.view == View::Details);
+    assert_eq!(page.selected, "Orbital Drift");
     let mut achievements = GamingPage::sample("gaming-awards");
     click(&mut achievements, 289., 72.);
     assert!(achievements.recap.stats);

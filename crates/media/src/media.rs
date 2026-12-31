@@ -294,6 +294,15 @@ impl Media {
         self.send(Msg::Select(player))
     }
 
+    /// A browser can finish loading art long after its last metadata event.
+    /// Opening Music is an opportunity to check again, without an idle timer.
+    pub fn refresh_missing_art(&self) {
+        let snap = self.snapshot();
+        if let Some(id) = snap.current.filter(|_| snap.art.is_none() && !snap.is_web) {
+            self.send(Msg::RefreshArt(id));
+        }
+    }
+
     /// Brings the tab in front to the front of its browser. False: the player in front isn't a browser tab (open
     /// its app's window instead). Instant.
     pub fn focus_tab(&self) -> bool {
@@ -322,6 +331,7 @@ enum Msg {
     Current,
     Playback(u32),
     Props(u32),
+    RefreshArt(u32),
     Timeline(u32),
     Web,
     WebArt { id: u32, from: String, art: Option<Art> },
@@ -370,6 +380,11 @@ struct P {
     /// `load_by` at the latest.
     load_at: Option<Instant>,
     load_by: Option<Instant>,
+    /// Bounded retries for players which publish text before the picture.
+    art_attempt: usize,
+    last_read: Option<Instant>,
+    /// A matched extension tab can have the cover even when Windows has only the title.
+    tab_art: Option<String>,
     art: Option<Arc<Vec<u8>>>,
     art_info: ArtInfo,
     art_serial: u64,
@@ -418,6 +433,9 @@ impl P {
             seq: 0,
             load_at: None,
             load_by: None,
+            art_attempt: 0,
+            last_read: None,
+            tab_art: None,
             art: None,
             art_info: ArtInfo::default(),
             art_serial: 0,
@@ -493,6 +511,62 @@ impl P {
             at = at.max(resumed);
         }
         (self.pos, self.pos_at) = (ticks(position.saturating_sub(start)), at);
+    }
+
+    fn retry_art(&mut self, now: Instant) {
+        // Reuse the metadata deadline. Never poll continuously or displace an earlier event.
+        const DELAYS_MS: [u64; 3] = [400, 1200, 3200];
+        if let Some(&ms) = DELAYS_MS.get(self.art_attempt) {
+            let next = now + Duration::from_millis(ms);
+            self.load_at = Some(self.load_at.map_or(next, |at| at.min(next)));
+            self.art_attempt += 1;
+        }
+    }
+
+    fn refresh_if_missing(&mut self, now: Instant) {
+        if self.load_at.is_none() && !self.own_art && !self.image_only
+            && self.last_read.is_some_and(|last| now.saturating_duration_since(last) >= Duration::from_secs(10))
+        {
+            self.load_at = Some(now);
+        }
+    }
+
+    fn update_art(&mut self, thumb: Option<Vec<u8>>, new_track: bool, serial: &mut u64) -> bool {
+        if new_track {
+            self.art_attempt = 0;
+            self.tab_art = None;
+        }
+        if !self.image_only {
+            if let Some(bytes) = thumb {
+                if self.own_art && self.art.as_deref() == Some(&bytes) {
+                    // Chromium sometimes keeps the previous picture through a track change.
+                    // It could also be a shared album cover. Recheck once without flicker.
+                    if new_track && tidy::is_browser(&self.app_id) {
+                        self.retry_art(Instant::now());
+                    }
+                    return false;
+                }
+                if let Some(info) = cover_info(&bytes) {
+                    self.set_art(Some((Arc::new(bytes), info)), serial);
+                    self.own_art = true;
+                    self.art_attempt = 0;
+                    self.art_from.clear();
+                    return true;
+                }
+            }
+            self.retry_art(Instant::now());
+            // An empty stream on a volume or metadata refresh doesn't invalidate the cover.
+            if !new_track {
+                return false;
+            }
+        }
+        self.own_art = false;
+        self.art_from.clear();
+        if self.art.is_some() {
+            self.set_art(None, serial);
+            return true;
+        }
+        false
     }
 
     fn set_art(&mut self, art: Option<(Arc<Vec<u8>>, ArtInfo)>, serial: &mut u64) {
@@ -584,6 +658,24 @@ struct CoverCache {
 }
 
 impl CoverCache {
+    fn source(&self, p: &P, catalog: bool) -> (String, bool) {
+        if let Some(url) = p.tab_art.as_ref() {
+            if !matches!(self.entries.get(url), Some((None, _))) {
+                return (url.clone(), true);
+            }
+        }
+        // Give a browser one chance to finish publishing the native image
+        // before sending the artist and title to a music catalog.
+        let waiting = p.art_attempt == 1 && p.load_at.is_some() && tidy::is_browser(&p.app_id);
+        if catalog && !waiting {
+            let (a, t) = (tidy::key(&p.artist), tidy::key(&p.title));
+            if a.chars().count() >= 2 && t.chars().count() >= 2 {
+                return (format!("{a}|{t}"), false);
+            }
+        }
+        (String::new(), false)
+    }
+
     fn get(&mut self, key: &str) -> Option<Option<SharedArt>> {
         let (art, used) = self.entries.get_mut(key)?;
         *used = Instant::now();
@@ -893,7 +985,10 @@ impl Worker {
             self.dirty = true;
         }
         match change {
-            Some(true) => self.started(id),
+            Some(true) => {
+                self.players[i].refresh_if_missing(now);
+                self.started(id);
+            }
             Some(false) => self.paused(id),
             None => {}
         }
@@ -929,7 +1024,11 @@ impl Worker {
     fn load(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         let Some(s) = self.players[i].session.clone() else { return };
-        let Some(props) = wait!(s.TryGetMediaPropertiesAsync(), 3000) else { return };
+        self.players[i].last_read = Some(Instant::now());
+        let Some(props) = wait!(s.TryGetMediaPropertiesAsync(), 3000) else {
+            self.players[i].retry_art(Instant::now());
+            return;
+        };
         let text = |r: windows_core::Result<windows_core::HSTRING>| r.map(|h| h.to_string()).unwrap_or_default();
         let mut by = text(props.Artist());
         if by.is_empty() {
@@ -942,29 +1041,10 @@ impl Worker {
         let album = text(props.AlbumTitle());
         let available = p.available();
         p.image_only = image_only;
-        let mut changed = title != p.title || artist != p.artist || album != p.album;
+        let new_track = title != p.title || artist != p.artist || (!album.is_empty() && !p.album.is_empty() && album != p.album);
+        let album_changed = album != p.album;
         (p.title, p.artist, p.album) = (title, artist, album);
-        match thumb {
-            Some(bytes) if p.own_art && p.art.as_deref() == Some(&bytes) => {}
-            // (a cover Windows can't read is no cover)
-            Some(bytes) => match art::analyze(&bytes) {
-                Some(info) => {
-                    p.set_art(Some((Arc::new(bytes), info)), &mut self.art_serial);
-                    (p.own_art, changed) = (true, true);
-                    p.art_from.clear();
-                }
-                None if p.own_art => {
-                    p.set_art(None, &mut self.art_serial);
-                    (p.own_art, changed) = (false, true);
-                }
-                None => {}
-            },
-            None if p.own_art => {
-                p.set_art(None, &mut self.art_serial);
-                (p.own_art, changed) = (false, true);
-            }
-            None => {}
-        }
+        let changed = p.update_art(thumb, new_track, &mut self.art_serial) || new_track || album_changed;
         if available != p.available() {
             let newly_playing = p.available() && p.playing;
             self.dirty = true;
@@ -976,22 +1056,20 @@ impl Worker {
         if changed {
             self.dirty = true;
         }
-        self.cover_for_front();
         self.sync_web(); // its title is known now: the same tab from the extension stays hidden
+        self.cover_for_front();
     }
 
-    /// The song in front came without a cover: its album's, found by name (kept for the session, a miss too).
+    /// Prefer the playing tab's artwork over a catalog guess, without replacing Windows controls.
     fn cover_for_front(&mut self) {
         let Some(i) = self.front_index() else { return };
         let p = &self.players[i];
-        if p.session.is_none() || p.own_art {
+        if p.session.is_none() || p.own_art || p.image_only {
             return;
         }
-        let (a, t) = (tidy::key(&p.artist), tidy::key(&p.title));
-        let wanted = self.shared.cover_lookup.load(Ordering::Relaxed) && a.chars().count() >= 2 && t.chars().count() >= 2;
-        let key = if wanted { format!("{a}|{t}") } else { String::new() };
+        let (key, direct) = self.covers.source(p, self.shared.cover_lookup.load(Ordering::Relaxed));
         let cached = self.covers.get(&key);
-        let lookup = wanted && cached.is_none();
+        let lookup = !key.is_empty() && cached.is_none();
         let found = cached.flatten();
         if p.art_from != key || p.art.is_some() != found.is_some() {
             let p = &mut self.players[i];
@@ -1005,7 +1083,8 @@ impl Worker {
             let pending = key.clone();
             let (tx, title, artist) = (self.tx.clone(), self.players[i].title.clone(), self.players[i].artist.clone());
             let asked = std::thread::Builder::new().name("pixo-media-cover".into()).spawn(move || {
-                let art = look_up_cover(&title, &artist);
+                // A missing or unreadable tab image should still allow the catalog fallback.
+                let art = if direct { Ok(download_cover(&key)) } else { look_up_cover(&title, &artist) };
                 let _ = tx.send(Msg::Cover { key, art });
             });
             if asked.is_err() {
@@ -1019,17 +1098,29 @@ impl Worker {
     /// The tab Windows already shows (its browser's own session) stays Windows': that one has all the buttons.
     fn sync_web(&mut self) {
         let Some(link) = &self.link else { return };
-        let mut claimed = HashSet::new();
+        let mut claimed = HashMap::new();
         let want: Vec<WebTab> = link.tabs().into_iter().filter(|t| {
             if t.title.trim().is_empty() && !t.playing && t.dur == 0. { return false; }
             let (title, artist) = tidy::tidy(&t.title, &t.artist, true);
             let (title, artist) = (title.trim().to_lowercase(), artist.trim().to_lowercase());
-            !self.players.iter().any(|p| {
-                p.session.is_some() && !claimed.contains(&p.id)
+            let matched = self.players.iter().find(|p| {
+                p.session.is_some() && !claimed.contains_key(&p.id)
                     && WebLink::link_name_of(&p.app_id) == Some(t.browser.as_str())
-                    && same_recording(p, &title, &artist, t.dur, t.playing) && claimed.insert(p.id)
-            })
+                    && same_recording(p, &title, &artist, t.dur, t.playing)
+            });
+            if let Some(p) = matched {
+                claimed.insert(p.id, t.art.clone());
+            }
+            matched.is_none()
         }).collect();
+        let mut art_changed = false;
+        for p in self.players.iter_mut().filter(|p| p.session.is_some()) {
+            let art = claimed.remove(&p.id).flatten();
+            if p.tab_art != art {
+                p.tab_art = art;
+                art_changed |= Some(p.id) == self.front;
+            }
+        }
         let gone: Vec<u32> = self.players.iter().filter(|p| p.web.as_ref().is_some_and(|w| !want.iter().any(|t| t.key == w.key))).map(|p| p.id).collect();
         let mut changed = !gone.is_empty();
         for id in gone {
@@ -1103,7 +1194,7 @@ impl Worker {
                 let (tx, id, urls) = (self.tx.clone(), p.id, [t.art.clone(), t.icon.clone()]);
                 let spawned = std::thread::Builder::new().name("pixo-media-art".into()).spawn(move || {
                     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-                    let art = urls.iter().flatten().find_map(|url| download(url, 6000).and_then(|b| art::analyze(&b).map(|info| (b, info))));
+                    let art = urls.iter().flatten().find_map(|url| download(url, 6000).and_then(|b| cover_info(&b).map(|info| (b, info))));
                     let _ = tx.send(Msg::WebArt { id, from: pictures, art });
                     if com {
                         unsafe { windows::Win32::System::Com::CoUninitialize() };
@@ -1131,6 +1222,9 @@ impl Worker {
         }
         if changed {
             self.pick(None);
+        }
+        if art_changed {
+            self.cover_for_front();
         }
     }
 
@@ -1261,6 +1355,9 @@ impl Worker {
             return;
         }
         self.chosen = Some(id);
+        if let Some(i) = self.index(id) {
+            self.players[i].refresh_if_missing(Instant::now());
+        }
         if self.front != Some(id) {
             self.quiet(); // a switch, not a new song
         }
@@ -1279,6 +1376,11 @@ impl Worker {
                 self.pick(prefer);
             }
             Msg::Playback(id) => self.playback_changed(id),
+            Msg::RefreshArt(id) => {
+                if let Some(i) = self.front_index().filter(|&i| self.players[i].id == id) {
+                    self.players[i].refresh_if_missing(Instant::now());
+                }
+            }
             Msg::Props(id) => {
                 if let Some(i) = self.index(id) {
                     let (p, now) = (&mut self.players[i], Instant::now());
@@ -1482,6 +1584,9 @@ fn read_timeline(p: &mut P, now: Instant) {
 fn thumbnail(props: &Props) -> Option<Vec<u8>> {
     let stream = wait!(props.Thumbnail().and_then(|t| t.OpenReadAsync()), 3000)?;
     let size = stream.Size().ok().filter(|n| (1..=8 << 20).contains(n))? as u32;
+    if stream.Position().is_ok_and(|pos| pos != 0) {
+        stream.Seek(0).ok()?;
+    }
     let mut bytes = Vec::with_capacity(size as usize);
     while bytes.len() < size as usize {
         let want = size - bytes.len() as u32;
@@ -1512,28 +1617,157 @@ fn download(url: &str, timeout_ms: u32) -> Option<Vec<u8>> {
 /// The album cover of a song that came without one, from Apple's public music search (no account): only when the
 /// result is that song by that artist. `Err`: no answer. Blocks (its own short-lived thread).
 fn look_up_cover(title: &str, artist: &str) -> Result<Option<Art>, ()> {
-    let url = format!("https://itunes.apple.com/search?entity=song&limit=5&term={}", http::url_encode(&format!("{artist} {title}")));
+    let url = format!("https://itunes.apple.com/search?entity=song&limit=12&term={}", http::url_encode(&format!("{artist} {title}")));
     let res = http::send(&http::Request::get(&url).timeout(5000)).map_err(|e| pixo_core::log!("cover lookup: {e}"))?;
+    if !res.ok() {
+        return Err(());
+    }
     let found: serde_json::Value = res.json().map_err(|_| ())?;
+    let Some(picture) = catalog_picture(&found, title, artist) else { return Ok(None) };
+    download_cover(&picture.replace("100x100bb", "600x600bb")).map(Some).ok_or(())
+}
+
+fn catalog_picture<'a>(found: &'a serde_json::Value, title: &str, artist: &str) -> Option<&'a str> {
     let (want_t, want_a) = (tidy::key(title), tidy::key(artist));
-    let either = |a: &str, b: &str| !a.is_empty() && (a.contains(b) || b.contains(a));
-    let hit = found["results"].as_array().into_iter().flatten().find_map(|r| {
-        let (t, a) = (tidy::key(r["trackName"].as_str().unwrap_or("")), tidy::key(r["artistName"].as_str().unwrap_or("")));
-        r["artworkUrl100"].as_str().filter(|u| !u.is_empty() && either(&t, &want_t) && either(&a, &want_a))
-    });
-    let Some(picture) = hit else { return Ok(None) };
-    let bytes = download(&picture.replace("100x100bb", "600x600bb"), 5000).ok_or(())?;
+    // A substring can be a different release entirely, particularly a remix or a live version.
+    // Prefer the exact credit, then accept individual artists listed on a collaboration.
+    let mut collaboration = None;
+    for r in found["results"].as_array()? {
+        let (Some(name), Some(by), Some(url)) = (r["trackName"].as_str(), r["artistName"].as_str(), r["artworkUrl100"].as_str()) else { continue };
+        if !url.starts_with("https://") || tidy::key(name) != want_t {
+            continue;
+        }
+        let a = tidy::key(by);
+        if a == want_a {
+            return Some(url);
+        }
+        let includes = |list: &str, who: &str| list.split([',', '&', ';']).any(|part| tidy::key(part) == who);
+        if collaboration.is_none() && (includes(by, &want_a) || includes(artist, &a)) {
+            collaboration = Some(url);
+        }
+    }
+    collaboration
+}
+
+fn cover_info(bytes: &[u8]) -> Option<ArtInfo> {
+    // Some players publish 1×1 tracking pixels before their real artwork.
+    art::analyze(bytes).filter(|info| info.width >= 8 && info.height >= 8)
+}
+
+fn download_cover(url: &str) -> Option<Art> {
+    let bytes = download(url, 5000)?;
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let art = art::analyze(&bytes).map(|info| (bytes, info));
+    let art = cover_info(&bytes).map(|info| (bytes, info));
     if com {
         unsafe { windows::Win32::System::Com::CoUninitialize() };
     }
-    Ok(art)
+    art
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_art_can_arrive_late_without_another_windows_event() {
+        let mut p = P::new(1, "Brave".into());
+        p.title = "Song".into();
+        p.artist = "Artist".into();
+        let mut serial = 0;
+        let cache = CoverCache::default();
+        assert!(!p.update_art(None, true, &mut serial));
+        assert!(p.load_at.is_some());
+        assert_eq!(cache.source(&p, true), (String::new(), false));
+        let earlier = p.load_at;
+        p.retry_art(Instant::now());
+        assert_eq!(p.load_at, earlier);
+        assert_eq!(cache.source(&p, true), ("artist|song".into(), false));
+        p.load_at = None;
+        p.update_art(None, false, &mut serial);
+        assert!(p.load_at.take().is_some());
+        p.update_art(None, false, &mut serial);
+        assert!(p.load_at.is_none(), "no perpetual polling");
+        p.update_art(None, true, &mut serial);
+        assert!(p.load_at.is_some(), "new song gets its own retry window");
+    }
+
+    #[test]
+    fn reopening_music_checks_once_and_a_real_picture_replaces_a_missed_thumbnail() {
+        let mut p = P::new(1, "Brave".into());
+        let now = Instant::now();
+        p.last_read = Some(now);
+        p.refresh_if_missing(now + Duration::from_secs(1));
+        assert!(p.load_at.is_none());
+        p.refresh_if_missing(now + Duration::from_secs(11));
+        assert!(p.load_at.take().is_some());
+
+        // An 8 × 8 uncompressed 24-bit BMP, decoded through the real Windows renderer.
+        let mut bmp = vec![0u8; 54 + 8 * 8 * 3];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2] = 246;
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18] = 8;
+        bmp[22] = 8;
+        bmp[26] = 1;
+        bmp[28] = 24;
+        bmp[54..].fill(160);
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let mut serial = 0;
+        assert!(p.update_art(Some(bmp.clone()), false, &mut serial));
+        assert_eq!(p.art_info.width, 8);
+        assert!(p.own_art);
+        assert!(!p.update_art(Some(bmp), false, &mut serial));
+        assert_eq!(serial, 1);
+        p.refresh_if_missing(now + Duration::from_secs(22));
+        assert!(p.load_at.is_none());
+        if com {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+
+    #[test]
+    fn same_track_keeps_its_art_but_other_tracks_never_inherit_it() {
+        let mut p = P::new(1, "Brave".into());
+        let mut serial = 0;
+        p.set_art(Some((Arc::new(vec![1]), ArtInfo::default())), &mut serial);
+        p.own_art = true;
+        assert!(!p.update_art(None, false, &mut serial));
+        assert!(p.art.is_some() && p.own_art);
+        assert_eq!(serial, 1);
+        p.tab_art = Some("https://example.com/old.jpg".into());
+        assert!(p.update_art(None, true, &mut serial));
+        assert!(p.art.is_none() && p.tab_art.is_none() && !p.own_art);
+        assert_eq!(serial, 2);
+    }
+
+    #[test]
+    fn matched_tab_precedes_catalog_and_a_broken_picture_falls_back() {
+        let mut cache = CoverCache::default();
+        let mut p = P::new(1, "Brave".into());
+        p.title = "Song".into();
+        p.artist = "Artist".into();
+        let url = "https://example.com/cover.jpg";
+        p.tab_art = Some(url.into());
+        assert_eq!(cache.source(&p, true), (url.into(), true));
+        cache.insert(url.into(), None, 1024);
+        assert_eq!(cache.source(&p, true), ("artist|song".into(), false));
+        assert_eq!(cache.source(&p, false), (String::new(), false));
+    }
+
+    #[test]
+    fn catalog_does_not_substitute_original_for_remix_or_partial_artist() {
+        let list = serde_json::json!({"results":[
+            {"trackName":"Home","artistName":"Sunny","artworkUrl100":"https://example.com/other"},
+            {"trackName":"Home","artistName":"Sun","artworkUrl100":"https://example.com/studio"},
+            {"trackName":"Home (Night Remix)","artistName":"Sun & Moon","artworkUrl100":"https://example.com/both"},
+            {"trackName":"Home (Night Remix)","artistName":"Sun","artworkUrl100":"https://example.com/night"}
+        ]});
+        assert_eq!(catalog_picture(&list, "Home", "Sun"), Some("https://example.com/studio"));
+        assert_eq!(catalog_picture(&list, "Home - Night Remix", "Sun"), Some("https://example.com/night"));
+        assert_eq!(catalog_picture(&list, "Home (Night Remix)", "Moon"), Some("https://example.com/both"));
+        assert_eq!(catalog_picture(&list, "Home (Another Remix)", "Sun"), None);
+    }
 
     #[test]
     fn commands_never_cross_players_or_leave_a_failed_seek_visible() {

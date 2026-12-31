@@ -35,6 +35,7 @@ fn initials(name: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    banner_game: Option<(pixo_ui::Id, bool)>,
     images: HashMap<String, Option<(Image, Option<Color>)>>,
     // Evict one old bitmap at a time instead of flashing the entire grid.
     order: std::collections::VecDeque<String>,
@@ -108,25 +109,30 @@ impl Cache {
             self.pending.insert(key.to_owned());
         }
     }
+    fn icon_source<'a>(&self, g: &'a Game) -> &'a str {
+        if (g.icon.is_empty() || matches!(self.images.get(&g.icon), Some(None)))
+            && std::path::Path::new(&g.executable)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            &g.executable
+        } else {
+            &g.icon
+        }
+    }
     pub fn tint(&self, g: &Game, th: &Theme) -> Color {
         let palette = [0x50DDDE, 0xA88DFF, 0xF69769, 0x6AABFF, 0xE087CB, 0x93DF99];
         let default = rgb(palette[id(&g.name) as usize % palette.len()]);
         let tint = self
             .images
-            .get(&g.icon)
+            .get(self.icon_source(g))
             .and_then(|s| s.as_ref()?.1)
+            .or_else(|| self.images.get(&g.cover).and_then(|s| s.as_ref()?.1))
             .unwrap_or(default);
         th.c(tint.mix(th.ink, 0.18))
     }
     pub fn icon(&mut self, ui: &mut Ui, g: &Game, r: Rect, color: Color, wake: Option<&Wake>) {
-        let mut source = &g.icon;
-        if (source.is_empty() || matches!(self.images.get(source), Some(None)))
-            && std::path::Path::new(&g.executable)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            source = &g.executable;
-        }
+        let source = self.icon_source(g);
         self.request(source, false, wake);
         if let Some(Some((image, _))) = self.images.get(source) {
             ui.cv.image(image, r, 5., 1., Fit::Contain);
@@ -147,9 +153,37 @@ impl Cache {
             );
         }
     }
-    pub fn banner(&mut self, ui: &mut Ui, th: &Theme, g: &Game, r: Rect, wake: Option<&Wake>) {
+    pub fn banner(
+        &mut self,
+        ui: &mut Ui,
+        th: &Theme,
+        g: &Game,
+        r: Rect,
+        wake: Option<&Wake>,
+        library_hover: Option<f32>,
+    ) {
         let c = self.tint(g, th);
+        let hover = library_hover.unwrap_or_default();
         self.request(&g.cover, true, wake);
+        // One short reveal whenever the highlighted game changes. No ambient
+        // repaint timer, and hover never moves the actual launch target.
+        let current = id(&g.id);
+        let progress = if ui.st.reduce_motion || th.quiet {
+            1.
+        } else {
+            let key = id("game.banner.appear");
+            let key_frame = (current, library_hover.is_some());
+            if self.banner_game != Some(key_frame) {
+                self.banner_game = Some(key_frame);
+                ui.tween_restart(key, 0.);
+            }
+            ui.tween(key, 1., 0.38, pixo_ui::Ease::OutCubic)
+        };
+        let drift = if ui.st.reduce_motion || th.quiet {
+            0.
+        } else {
+            6. * hover - 17. * (1. - progress)
+        };
         ui.push_clip_rrect(r, 11.);
         ui.cv.fill_rrect(
             r,
@@ -157,7 +191,12 @@ impl Cache {
             Paint::horizontal(&[stop(0., c.a(0.24)), stop(1., c.a(0.06))]),
         );
         if let Some(Some((img, _))) = self.images.get(&g.cover) {
-            ui.cv.image(img, r, 0., 0.54, Fit::Cover);
+            let zoom = if th.quiet || ui.st.reduce_motion {
+                0.
+            } else {
+                5. * (1. - progress) + 2. * hover
+            };
+            ui.cv.image(img, r.inset(-zoom), 0., 0.54, Fit::Cover);
             ui.cv.fill_rrect(
                 r,
                 0.,
@@ -168,18 +207,33 @@ impl Cache {
                 ]),
             );
         } else {
-            let center = pt(r.right() - 72., r.bottom() + 7.);
-            for i in 0..14 {
-                ui.cv.arc(
-                    center,
-                    26. + i as f32 * 6.,
-                    270.,
-                    180.,
-                    c.a(0.25 - i as f32 * 0.014),
-                    &Stroke::round(1.2),
+            // Offset racing stripes echo the game's icon colour. Leave the
+            // label area clean and vary the slant slightly between games.
+            let lean = 21. + (current % 24) as f32;
+            for (i, (width, alpha)) in [(2., 0.19), (6., 0.16), (15., 0.13), (29., 0.08)]
+                .into_iter()
+                .enumerate()
+            {
+                let x = r.right() - [123., 111., 93., 62.][i] + drift * (1. - i as f32 * 0.16);
+                ui.cv.line(
+                    pt(x - lean * 0.5, r.bottom() + 4.),
+                    pt(x + lean * 0.5, r.y - 4.),
+                    c.a(alpha + hover * 0.06),
+                    &Stroke::round(width),
                 );
             }
         }
+        ui.cv.fill_ellipse(
+            pt(r.x + 34., r.cy()),
+            65.,
+            r.h,
+            Paint::radial(&[stop(0., c.a(0.28 + hover * 0.12)), stop(1., c.a(0.))]),
+        );
+        ui.cv.fill_rrect(
+            rect(r.x + 11., r.bottom() - 2., (r.w * 0.28) * progress, 2.),
+            1.,
+            Paint::horizontal(&[stop(0., c.a(0.)), stop(0.24, c.a(0.85)), stop(1., c.a(0.))]),
+        );
         ui.pop();
         ui.cv.stroke_rrect(r.inset(0.5), 10.5, c.a(0.22), 1.);
     }

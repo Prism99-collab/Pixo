@@ -33,6 +33,10 @@ impl Default for ArtInfo {
 /// May block for a few milliseconds, and needs COM on the calling thread: a worker thread's job.
 pub fn analyze(bytes: &[u8]) -> Option<ArtInfo> {
     let (px, w, h, width, height) = decode_small(bytes)?;
+    // A completely transparent browser placeholder decodes successfully but draws a blank disc.
+    if !px.chunks_exact(4).any(|p| p[3] != 0) {
+        return None;
+    }
     let (accent, accent2) = accents(&shrink(&px, w, h));
     Some(ArtInfo { width, height, crop: unbar(&px, w, h), accent, accent2 })
 }

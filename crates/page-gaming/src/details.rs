@@ -274,7 +274,7 @@ impl GamingPage {
         }
         let tint = self.art.tint(g, th);
         self.art
-            .banner(ui, th, g, at(0., 31., r.w, 69.), self.wake.as_ref());
+            .banner(ui, th, g, at(0., 31., r.w, 69.), self.wake.as_ref(), None);
         self.art
             .icon(ui, g, at(12., 43., 45., 45.), tint, self.wake.as_ref());
         ui.cv.text(

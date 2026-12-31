@@ -10,6 +10,8 @@ use crate::shape::{self, Bend, ClosedStyle, Mode, Shape, Sizes};
 use crate::island::Style as Island;
 
 mod navigation;
+mod notice;
+pub(crate) mod line;
 
 const STATUS_H: f32 = 34.0;
 
@@ -604,6 +606,15 @@ impl View {
         let island=self.resting_style();
         let t=island.footprint(self.mode,&self.bend,t);
         self.shape.go(self.mode, t, style, self.th.quiet);
+        if self.mode == Mode::Activity {
+            // Keep the entire banner in step, even from a very short line or
+            // when an alert arrives while the previous one is retracting.
+            self.shell_speed = 1.;
+            let damping = if self.th.quiet { 1. } else { 0.88 };
+            self.shape.w.configure(0.15, damping);
+            self.shape.h.configure(0.15, damping);
+            self.shape.r.configure(0.15, damping);
+        }
         let floats = island==Island::Classic && self.sizes.style != ClosedStyle::Notch && !matches!(self.mode, Mode::Expanded | Mode::Drop);
         self.float.style(SpringStyle::Close);
         self.float.target = if floats { 1.0 } else { 0.0 };
@@ -775,6 +786,9 @@ impl View {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, win: Size) {
+        if self.mode == Mode::Activity {
+            self.fit_notice(ui.cv.g);
+        }
         self.face.configure(&self.settings);
         if self.mode != Mode::Idle {
             self.face.set_resting(false, ui.st.time);
@@ -814,7 +828,16 @@ impl View {
 
         let island = self.resting_style();
         let styled = island != Island::Classic && body.h < 64. && body.w < 350.;
-        if styled {
+        let line = if self.sizes.style == ClosedStyle::Line
+            && matches!(self.mode, Mode::Slim | Mode::Activity | Mode::Expanded | Mode::Drop) {
+            // Use the same blend in either direction, including interrupted transitions.
+            // Allow for the 1.5 px lift on hover without flashing the panel rim.
+            let distance = (body.h - self.sizes.slim.h - 2.).max(0.);
+            (1. - distance / 7.).clamp(0., 1.)
+        } else { 0. };
+        if line >= 1. {
+            line::draw(&mut ui.cv, th, body, opacity, self.line_progress.map(|(f, _)| f));
+        } else if styled {
             let accent = self.live.song.as_ref().filter(|_|self.mode==Mode::Media)
                 .map(|song|th.c(rgb_of(song.accent))).unwrap_or(th.accent);
             ui.cv.push_alpha(opacity);
@@ -837,10 +860,13 @@ impl View {
             ui.cv.pop();
             // the rim: a thin line of the theme's colour along the sides and the bottom
             let open = ((body.h - 40.0) / (shape::EXPANDED.h - 40.0)).clamp(0.0, 1.0);
-            let rim = th.rim.a(th.rim.a * (th.rim_idle * (1.0 - open) + (th.rim_idle * 0.75) * open));
+            let rim = th.rim.a(th.rim.a * (1. - line) * (th.rim_idle * (1.0 - open) + (th.rim_idle * 0.75) * open));
             ui.cv.push_clip(rect(body.x - 1.0, body.y + (1.0 - float) * 1.0, body.w + 2.0, body.h + 1.0));
             ui.cv.stroke_rrect4(body.inset(0.5), radii.map(|v| (v - 0.5).max(0.0)), Paint::vertical(&[stop(0.0, rim.a(rim.a * float)), stop(1.0, rim)]), 1.0);
             ui.cv.pop();
+            if line > 0. {
+                line::draw(&mut ui.cv, th, body, opacity * line, self.line_progress.map(|(f, _)| f));
+            }
         }
         ui.mark_solid(body);
 
@@ -1247,8 +1273,6 @@ impl View {
             return;
         }
         if let Some((f, delay)) = self.line_progress {
-            let bar=body.inset(1.);
-            ui.cv.fill_rrect(rect(bar.x,bar.y,bar.w*f,bar.h),bar.h/2.,self.th.accent);
             if f < 1. { ui.wake_in(delay); }
         }
         if self.settings.closed_face() && self.shown && matches!(self.mode, Mode::Idle | Mode::Media) {
@@ -1283,52 +1307,7 @@ impl View {
             crate::face::draw(ui, &self.th, body, music, self.live.level, hat, &self.face);
         }
         match self.mode {
-            Mode::Activity => {
-                let Some(n) = &mut self.notice else { return };
-                let icon = rect(body.x + 11., body.y, 20., body.h);
-                // Reserve consistent space while the alert expands and when it
-                // peeks on hover. Never move the label mid-animation.
-                let face = if self.settings.closed_face() && self.shown {
-                    alert_face_offset(&n.glyph, n.app_icon.is_some(), n.companion, self.sizes.activity.w)
-                } else { None };
-                if let Some(image)=&n.app_icon {
-                    ui.cv.image(image,icon.place(20.,20.,0.5,0.5),4.,1.,pixo_ui::Fit::Contain);
-                } else if face != Some(0.) {
-                    ui.cv.text(&n.glyph, icon, &TextStyle::icon(14., self.th.accent).middle());
-                }
-                if let Some(offset) = face {
-                    // Decorative only. The alert retains the entire click target.
-                    let slot = rect(body.x + offset, body.y, 42., body.h);
-                    let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
-                    crate::face::draw(ui, &self.th, slot, false, 0., hat, &self.face);
-                }
-                let inset = 36. + face.unwrap_or_default();
-                let mut label = rect(body.x + inset, body.y, (body.w - inset - 10.).max(0.), body.h);
-                if n.action.as_ref().is_some_and(|a|a.available(&self.order)) && !self.settings.locked {
-                    // An alert replaced between press and release must not inherit the click.
-                    let hit = ui.interact(id("alert.action") ^ n.until.to_bits(), body);
-                    if hit.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
-                    if hit.clicked { n.clicked = true; }
-                    label.w = (label.w - 50.).max(0.);
-                    let b = rect(body.right()-58.,body.cy()-11.,50.,22.);
-                    let hover = ui.feedback(id("alert.action.hover"), &hit, 0.78);
-                    ui.cv.fill_rrect(b,6.,self.th.accent.a(0.14 + 0.12 * hover));
-                    let caption = match n.action {
-                        Some(crate::device_feedback::Action::DownloadIssue(_)) => "Review",
-                        Some(crate::device_feedback::Action::Reply(_)) => "Reply",
-                        Some(crate::device_feedback::Action::Snooze(_)) => "Snooze",
-                        _ => "Open",
-                    };
-                    ui.cv.text(&pixo_core::loc::t(caption),b,&self.th.text(11.).center().middle().trim());
-                }
-                if n.sub.is_empty() {
-                    ui.cv.text(&n.title, label, &self.th.title(12.).middle().trim());
-                } else {
-                    let line = label.h / 2.;
-                    ui.cv.text(&n.title, rect(label.x, label.y, label.w, line), &self.th.title(11.).middle().trim());
-                    ui.cv.text(&n.sub, rect(label.x, label.y + line, label.w, line), &self.th.text_dim(10.).middle().trim());
-                }
-            }
+            Mode::Activity => self.draw_notice(ui, body, now),
             Mode::Media if self.resting_style()==Island::Eclipse => {}
             Mode::Media => {
                 let Some(song) = self.live.song.clone() else { return };

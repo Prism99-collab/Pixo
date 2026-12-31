@@ -1635,6 +1635,9 @@ impl Page for MusicPage {
     }
 
     fn shown(&mut self, _cx: &mut Cx) {
+        if let Some(media) = &self.media {
+            media.refresh_missing_art();
+        }
         self.shift_jump = true;
         self.view_seen = None;
         self.listen_at = 0.0;

@@ -219,6 +219,7 @@ pub struct GamingPage {
     report: Option<Session>,
     recap: recap::State,
     art: art::Cache,
+    compact_grid: bool,
     query: String,
     sort: usize,
     order: Vec<usize>,

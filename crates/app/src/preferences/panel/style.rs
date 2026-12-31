@@ -149,11 +149,13 @@ impl Form<'_, '_, '_> {
         }
         self.changed |= original!=(s.pos_x,s.notch_width,s.notch_height,s.line_length,s.line_thickness);
         self.ui.push_zoom(scale, body.pos());
-        let color = if line {self.th.accent} else {self.th.top};
-        let radius = size.h.min(size.w)*0.5;
-        let top = if sizes.style==ClosedStyle::Notch {0.} else {radius};
-        self.ui.cv.fill_rrect4(body, [top,top,radius,radius],color.a(s.body_opacity.clamp(40,100) as f32 / 100.));
-        if !line {
+        let opacity = s.body_opacity.clamp(40,100) as f32 / 100.;
+        if line {
+            crate::view::line::draw(&mut self.ui.cv, self.th, body, opacity, s.line_progress.then_some(0.42));
+        } else {
+            let radius = size.h.min(size.w)*0.5;
+            let top = if sizes.style==ClosedStyle::Notch {0.} else {radius};
+            self.ui.cv.fill_rrect4(body, [top,top,radius,radius],self.th.top.a(opacity));
             let now=pixo_core::time::local_now();
             if s.closed_face() {
                 let hat=crate::outfit::current(&s.face_outfit,now.month,now.day);

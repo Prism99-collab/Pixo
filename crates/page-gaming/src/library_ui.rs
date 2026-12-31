@@ -1,5 +1,97 @@
 use super::*;
 use pixo_kit::field;
+use pixo_ui::vk;
+
+/// Tile positions are derived from the visible row, never from a full walk
+/// through an imported library. The featured game counts as the first entry.
+struct Grid {
+    cols: usize,
+    rows: usize,
+    tile_w: f32,
+    pitch: f32,
+    lead: f32,
+    height: f32,
+}
+
+impl Grid {
+    fn new(list: Rect, n: usize, featured: bool, compact: bool) -> Self {
+        let count = n.saturating_sub(featured as usize);
+        let mut lead = if featured { 68. } else { 0. };
+        let mut pitch = if compact {
+            (list.h / 4.).clamp(42., 49.)
+        } else {
+            ((list.h - lead) / if featured { 2. } else { 3. }).clamp(51., 61.)
+        };
+        let min_w = if compact { 64. } else { 78. };
+        let mut width = list.w;
+        let mut cols = (width / min_w).floor().max(1.) as usize;
+        if lead + count.div_ceil(cols) as f32 * pitch > list.h + 0.5 {
+            width -= 10.;
+            cols = (width / min_w).floor().max(1.) as usize;
+        }
+        // Fill out two short rows evenly instead of stranding a single title.
+        if !compact && count <= cols * 2 {
+            let balanced = if count <= cols {
+                count
+            } else {
+                count.div_ceil(2)
+            };
+            cols = balanced.max(cols.min(3));
+        }
+        let rows = count.div_ceil(cols);
+        if featured && rows <= 1 && list.h >= 150. {
+            // Give smaller libraries larger art without pushing a second row
+            // offscreen when the user imports another game.
+            lead = (list.h * 0.5).min(91.);
+            pitch = (list.h - lead).min(86.);
+        }
+        Self {
+            cols,
+            rows,
+            tile_w: width / cols as f32,
+            pitch,
+            lead,
+            height: lead + rows as f32 * pitch,
+        }
+    }
+    fn visible(&self, offset: f32, viewport: f32) -> std::ops::Range<usize> {
+        let first = ((offset - self.lead).max(0.) / self.pitch).floor() as usize;
+        let end = ((offset + viewport - self.lead).max(0.) / self.pitch).ceil() as usize;
+        first..self.rows.min(end)
+    }
+    fn anchor(&self, offset: f32) -> usize {
+        if offset < self.lead {
+            return 0;
+        }
+        ((offset - self.lead) / self.pitch).floor() as usize * self.cols
+            + usize::from(self.lead > 0.)
+    }
+    fn offset_for(&self, anchor: usize) -> f32 {
+        if anchor == 0 {
+            return 0.;
+        }
+        self.lead + ((anchor - usize::from(self.lead > 0.)) / self.cols) as f32 * self.pitch
+    }
+}
+
+#[test]
+fn grids_fit_the_viewport_and_reach_the_final_title() {
+    let list = rect(0., 34., 404., 182.);
+    let normal = Grid::new(list, 6, true, false);
+    assert_eq!((normal.cols, normal.rows), (5, 1));
+    let regular = Grid::new(list, 1000, true, false);
+    let compact = Grid::new(list, 1000, false, true);
+    assert_eq!(compact.visible(0., list.h).len() * compact.cols, 24);
+    let anchor = regular.anchor(730.);
+    let first = compact.anchor(compact.offset_for(anchor));
+    assert!(first <= anchor && anchor < first + compact.cols);
+    for grid in [regular, compact, Grid::new(list, 1000, false, false)] {
+        let visible = grid.visible(grid.height - list.h, list.h);
+        assert_eq!(visible.end, grid.rows);
+        assert!(visible.len() <= 5);
+        assert!(grid.cols as f32 * grid.tile_w <= list.w - 9.);
+    }
+}
 
 pub(super) fn icon(ui: &mut Ui, th: &Theme, r: Rect, key: &str, glyph: &str, hint: &str) -> bool {
     let hit = circle_button(ui, th, id(key), r, glyph, 14.);
@@ -208,11 +300,13 @@ impl GamingPage {
             ui.st.scroll(sid).jump(0.);
         }
         let search = id("games.find");
+        let density_w = if r.w >= 370. { 56. } else { 29. };
+        let density = at(r.w - 102. - density_w, 0., density_w, 27.);
         let edit = field(
             ui,
             th,
             search,
-            at(105., 0., r.w - 208., 27.),
+            at(105., 0., r.w - 214. - density_w, 27.),
             &mut self.query,
             "Find a game",
         );
@@ -283,6 +377,68 @@ impl GamingPage {
         }
         let db = self.db.clone();
         let list = at(0., 34., r.w, r.h - 34.);
+        let n = self.order.len();
+        let show_lead = self.query.trim().is_empty() && !self.hidden_only && self.sort != 4;
+        let grid = |compact: bool| Grid::new(list, n, show_lead && !compact, compact);
+        let toggle = ui.interact(id("games.density"), density);
+        let mut anchor = None;
+        if toggle.clicked {
+            anchor = Some(grid(self.compact_grid).anchor(ui.st.scroll(sid).y));
+            self.compact_grid = !self.compact_grid;
+        }
+        let compact = self.compact_grid;
+        let hover = ui.feedback(id("games.density.hover"), &toggle, 0.75);
+        let active = ui.fade(id("games.density.active"), compact, 0.14);
+        let color = th
+            .dim
+            .mix(th.ink, hover)
+            .mix(th.accent.mix(th.ink, 0.45), active);
+        ui.cv
+            .fill_rrect(density, 8., color.a(0.065 + hover * 0.08 + active * 0.07));
+        let x = if density_w > 30. {
+            density.x + 13.
+        } else {
+            density.cx()
+        };
+        for j in -1..=1 {
+            for i in -1..=1 {
+                let d = 4. + active * 0.55;
+                ui.cv.fill_rrect(
+                    Rect::centered(
+                        pt(x + i as f32 * d, density.cy() + j as f32 * d),
+                        2.65,
+                        2.65,
+                    ),
+                    0.8,
+                    color,
+                );
+            }
+        }
+        if density_w > 30. {
+            let quantity = if n > 999 {
+                "999+".into()
+            } else {
+                n.to_string()
+            };
+            ui.cv.text(
+                &quantity,
+                rect(density.x + 20., density.y, density.w - 22., 27.),
+                &th.title(11.).color(color).center().middle(),
+            );
+        }
+        if toggle.hovered {
+            ui.cursor(pixo_ui::Cursor::Hand);
+            let mode = if compact {
+                "Show larger tiles"
+            } else {
+                "Show compact grid"
+            };
+            ui.tip(
+                &toggle,
+                density,
+                &format!("{n} {} · {mode}", if n == 1 { "game" } else { "games" }),
+            );
+        }
         if self.order.is_empty() {
             let loading = self.worker.is_some();
             ui.cv.text(
@@ -334,35 +490,69 @@ impl GamingPage {
             }
             return;
         }
-        let featured = self.query.is_empty() && !self.hidden_only && self.sort != 4;
-        let y0 = if featured { 71. } else { 0. };
-        let count = self.order.len() - featured as usize;
-        let rows = count.div_ceil(4);
-        let height = y0 + rows as f32 * 55.;
-        let w = r.w - if height > list.h { 9. } else { 0. };
+        let featured = show_lead && !compact;
+        let grid = grid(compact);
+        let w = grid.tile_w * grid.cols as f32;
+        // Clamp the visible window before drawing, including the frame a scan
+        // or filter shrinks the library. Keep the top game in view on a density change.
+        let scroll = ui.st.scroll(sid);
+        scroll.content = grid.height;
+        scroll.viewport = list.h;
+        if let Some(index) = anchor {
+            scroll.jump(grid.offset_for(index));
+        }
+        if cx.current && !cx.menu.is_open() && !self.focus {
+            let step = (list.h / grid.pitch).floor().max(1.) * grid.pitch;
+            if ui.take_key(vk::PAGE_DOWN, false, false) {
+                let sc = ui.st.scroll(sid);
+                sc.go(sc.target + step);
+            } else if ui.take_key(vk::PAGE_UP, false, false) {
+                let sc = ui.st.scroll(sid);
+                sc.go(sc.target - step);
+            } else if ui.take_key(vk::HOME, false, false) {
+                ui.st.scroll(sid).jump(0.);
+            } else if ui.take_key(vk::END, false, false) {
+                ui.st.scroll(sid).jump(grid.height);
+            }
+        }
         let o = ui.scroll_begin(sid, list);
         let offset = ui.st.scroll(sid).y;
         let mut action = None;
-        if featured && offset < 68. {
+        if featured && offset < grid.lead {
             let i = self.order[0];
             let g = &db.games[i];
-            let b = rect(o.x, o.y, w, 65.);
-            let hit = ui.interact(id("games.hero"), rect(b.x, b.y, w - 87., 65.));
-            self.art.banner(ui, th, g, b, self.wake.as_ref());
+            let b = rect(o.x, o.y, w, grid.lead - 5.);
+            let k = mix(id("games.hero"), id(&g.id));
+            let hit = ui.interact(k, rect(b.x, b.y, w - 87., b.h));
+            if hit.hovered {
+                ui.cursor(pixo_ui::Cursor::Hand);
+            }
+            let hover = ui.feedback(k, &hit, 1.);
+            self.art
+                .banner(ui, th, g, b, self.wake.as_ref(), Some(hover));
             let tint = self.art.tint(g, th);
+            let scale = ((b.h - 63.) * 0.60).max(0.);
+            let size = 43.
+                + scale
+                + hover
+                    * if ui.st.reduce_motion || th.quiet {
+                        0.
+                    } else {
+                        2.
+                    };
             self.art.icon(
                 ui,
                 g,
-                rect(b.x + 12., b.y + 11., 43., 43.),
+                Rect::centered(pt(b.x + 34. + scale / 2., b.cy()), size, size),
                 tint,
                 self.wake.as_ref(),
             );
-            let text = |y, h| rect(b.x + 66., b.y + y, w - 158., h);
+            let text = |y, h| rect(b.x + 66. + scale, b.cy() - 31.5 + y, w - 158. - scale, h);
             let last = self.sessions.iter().find(|s| s.id == g.id);
             let live = self.running(g);
             let label = if live {
                 "PLAYING"
-            } else if last.is_some() {
+            } else if last.is_some() && self.sessions.first().is_some_and(|s| s.id == g.id) {
                 "LAST PLAYED"
             } else if db.pinned.contains(&g.id) {
                 "FAVORITE"
@@ -382,17 +572,20 @@ impl GamingPage {
             }
             ui.cv
                 .text(&s, text(41., 18.), &th.text_dim(11.).middle().trim());
-            if hit.hovered {
-                ui.cv.stroke_rrect(b.inset(0.6), 10., tint.a(0.65), 1.)
+            if hover > 0. {
+                ui.cv
+                    .stroke_rrect(b.inset(0.6), 10., tint.a(0.55 * hover), 1.);
+                ui.tip(&hit, b, &g.name);
             }
             if hit.clicked || hit.right_clicked {
                 action = Some((i, hit.right_clicked, b))
             }
-            if btn(
+            // A scan may re-sort the library between press and release.
+            if capsule(
                 ui,
                 th,
-                rect(b.right() - 83., b.y + 17., 72., 31.),
-                "games.play",
+                mix(id("games.play"), k),
+                rect(b.right() - 83., b.cy() - 15.5, 72., 31.),
                 if live {
                     "Resume"
                 } else if g.installed {
@@ -401,56 +594,96 @@ impl GamingPage {
                     "Install"
                 },
                 Tone::Accent,
-            ) {
+            )
+            .clicked
+            {
                 self.play(g)
             }
         }
-        let first = ((offset - y0).max(0.) / 55.) as usize;
-        for row in first..rows.min(first + 5) {
-            for col in 0..4 {
-                let Some(&i) = self.order.get(featured as usize + row * 4 + col) else {
+        for row in grid.visible(offset, list.h) {
+            for col in 0..grid.cols {
+                let Some(&i) = self.order.get(featured as usize + row * grid.cols + col) else {
                     break;
                 };
                 let g = &db.games[i];
                 let b = rect(
-                    o.x + col as f32 * w / 4.,
-                    o.y + y0 + row as f32 * 55.,
-                    w / 4.,
-                    54.,
+                    o.x + col as f32 * grid.tile_w,
+                    o.y + grid.lead + row as f32 * grid.pitch,
+                    grid.tile_w,
+                    grid.pitch - 2.,
                 )
                 .inset_xy(2., 0.);
                 let k = mix(id("game.tile"), id(&g.id));
                 let hit = ui.interact(k, b);
+                if hit.hovered {
+                    ui.cursor(pixo_ui::Cursor::Hand);
+                }
                 let t = ui.feedback(mix(k, 1), &hit, 1.);
                 let press = ui.feedback(mix(k, 2), &hit, 0.);
-                let lift = if ui.st.reduce_motion { 0. } else { (t - press).max(0.) };
+                let lift = if ui.st.reduce_motion || th.quiet {
+                    0.
+                } else {
+                    (t - press).max(0.)
+                };
                 let c = self.art.tint(g, th);
-                if t > 0. {
-                    ui.cv.fill_rrect(b, 8., c.a(t * 0.105))
+                let selected = g.id == self.selected;
+                if selected || t > 0. {
+                    ui.cv
+                        .fill_rrect(b, 8., c.a(if selected { 0.09 } else { 0. } + t * 0.105))
                 }
+                if selected {
+                    ui.cv
+                        .fill_rrect(rect(b.cx() - 9., b.bottom() - 2., 18., 2.), 1., c.a(0.9));
+                }
+                let size = (b.h - 20.).min(if compact { 25. } else { 40. })
+                    + if ui.st.reduce_motion || th.quiet {
+                        0.
+                    } else {
+                        (lift - press) * 1.5
+                    };
+                let center = pt(b.cx(), b.y + (b.h - 16.) * 0.5 - lift);
                 if lift > 0.01 {
-                    ui.cv.fill_oval(rect(b.cx() - 12., b.y + 31., 24., 2.5), c.a(0.22 * lift));
+                    ui.cv.fill_ellipse(
+                        center,
+                        size,
+                        size * 0.76,
+                        Paint::radial(&[stop(0., c.a(0.32 * lift)), stop(1., c.a(0.))]),
+                    );
                 }
-                let size = 29. + lift * 1.6;
                 self.art.icon(
                     ui,
                     g,
-                    Rect::centered(pt(b.cx(), b.y + 18. - lift * 1.6), size, size),
+                    Rect::centered(center, size, size),
                     c,
                     self.wake.as_ref(),
                 );
                 let label = tile_name(&g.name);
-                let font = if label.chars().count() > 14 { 10. } else { 11. };
-                ui.cv.text(
-                    &label,
-                    rect(b.x, b.y + 34., b.w, 17.),
-                    &th.text(font).medium().center().middle().trim(),
-                );
+                let two_lines = b.h >= 76.;
+                let font = if compact || (!two_lines && label.chars().count() > 14) {
+                    10.
+                } else {
+                    11.
+                };
+                let style = th
+                    .text(font)
+                    .medium()
+                    .color(th.ink.mix(c, t * 0.36))
+                    .center()
+                    .trim();
+                let (label_rect, style) = if two_lines {
+                    (
+                        rect(b.x, b.bottom() - 28., b.w, 28.),
+                        style.wrap().max_lines(2),
+                    )
+                } else {
+                    (rect(b.x, b.bottom() - 17., b.w, 16.), style.middle())
+                };
+                ui.cv.text(&label, label_rect, &style);
                 if !g.installed || db.pinned.contains(&g.id) {
                     ui.cv.text(
                         if !g.installed { "\u{E896}" } else { "\u{E735}" },
-                        rect(b.right() - 18., b.y + 2., 16., 15.),
-                        &th.icon(10.).middle().color(c),
+                        rect(b.right() - 14., b.y + 1., 14., 14.),
+                        &th.icon(10.).middle().center().color(c),
                     );
                 }
                 ui.tip(&hit, b, &g.name);
@@ -459,7 +692,7 @@ impl GamingPage {
                 }
             }
         }
-        ui.scroll_end(sid, list, height, &th.dim.a(0.4).into());
+        ui.scroll_end(sid, list, grid.height, &th.dim.a(0.7).into());
         if let Some((i, right, mut b)) = action {
             b.y -= offset;
             let g = &db.games[i];
