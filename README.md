@@ -6,9 +6,9 @@
 
 A small notch at the top of your screen. Change the song, check your mic or jot down a thought without switching windows.
 
-**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/Pixo-Setup-3.8.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/Pixo-Setup-3.8.0-arm64.exe)**
+**[Download for Intel or AMD](https://github.com/Prism99-collab/Pixo/releases/download/v3.9.0/Pixo-Setup-3.9.0-x64.exe)** · **[Download for ARM64](https://github.com/Prism99-collab/Pixo/releases/download/v3.9.0/Pixo-Setup-3.9.0-arm64.exe)**
 
-[What’s new in 3.8.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.8.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
+[What’s new in 3.9.0](https://github.com/Prism99-collab/Pixo/releases/tag/v3.9.0) · [Website](https://getpixo.github.io/) · [All releases](https://github.com/Prism99-collab/Pixo/releases) · [Privacy](PRIVACY.md)
 
 <img src="docs/pixo3/music.png" width="660" alt="Pixo showing the album cover, lyrics and playback controls" />
 
@@ -16,7 +16,7 @@ A small notch at the top of your screen. Change the song, check your mic or jot 
 
 ## Getting started
 
-Already installed the first 3.8.0 build? Run the installer above once more to get the revised build. The version number is unchanged, so the updater won’t prompt you.
+In 3.9.0, alerts fit their text, Gaming has a compact grid and Music picks up cover art that arrives late from your browser.
 
 Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the Intel or AMD download. Choose ARM64 for a Snapdragon PC.
 
@@ -32,7 +32,7 @@ Pixo runs on Windows 11 and Windows 10 version 2004 or later. Most PCs use the I
 
 **Coming from Pixo 2?** Quit it first. Setup offers to remove the old app and leaves its profile in place. On first launch, Pixo 3 copies supported settings, notes and reminders. If you keep both versions, disable startup for Pixo 2 so they don’t compete for shortcuts.
 
-The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.8.0/SHA256SUMS.txt).
+The installers are unsigned. You can compare your download with the [SHA-256 checksums for this release](https://github.com/Prism99-collab/Pixo/releases/download/v3.9.0/SHA256SUMS.txt).
 
 ## Gaming
 
@@ -40,7 +40,7 @@ Open **Gaming** after Hardware. Pick a game and press **Play**. When you’re do
 
 <img src="docs/pixo3/gaming.png" width="550" alt="Gaming with a pinned library and a Play button for the last game" />
 
-[Add games from another drive, check achievements or set up match tracking](docs/GAMING.md)
+[Add games from another drive, check achievements or review a session](docs/GAMING.md)
 
 ## Pixo Face 2.0
 
