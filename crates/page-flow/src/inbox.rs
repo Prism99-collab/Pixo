@@ -1,7 +1,9 @@
 mod chat;
+#[cfg(test)]
+use pixo_notify::notif_history::format_at;
 use super::*;
 use pixo_notify::{
-    notif_history::{from_person, parse_at, format_at},
+    notif_history::{from_person, parse_at},
     text::{initials, sense},
 };
 use std::collections::HashSet;
@@ -213,7 +215,7 @@ impl FlowPage {
                 self.dm_revision=revision;
                 if let Some(mut e)=current {
                     if !live.iter().any(|row|row.id==e.id) && n.available() && !h.is_muted("Discord") {
-                        e.body=t("Open Discord to read this conversation.");
+                        e.body.clear();
                         live.push(e);
                     }
                 }
@@ -336,8 +338,10 @@ impl FlowPage {
                 return;
             }
         }
-        ui.cv.text(&t("Unread counts chats you haven’t opened in Flow this session. Your apps keep their own read status."),
-            at(4., 141., 315., 47.), &th.text_dim(11.).wrap().max_lines(3).trim());
+        if hints::link(ui, th, row(3.), "\u{E713}", "Alert settings") {
+            cx.cmds.push(Cmd::OpenPrefs("Alerts".into()));
+            return;
+        }
         self.manage = Some(Manage::Chats);
     }
     pub(super) fn inbox(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
@@ -365,36 +369,37 @@ impl FlowPage {
                 cx.cmds.push(Cmd::HoldOpen(false));
                 return;
             }
-            let channel=pixo_notify::discord::channel(&entry.id);
-            if pixo_notify::discord::is_row(&entry.id) {
-                if button(ui, th, at(180.,0.,61.,25.), "Open", Tone::Selected) && !self.preview && !matches!(self.dm_preview, DmPreview::Reading(_)) {
-                    let who=entry.title.clone();
-                    let channel=channel.map(str::to_owned);
-                    std::thread::spawn(move||{pixo_notify::discord::open_dm(&who,channel.as_deref());});
-                    self.status=t("Check the conversation in Discord.");
+            let discord = pixo_notify::discord::is_row(&entry.id);
+            let can_open = discord || (!self.preview && work::can_open_notification(entry, self.notifications.as_deref()));
+            let open_area = at(254., 0., 29., 26.);
+            if can_open && visual::tool(ui, th, open_area, "flow.open.source", "\u{E8A7}", "Open")
+                && !self.preview && !matches!(self.dm_preview, DmPreview::Reading(_)) {
+                release_editor(ui, cx);
+                if discord {
+                    let who = entry.title.clone();
+                    let channel = pixo_notify::discord::channel(&entry.id).map(str::to_owned);
+                    std::thread::spawn(move || { pixo_notify::discord::open_dm(&who, channel.as_deref()); });
+                } else if !work::open_notification(entry, self.notifications.as_deref(), cx) {
+                    self.status = t("Unavailable");
                 }
             }
             ui.cv.text(
                 &entry.title,
-                at(31., 0., if pixo_notify::discord::is_row(&entry.id){143.}else{209.}, 25.),
+                at(31., 0., if can_open { 216. } else { 253. }, 25.),
                 &th.title(13.).middle().trim(),
             );
-            if button(ui, th, at(246., 0., 76., 25.), "Clear", Tone::Plain) {
-                if chats {
+            if visual::tool(ui, th, at(291., 0., 31., 26.), "flow.detail.clear", "\u{E74D}",
+                if chats { "Hide this chat?" } else { "Remove this notification" }) {
+                release_editor(ui, cx);
+                self.manage = Some(if chats {
                     let k = key(entry);
                     let latest = self.thread_indices.iter().map(|&i| &self.entries[i])
                         .find(|e| key(e) == k).unwrap_or(entry);
-                    cx.settings.chats_cleared.insert(k, format_at(latest.at_ms));
-                    cx.cmds.push(Cmd::SettingsChanged)
-                } else if let Some(h) = &self.history {
-                    h.remove_where(|e| e.id == entry.id)
-                }
-                self.reply.clear();
-                self.leave_detail();
-                ui.set_focus(0);
-                cx.cmds.push(Cmd::WantKeyboard(false));
-                cx.cmds.push(Cmd::HoldOpen(false));
-                self.refresh(cx.settings);
+                    Manage::HideChats(vec![(k, latest.at_ms)])
+                } else {
+                    Manage::Inbox(vec![entry.clone()])
+                });
+                ui.animate();
                 return;
             }
             let left = if chats {
@@ -431,16 +436,15 @@ impl FlowPage {
                             false
                         }
                         _ => {
-                            let hint = if matches!(self.dm_preview, DmPreview::Failed) {
-                                "No visible message. Open the DM in Discord and retry."
+                            let load = at(0., 65., 119., 30.);
+                            let label = if matches!(self.dm_preview, DmPreview::Failed) {
+                                "Retry"
                             } else {
-                                "Discord sent an unread badge without the message."
+                                "Load preview"
                             };
-                            ui.cv.text(&t(hint), at(2., 46., r.w-4., 33.), &th.text(11.).wrap().max_lines(2).middle().trim());
-                            let load = at(0., 82., 122., 29.);
-                            ui.cv.text(&t("Opens Discord and may mark this chat read."), at(130., 79., r.w-132., 38.),
-                                &th.text_dim(10.5).wrap().max_lines(2).middle().trim());
-                            if button(ui, th, load, "Load preview", Tone::Selected) && !self.preview && self.dispatch.is_none() {
+                            ui.cv.text(&t("Opens Discord and may mark this chat read."), at(128., 58., r.w-130., 44.),
+                                &th.text_dim(10.5).wrap().max_lines(3).middle().trim());
+                            if button(ui, th, load, label, Tone::Selected) && !self.preview && self.dispatch.is_none() {
                                 if let Some(wake) = self.wake.clone() {
                                     self.dm_preview.start(entry, wake);
                                     self.status.clear();
@@ -652,6 +656,12 @@ impl FlowPage {
             self.results_dirty = true;
             self.offset = 0;
         }
+        if !chats && visual::tool(ui, th, at(258., 0., 28., 26.),
+            "flow.alerts.settings", "\u{E713}", "Alert settings") {
+            release_editor(ui, cx);
+            cx.cmds.push(Cmd::OpenPrefs("Alerts".into()));
+            return;
+        }
         if chats && !self.thread_indices.is_empty() {
             let more = at(295., 0., 27., 26.);
             let hit = circle_button(ui, th, id("flow.chat.options"), more, "\u{E712}", 14.);
@@ -663,7 +673,7 @@ impl FlowPage {
                 return;
             }
         }
-        if edit(ui, cx, at(140., 0., 149., 26.), "Search", &mut self.query) {
+        if edit(ui, cx, at(140., 0., if chats { 149. } else { 111. }, 26.), "Search", &mut self.query) {
             self.results_dirty = true;
             self.offset = 0
         }
@@ -699,9 +709,7 @@ impl FlowPage {
         }
         if !chats && !self.results.is_empty() {
             let area = at(295., 0., 27., 26.);
-            let clear = circle_button(ui, th, id("flow.clear_results"), area, "\u{E74D}", 13.);
-            ui.tip(&clear, area, &t("Clear matching notifications"));
-            if clear.clicked {
+            if visual::tool(ui, th, area, "flow.clear_results", "\u{E74D}", "Clear matching notifications") {
                 let src = if waiting { &self.waiting } else { &self.entries };
                 let selected = self.results.iter().filter_map(|&i| src.get(i).cloned()).collect();
                 release_editor(ui, cx);
@@ -709,12 +717,9 @@ impl FlowPage {
                 return;
             }
         }
-        if self.results.len() < 3 {
-            let tab = self.tab;
+        if self.results.is_empty() {
             self.inbox_help(ui, cx, r);
-            if self.results.is_empty() || self.results_dirty || self.tab != tab {
-                return;
-            }
+            return;
         }
         let area = at(0., 33., 323., 151.);
         self.scroll(ui, area, self.results.len(), 3);
@@ -740,14 +745,18 @@ impl FlowPage {
                 ui.cv.fill_oval(action_rect, visual::accent(th).a(0.09 + hot * 0.08));
             } else {
                 notification_row(ui, th, rr, e, resp.hovered);
+                if resp.hovered {
+                    let opens = !self.preview && work::can_open_notification(e, self.notifications.as_deref());
+                    ui.tip(&resp, rr, pixo_core::loc::tr(if opens { "Open" } else { "Details" }));
+                }
             }
             let action = circle_button(
                 ui,
                 th,
                 id(&format!("flow.quick.{}", e.id)),
                 action_rect,
-                if chats { "\u{E97A}" } else { "\u{E711}" },
-                if chats { 15. } else { 11. },
+                if chats { "\u{E97A}" } else { "\u{E712}" },
+                if chats { 15. } else { 14. },
             );
             ui.tip(
                 &action,
@@ -755,18 +764,13 @@ impl FlowPage {
                 &t(if chats {
                     "Write a reply"
                 } else {
-                    "Remove this notification"
+                    "Details"
                 }),
             );
             if resp.hovered {
                 ui.cursor(pixo_ui::Cursor::Hand);
             }
 
-            if action.clicked && !chats {
-                release_editor(ui, cx);
-                self.manage = Some(Manage::Inbox(vec![e.clone()]));
-                return;
-            }
             if resp.clicked || action.clicked {
                 release_editor(ui, cx);
                 let entry_id = e.id.clone();
@@ -775,11 +779,19 @@ impl FlowPage {
                     ui.animate();
                     return;
                 }
+                // Preserve the exact history entry when Windows can only open
+                // the app. The menu button always stays in Flow for snooze,
+                // mute, removal and the full text.
+                if resp.clicked && !self.preview {
+                    let _ = work::open_notification(e, self.notifications.as_deref(), cx);
+                }
                 self.detail = Some(entry_id);
                 self.status.clear();
-                self.reply.clear()
+                self.reply.clear();
+                ui.animate();
+                return;
             }
-            if resp.right_clicked {
+            if resp.right_clicked && !self.preview {
                 pixo_ui::win::set_clipboard_text(&e.body);
             }
         }
@@ -797,11 +809,20 @@ fn notification_row(ui: &mut Ui, th: &Theme, rr: Rect, e: &Entry, hovered: bool)
         pixo_ui::rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32).mix(th.ink, 0.34)
     };
     ui.cv.fill_oval(at(5., y + 8., 31., 31.), tint.a(0.10));
-    ui.cv.text(
-        &initials(&e.app),
-        at(3., y, 37., 47.),
-        &th.title(13.).middle().center().trim().color(tint),
-    );
+    if e.is_alert() {
+        visual::mark(ui, at(5., y + 8., 31., 31.), "\u{EA8F}", tint, 15.);
+    } else if matches!(pixo_notify::text::chat_app_key(&e.app).as_str(),
+        "discord" | "whatsapp" | "teams" | "telegram" | "slack" | "skype") {
+        ui.push_zoom(1.6, at(5., y + 8., 31., 31.).center());
+        chat::badge(ui, th, &e.app, at(12.5, y + 15.5, 16., 16.));
+        ui.pop();
+    } else {
+        ui.cv.text(
+            &initials(&e.app),
+            at(3., y, 37., 47.),
+            &th.title(13.).middle().center().trim().color(tint),
+        );
+    }
     // A short sender label should leave room for the message.
     // Use one line even for multiline notifications and pasted links.
     let body = e.body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");

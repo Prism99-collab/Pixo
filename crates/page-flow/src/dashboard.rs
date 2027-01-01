@@ -407,7 +407,9 @@ impl FlowPage {
         }
         if self.dashboard.timeline {
             let before=self.dashboard.day;
-            self.dashboard.draw_day(ui,th,r,today,&self.log);
+            if let Some(item) = self.dashboard.draw_day(ui,th,r,today,&self.log) {
+                if !self.preview { open(cx, item); }
+            }
             if before!=self.dashboard.day{self.offset=0;}
             return;
         }
@@ -447,7 +449,7 @@ impl FlowPage {
                     ui.animate();
                     return;
                 }
-            } else if hints::link(ui, th, project, "\u{E710}", "New project") {
+            } else if !self.log.readonly && visual::tool(ui, th, project.place(36., 30., 0.5, 0.5), "flow.new", "\u{E710}", "Create a project") {
                 self.create_project(ui);
                 return;
             }
@@ -507,7 +509,7 @@ impl FlowPage {
             } else if paused {
                 "Tracking is paused"
             } else {
-                "Drop files to start a project"
+                "Drop files or links"
             };
             ui.cv.text(
                 &t(text),
@@ -527,12 +529,9 @@ impl FlowPage {
                     ui.animate();
                     return;
                 }
-            } else if button(
-                ui,
-                th,
-                at(70., if activity { 111. } else { 100. }, 183., 31.),
-                "Create a project",
-                Tone::Plain,
+            } else if !self.log.readonly && visual::tool(
+                ui, th, at(144., if activity { 111. } else { 100. }, 35., 31.),
+                "flow.first.project", "\u{E710}", "Create a project"
             ) {
                 self.create_project(ui);
                 return;
@@ -573,13 +572,13 @@ impl FlowPage {
                         .push(Cmd::AskContext(work::draft(None, std::iter::once(item))));
                 }
                 if resp.clicked && !self.preview {
-                    open(item);
+                    open(cx, item);
                 }
                 if resp.held && resp.drag_total.x.abs() + resp.drag_total.y.abs() > 6. {
                     if let Some(path) = &item.path {
                         cx.cmds.push(Cmd::DragFiles(vec![path.into()]))
                     } else {
-                        cx.cmds.push(Cmd::DragText(item.name.clone()))
+                        cx.cmds.push(Cmd::DragText(item.url.as_ref().unwrap_or(&item.name).clone()))
                     }
                 }
             }
@@ -617,13 +616,9 @@ impl FlowPage {
                 self.dashboard.live = true;
                 ui.animate();
             }
-        } else if count > 0 {
+        } else if count > 0 && !self.log.readonly {
             ui.cv.text(
-                &t(if has_project {
-                    "Drop files to start a project"
-                } else {
-                    "Drop files here to group them into a project"
-                }),
+                &t("Drop files or links"),
                 bottom,
                 &th.text_dim(10.5).middle().center().trim(),
             );
@@ -641,7 +636,7 @@ fn recap(rows: &[(usize, u32)], items: &[Item]) -> String {
             draft,
             "• {} · {} · {}",
             duration(seconds),
-            item.name.chars().take(100).collect::<String>(),
+            (if item.key.starts_with("link:") { "Link" } else { &item.name }).chars().take(100).collect::<String>(),
             item.app.chars().take(40).collect::<String>()
         );
     }

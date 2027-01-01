@@ -5,10 +5,12 @@ pub mod import;
 pub mod loc;
 pub mod log;
 pub mod paths;
+pub mod profiles;
 pub mod secret;
 pub mod settings;
 pub mod store;
 pub mod time;
+pub mod visualizer;
 
 use std::sync::Arc;
 

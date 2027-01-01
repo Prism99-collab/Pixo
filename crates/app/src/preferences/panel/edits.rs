@@ -1,5 +1,6 @@
 //! Keep small, field-level edits. A slider drag counts as one edit.
 use super::*;
+use pixo_core::profiles::Profiles;
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -9,14 +10,36 @@ struct Field {
     after: Option<Value>,
 }
 
+struct Edit {
+    fields: Vec<Field>,
+    profiles: Option<(Profiles, Profiles)>,
+    owner: Option<pixo_core::profiles::Profile>,
+}
+
+impl Edit {
+    fn belongs_to(&self, s: &Settings) -> bool {
+        self.owner.as_ref().is_none_or(|p| p.same_snapshot(&s.profiles.items()[s.profiles.active()]))
+            && self.profiles.as_ref().is_none_or(|(_, after)| after == &s.profiles)
+    }
+}
+
+// Never expand the entire saved profile gallery into JSON on a slider edit.
+// Gallery edits share their immutable snapshots with the current settings.
+fn fields(s: &Settings) -> Result<Value, serde_json::Error> {
+    let mut live = s.clone();
+    live.profiles = Profiles::default();
+    serde_json::to_value(live)
+}
+
 #[derive(Default)]
 pub(super) struct History {
-    stack: VecDeque<Vec<Field>>,
-    redo: Vec<Vec<Field>>,
+    stack: VecDeque<Edit>,
+    redo: Vec<Edit>,
     start: Option<Box<Settings>>,
     edited: bool,
     feedback_until: f64,
     saved: bool,
+    pending: Option<std::sync::mpsc::Receiver<bool>>,
 }
 
 impl History {
@@ -37,6 +60,7 @@ impl History {
     pub(super) fn end(&mut self, ui: &mut Ui, s: &Settings, changed: bool) {
         if changed {
             self.feedback_until = 0.;
+            self.pending = None;
             self.edited = true;
         }
         if ui.input.down[0] {
@@ -51,7 +75,7 @@ impl History {
     }
     fn record(&mut self, before: &Settings, after: &Settings) {
         let (Ok(Value::Object(a)), Ok(Value::Object(b))) =
-            (serde_json::to_value(before), serde_json::to_value(after))
+            (fields(before), fields(after))
         else {
             return;
         };
@@ -65,28 +89,38 @@ impl History {
                 });
             }
         }
-        if fields.is_empty() {
+        let profiles = (before.profiles != after.profiles)
+            .then(|| (before.profiles.clone(), after.profiles.clone()));
+        if fields.is_empty() && profiles.is_none() {
             return;
         }
         self.redo.clear();
         if self.stack.len() >= 16 {
             self.stack.pop_front();
         }
-        self.stack.push_back(fields);
+        // Matching values alone are insufficient when two profiles share a
+        // color, shortcut or timing and the quick bar switched between them.
+        let owner = profiles.is_none().then(|| after.profiles.items()[after.profiles.active()].clone());
+        self.stack.push_back(Edit { fields, profiles, owner });
     }
     fn undo(&mut self, s: &mut Settings) -> bool {
         self.apply(s, false)
     }
     fn apply(&mut self, s: &mut Settings, redo: bool) -> bool {
-        let Ok(Value::Object(mut current)) = serde_json::to_value(&*s) else {
+        let Ok(Value::Object(mut current)) = fields(s) else {
             return false;
         };
-        while let Some(mut edit) = if redo { self.redo.pop() } else { self.stack.pop_back() } {
+        loop {
+            // A quick switch must not consume the previous profile's undo
+            // stack or fall through to a much older, unrelated action.
+            let last = if redo { self.redo.last() } else { self.stack.back() };
+            if !last.is_some_and(|edit| edit.belongs_to(s)) { return false; }
+            let Some(mut edit) = (if redo { self.redo.pop() } else { self.stack.pop_back() }) else { return false };
             // Never overwrite a newer change from the notch or a background service.
-            if edit.iter().any(|f| current.get(&f.key) != f.after.as_ref()) {
+            if edit.fields.iter().any(|f| current.get(&f.key) != f.after.as_ref()) {
                 continue;
             }
-            for field in &mut edit {
+            for field in &mut edit.fields {
                 std::mem::swap(&mut field.before, &mut field.after);
                 if let Some(v) = &field.after {
                     current.insert(field.key.clone(), v.clone());
@@ -94,7 +128,14 @@ impl History {
                     current.remove(&field.key);
                 }
             }
-            if let Ok(restored) = serde_json::from_value(Value::Object(current)) {
+            if let Ok(mut restored) = serde_json::from_value::<Settings>(Value::Object(current)) {
+                restored.profiles = match edit.profiles.as_mut() {
+                    Some((before, after)) => {
+                        std::mem::swap(before, after);
+                        after.clone()
+                    }
+                    None => std::mem::take(&mut s.profiles),
+                };
                 *s = restored;
                 if redo { self.stack.push_back(edit); } else { self.redo.push(edit); }
                 return true;
@@ -110,12 +151,12 @@ impl History {
         s: &mut Settings,
         right: f32,
         menu: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let save = rect(right - 84., 17., 84., 32.);
         let mut action = None;
         for (redo, key, label, glyph, offset, enabled) in [
-            (false, "prefs.undo", "Undo", "\u{E7A7}", 154., !self.stack.is_empty()),
-            (true, "prefs.redo", "Redo", "\u{E7A6}", 120., !self.redo.is_empty()),
+            (false, "prefs.undo", "Undo", "\u{E7A7}", 154., self.stack.back().is_some_and(|e| e.belongs_to(s))),
+            (true, "prefs.redo", "Redo", "\u{E7A6}", 120., self.redo.last().is_some_and(|e| e.belongs_to(s))),
         ] {
             let r = rect(right - offset, 17., 34., 32.);
             ui.push_disabled(!enabled);
@@ -128,12 +169,25 @@ impl History {
             }
             if hit.clicked { action = Some(redo); }
         }
+        if let Some(rx) = &self.pending {
+            use std::sync::mpsc::TryRecvError;
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => ui.wake_in(0.05),
+                result => {
+                    self.saved = result.unwrap_or(false);
+                    self.feedback_until = ui.st.time + 1.6;
+                    self.pending = None;
+                }
+            }
+        }
         let show = ui.st.time < self.feedback_until;
         let pulse = ui.fade(id("prefs.save.confirm"), show, 0.18);
         if show {
             ui.wake_in(self.feedback_until - ui.st.time);
         }
-        let label = if !show {
+        let label = if self.pending.is_some() {
+            "Saving…"
+        } else if !show {
             "Save"
         } else if self.saved {
             "Saved"
@@ -149,13 +203,9 @@ impl History {
             );
         }
         if menu {
-            return false;
+            return (false, false);
         }
-        if confirm.clicked || ui.take_key(83, true, false) {
-            self.saved = s.save_now();
-            self.feedback_until = ui.st.time + 1.6;
-            ui.animate();
-        }
+        let requested = (confirm.clicked || ui.take_key(83, true, false)) && self.pending.is_none();
         if confirm.hovered {
             ui.tip(&confirm, save, &format!("{}  Ctrl + S", t("Save")));
         }
@@ -170,11 +220,38 @@ impl History {
         }
         if let Some(redo) = action {
             self.feedback_until = 0.;
+            self.pending = None;
             ui.set_focus(0);
-            return if redo { self.apply(s, true) } else { self.undo(s) };
+            return (if redo { self.apply(s, true) } else { self.undo(s) }, false);
         }
-        false
+        (false, requested)
     }
+
+    pub(super) fn save(&mut self, ui: &mut Ui, s: &Settings) {
+        self.pending = Some(s.save_tracked());
+        self.feedback_until = 0.;
+        ui.animate();
+    }
+}
+
+#[test]
+fn undo_does_not_change_another_profile_with_the_same_value() {
+    let mut edits = History::default();
+    let mut s = Settings::default();
+    s.ui_volume = 15;
+    pixo_core::profiles::create(&mut s, "Evening").unwrap();
+    pixo_core::profiles::apply(&mut s, 0).unwrap();
+    s.ui_volume = 55;
+    let before = s.clone();
+    s.ui_volume = 15;
+    edits.record(&before, &s);
+    pixo_core::profiles::apply(&mut s, 1).unwrap();
+    assert!(!edits.undo(&mut s));
+    assert_eq!(s.ui_volume, 15);
+    pixo_core::profiles::apply(&mut s, 0).unwrap();
+    s.ui_volume = 15;
+    assert!(edits.undo(&mut s));
+    assert_eq!(s.ui_volume, 55);
 }
 
 #[test]

@@ -91,26 +91,15 @@ pub(super) fn link(ui: &mut Ui, th: &Theme, r: Rect, glyph: &str, text: &str) ->
     resp.clicked
 }
 
-fn intro(ui: &mut Ui, cx: &Cx, r: Rect, glyph: &str, title: &str, text: &str) {
+fn intro(ui: &mut Ui, cx: &Cx, r: Rect, glyph: &str, title: &str) {
     let th = cx.th;
-    let center = rect(r.cx() - 29., r.y + 34., 58., 30.);
+    let center = rect(r.cx() - 32., r.y + 54., 64., 39.);
     pixo_kit::companion::illustration(ui, cx, center, glyph);
     ui.cv.text(
         &t(title),
-        rect(r.x, r.y + 68., r.w, 23.),
+        rect(r.x, r.y + 98., r.w, 22.),
         &th.title(14.).middle().center().trim(),
     );
-    let description = t(text);
-    let body = rect(r.x + 10., r.y + 92., r.w - 20., (r.h - 140.).clamp(0., 46.));
-    let style = th
-        .text(11.5)
-        .color(th.dim.mix(th.ink, 0.3))
-        .wrap()
-        .line_height(14.)
-        .max_lines(3)
-        .trim()
-        .center();
-    ui.cv.text(&description, body, &style);
 }
 impl FlowPage {
     pub(super) fn create_project(&mut self, ui: &mut Ui) {
@@ -128,73 +117,28 @@ impl FlowPage {
 
     pub(super) fn empty_work(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
-        let hidden = cx.settings.work_recent_hidden;
-        let paused = cx.settings.work_paused;
-        let projects = self.tab == 2;
-        let (glyph, title, text) = if projects {
-            (
-                "\u{E8B7}",
-                "Group related work",
-                "Drop files here or choose recent items. Reopen the set with one click.",
-            )
-        } else if hidden {
-            (
-                "\u{ED1A}",
-                "Recent work is hidden",
-                "Show the list again when you’re ready. Your projects are still available.",
-            )
-        } else if paused {
-            (
-                "\u{E769}",
-                "Tracking is paused",
-                "Resume to see the documents and browser tabs you work on here.",
-            )
-        } else {
-            (
-                "\u{E8A5}",
-                "Nothing open right now",
-                "Open a document, PDF or code file. Right-click its row to move it to a project.",
-            )
-        };
-        intro(ui, cx, r, glyph, title, text);
-        let row = |i| slot(r, i, 2);
-        if projects {
-            if link(ui, th, row(0), "\u{E710}", "Create a project") {
-                self.create_project(ui);
-                return;
-            }
-            if link(ui, th, row(1), "\u{E9D2}", "Browse recent work") {
+        if self.tab == 2 {
+            intro(ui, cx, r, "\u{E8B7}", "Drop files here");
+            if link(
+                ui,
+                th,
+                rect(r.cx() - 82., r.bottom() - 38., 164., 34.),
+                "\u{E9D2}",
+                "Browse recent work",
+            ) {
                 self.switch(0);
                 ui.animate();
             }
-        } else {
-            if hidden || paused {
-                if link(
-                    ui,
-                    th,
-                    row(0),
-                    if hidden { "\u{E890}" } else { "\u{E768}" },
-                    if hidden {
-                        "Show recent work"
-                    } else {
-                        "Resume tracking"
-                    },
-                ) {
-                    if hidden {
-                        cx.settings.work_recent_hidden = false;
-                    } else {
-                        cx.settings.work_paused = false;
-                    }
-                    cx.cmds.push(Cmd::SettingsChanged);
-                }
-            } else if link(ui, th, row(0), "\u{E710}", "Create a project") {
-                self.create_project(ui);
-                return;
-            }
-            if link(ui, th, row(1), "\u{E8B7}", "View projects") {
-                self.switch(2);
-                ui.animate();
-            }
+            return;
+        }
+        intro(ui, cx, r, "\u{ED1A}", "Recent work is hidden");
+        if link(ui, th, slot(r, 0, 2), "\u{E890}", "Show recent work") {
+            cx.settings.work_recent_hidden = false;
+            cx.cmds.push(Cmd::SettingsChanged);
+        }
+        if link(ui, th, slot(r, 1, 2), "\u{E8B7}", "View projects") {
+            self.switch(2);
+            ui.animate();
         }
     }
 
@@ -202,106 +146,83 @@ impl FlowPage {
         let th = cx.th;
         let chats = self.tab == 1;
         let searching = !self.query.is_empty();
-        let waiting = !chats && self.filter == 1;
-        let unread = chats && self.filter == 1;
-        let empty = self.results.is_empty();
-        if empty {
-            let unavailable = self
-                .notifications
-                .as_ref()
-                .is_some_and(|n| !n.available() && n.status() != "starting");
-            let blocked = if self.preview || searching || waiting || unread {
-                None
-            } else {
-                pixo_notify::permissions::blocked_senders()
-            };
-            let (glyph, title, text) = if searching {
-                (
-                    "\u{E721}",
-                    "Nothing matches",
-                    "Try a sender, an app or a few words from the message.",
-                )
-            } else if unread {
-                ("\u{E73E}", "All caught up", "No new chats to review in Flow. Other apps keep their own read status.")
-            } else if unavailable {
-                ("\u{E7BA}","Notification access unavailable","Allow notification access in Windows and enable desktop alerts in your chat app.")
-            } else if let Some(reason) = blocked.as_deref() {
-                ("\u{E7BA}", "Check Windows alerts", reason)
-            } else if chats {
-                ("\u{E8BD}","No recent conversations","Open the Discord DM list to check unread chats. Other apps need Windows notifications.")
-            } else if waiting {
-                ("\u{E73E}","All caught up","Questions and requests from recent messages appear here until you mark them done.")
-            } else {
-                ("\u{E7F4}","Nothing here yet","Notifications and Pixo alerts are stored locally. Choose which alerts appear in Settings.")
-            };
-            intro(ui, cx, r, glyph, title, text);
+        let filtered = self.filter != 0;
+        let unavailable = self
+            .notifications
+            .as_ref()
+            .is_some_and(|n| !n.available() && n.status() != "starting");
+        let blocked = if self.preview || searching || filtered {
+            None
+        } else {
+            pixo_notify::permissions::blocked_senders()
+        };
+        let (glyph, title) = if searching {
+            ("\u{E721}", "Nothing matches")
+        } else if filtered {
+            ("\u{E73E}", "All caught up")
+        } else if unavailable || blocked.is_some() {
+            ("\u{E7BA}", "Check Windows alerts")
+        } else if chats {
+            ("\u{E8BD}", "")
+        } else {
+            ("\u{EA8F}", "Nothing here yet")
+        };
+        let center = rect(
+            r.cx() - 38.,
+            r.y + if title.is_empty() { 83. } else { 57. },
+            76.,
+            45.,
+        );
+        pixo_kit::companion::illustration(ui, cx, center, glyph);
+        if !title.is_empty() {
+            let area = rect(r.x, r.y + 107., r.w, 22.);
+            ui.cv
+                .text(&t(title), area, &th.title(13.).middle().center().trim());
+            if let Some(reason) = blocked {
+                let hit = ui.interact(id("flow.blocked"), area);
+                ui.tip(&hit, area, &reason);
+            }
         }
-        let triple = empty && !searching;
-        let count = if triple { 3 } else { 2 };
-        let first = if empty {
-            slot(r, 0, count)
-        } else {
-            rect(r.x, r.y + 114., r.w, 34.)
-        };
-        let second = if empty {
-            slot(r, 1, count)
-        } else {
-            rect(r.x, r.y + 150., r.w, 34.)
-        };
-        let show_first = empty || self.results.len() == 1;
-        if show_first
-            && (searching || waiting || chats)
+        if searching
             && link(
                 ui,
                 th,
-                first,
-                if searching { "\u{E711}" } else if unread { "\u{E8BD}" } else { "\u{E7F4}" },
-                if searching {
-                    "Clear search"
-                } else if unread {
-                    "All chats"
-                } else {
-                    "All notifications"
-                },
+                rect(r.cx() - 62., r.y + 139., 124., 32.),
+                "\u{E711}",
+                "Clear search",
             )
         {
-            if searching {
-                self.query.clear();
-                *ui.edit_state(id("flow.fieldSearch")) = Default::default();
-                self.results_dirty = true;
-                self.offset = 0;
-            } else {
-                self.switch(if unread { 1 } else { 3 });
+            self.query.clear();
+            *ui.edit_state(id("flow.fieldSearch")) = Default::default();
+            self.results_dirty = true;
+            self.offset = 0;
+            release_editor(ui, cx);
+            ui.animate();
+        } else if !searching && !title.is_empty() {
+            let slot = |i: f32| rect(r.cx() - 38. + i * 44., r.y + 144., 32., 30.);
+            let (glyph, label, target) = match (chats, filtered) {
+                (true, true) => ("\u{E8BD}", "All chats", 1),
+                (false, false) => ("\u{E8BD}", "View conversations", 1),
+                _ => ("\u{EA8F}", "All notifications", 3),
+            };
+            if visual::tool(ui, th, slot(0.), "flow.empty.view", glyph, label) {
+                self.switch(target);
+                release_editor(ui, cx);
+                ui.animate();
             }
-            ui.set_focus(0);
-            cx.cmds.push(Cmd::WantKeyboard(false));
-            cx.cmds.push(Cmd::HoldOpen(false));
-            ui.animate();
-            return;
-        }
-        if show_first
-            && !searching
-            && !waiting
-            && !chats
-            && link(ui, th, first, "\u{E8BD}", "View conversations")
-        {
-            self.switch(1);
-            ui.set_focus(0);
-            cx.cmds.push(Cmd::WantKeyboard(false));
-            cx.cmds.push(Cmd::HoldOpen(false));
-            ui.animate();
-            return;
-        }
-        if triple {
-            let system = slot(r, 2, 3);
-            if link(ui, th, system, "\u{E7F4}", "Windows alerts") && !self.preview {
+            if visual::tool(
+                ui,
+                th,
+                slot(1.),
+                "flow.empty.windows",
+                "\u{E7F4}",
+                "Windows alerts",
+            ) && !self.preview
+            {
                 let _ = std::process::Command::new("explorer.exe")
                     .arg("ms-settings:notifications")
                     .spawn();
             }
-        }
-        if link(ui, th, second, "\u{E713}", "Alert settings") {
-            cx.cmds.push(Cmd::OpenPrefs("Alerts".into()));
         }
     }
 }

@@ -1,15 +1,15 @@
-//! Home's own drawings: the level sliders (bars for volume, a sun for brightness, dots for one app), the
+//! Home's own drawings: the level sliders (volume, brightness and one app's volume), the
 //! quick toggles' line icons, the "working on it" dots.
 
-use pixo_kit::theme::{NEON_CYAN, NEON_YELLOW};
+use pixo_kit::theme::{NEON_CYAN, NEON_RED, NEON_YELLOW};
 use pixo_kit::{Slide, Theme};
-use pixo_ui::{mix, pt, rect, stop, Color, Ease, Id, Paint, Rect, Stroke, Ui};
+use pixo_ui::{mix, pt, rect, stop, Color, Ease, Id, Paint, Rect, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     /// A rising wedge of bars, lit up to the level: volume.
     Bars,
-    /// A warm ramp of light ending in a knob (Neon: a sun whose rays reach further the brighter it is).
+    /// A brightness ramp with a knob, or a cut-corner fader in Neon.
     Sun,
     /// A row of dots lighting up: one app's own volume.
     Dots,
@@ -68,19 +68,70 @@ pub fn ramp(accent: Color, t: f32, light: bool) -> Color {
     from_hsl(h, sat.max(0.5).min(0.78), 0.42 + 0.22 * t)
 }
 
+// The readout rounds to a whole percent. Snap only the two ends so dragging
+// stays smooth in between and "100" never leaves a sliver of empty track.
+fn brightness_fill(value: f32) -> f32 {
+    match (value * 100.0).round() as i32 {
+        0 => 0.0,
+        100 => 1.0,
+        _ => value,
+    }
+}
+
+// One tick per 2% on a regular row. Fewer subdivisions on narrower rails
+// keep the ten major divisions legible without animating or resampling them.
+fn neon_ticks(r: Rect, v: f32, hot: f32, compact: bool) -> impl Iterator<Item = (Rect, f32)> {
+    let divisions = ((r.w / 50.0) as usize).clamp(1, 5);
+    let count = 10 * divisions;
+    let width = (r.w / count as f32 * 0.55).min(3.5);
+    let step = (r.w - width) / (count - 1) as f32;
+    let height = if compact { 5.0 } else { 8.0 };
+    (0..count).map(move |i| {
+        let x = if i + 1 == count { r.w - width } else { step * i as f32 };
+        let h = (height + hot * 2.0 + if (i + 1) % divisions == 0 { 3.0 } else { 0.0 }).min(r.h);
+        let lit = ((v * r.w - x) / width).clamp(0.0, 1.0);
+        (rect(r.x + x, r.cy() - h / 2.0, width, h), lit)
+    })
+}
+
+fn neon_volume(ui: &mut Ui, th: &Theme, r: Rect, v: f32, hot: f32, compact: bool) {
+    let dim = NEON_CYAN.a(0.27 + hot * 0.1);
+    let base = if th.accent == NEON_YELLOW { NEON_RED } else { th.accent };
+    let accent = base.mix(Color::WHITE, 0.12 + hot * 0.1);
+    let ice = NEON_CYAN.mix(Color::WHITE, 0.38);
+    let edge = r.x + r.w * v;
+    let fade = (r.w * 0.22).min(46.0);
+    for (tick, lit) in neon_ticks(r, v, hot, compact) {
+        let tip = (1.0 - (edge - tick.x) / fade).clamp(0.0, 1.0);
+        ui.cv.fill_rect(tick, dim.mix(accent.mix(ice, tip), lit));
+    }
+    pixo_kit::neon_fader(ui, r, v, hot);
+}
+
 /// A slider over 0..1 in one of Home's looks. `r` is the box it may use; `track`: the Sun's track height.
 pub fn level_slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, look: Look, track: f32) -> Slide {
     let resp = ui.drag_interact(sid, r);
     let out = pixo_kit::slider_input(ui, &resp, r, r, value);
     let v = value.clamp(0.0, 1.0);
+    let v = if look == Look::Sun { brightness_fill(v) } else { v };
     let hot = resp.hovered || resp.held;
     let grow = ui.tween(mix(sid, 1), if resp.held { 3.0 } else if resp.hovered { 1.5 } else { 0.0 }, 0.22, Ease::OutCubic);
-    let sq = th.is_neon();
-    let dim = if sq { NEON_CYAN.a(0.28) } else { th.track };
     let (w, h, mid) = (r.w, r.h, r.cy());
     if w <= 4.0 || h <= 2.0 {
         return out;
     }
+    if th.is_neon() {
+        let heat = grow / 3.0;
+        match look {
+            Look::Sun => {
+                let tr = track.min(h);
+                pixo_kit::neon_level(ui, rect(r.x, mid - tr / 2.0, w, tr), v, 0.0, th.accent, heat);
+            }
+            Look::Bars | Look::Dots => neon_volume(ui, th, r, v, heat, look == Look::Dots),
+        }
+        return out;
+    }
+    let dim = th.track;
     match look {
         Look::Bars => {
             const BW: f32 = 3.0;
@@ -93,51 +144,36 @@ pub fn level_slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, 
                 let (x, t) = (i as f32 * step, i as f32 / (n - 1) as f32);
                 let bh = area * (0.38 + 0.62 * t);
                 let lit = ((v * w - x) / BW).clamp(0.0, 1.0); // the bar under the edge lights partly
-                let on = if sq { th.accent.mix(Color::WHITE, 0.3 + 0.25 * t) } else { ramp(th.accent, t, false) };
+                let on = ramp(th.accent, t, false);
                 let mut c = dim.mix(on, lit);
                 if lit > 0.0 && hot {
                     c = c.mix(Color::WHITE, 0.18);
                 }
-                ui.cv.fill_rrect(rect(r.x + x, bottom - bh, BW, bh), if sq { 0.0 } else { BW / 2.0 }, c);
+                ui.cv.fill_rrect(rect(r.x + x, bottom - bh, BW, bh), BW / 2.0, c);
             }
         }
         Look::Sun => {
             let tr = track + grow * 0.65;
-            let rr = if sq { 0.0 } else { tr / 2.0 };
-            let core = if sq { (if hot { 4.8 } else { 4.1 }) + grow * 0.2 } else { tr / 2.0 + (if hot { 3.9 } else { 3.4 }) + grow * 0.15 };
-            let ray = 1.4 + 3.2 * v;
-            let reach = if sq { core + 2.0 + ray } else { core + 1.0 };
-            let fx = (v * w).clamp(reach, reach.max(w - reach));
+            let rr = tr / 2.0;
+            let core = rr + (if hot { 3.9 } else { 3.4 }) + grow * 0.15;
+            let reach = (core + 1.0).min(w / 2.0);
+            let lit_w = v * w;
+            // Only the knob needs room at the ends. The fill follows the full track.
+            let fx = lit_w.clamp(reach, w - reach);
             ui.cv.fill_rrect(rect(r.x, mid - tr / 2.0, w, tr), rr, dim);
             // the ramp spans the whole track, so the lit part shows its first share of it
-            let stops: Vec<_> = if sq {
-                vec![stop(0.0, th.accent.mix(pixo_ui::rgb(0xFFA845), 0.45)), stop(1.0, th.accent.mix(Color::WHITE, 0.55))]
-            } else {
-                (0..=4).map(|k| stop(k as f32 / 4.0, ramp(th.accent, k as f32 / 4.0, true))).collect()
-            };
-            let lit_w = tr.max(fx);
-            let paint = Paint::Linear { from: pt(r.x, mid), to: pt(r.x + w, mid), stops, absolute: true };
-            ui.cv.fill_rrect(rect(r.x, mid - tr / 2.0, lit_w, tr), rr, paint);
-            let to = if sq { th.accent.mix(Color::WHITE, 0.55) } else { ramp(th.accent, v, true) };
-            let c = pt(r.x + fx, mid);
-            if !sq {
-                // a soft knob: a quiet halo of the light's colour, a breath of shadow, a white disc, the light at its heart
-                let halo = core + 5.0;
-                ui.cv.fill_oval(Rect::centered(c, halo * 2.0, halo * 2.0), Paint::glow(to.a(0.08 + 0.2 * v)));
-                ui.cv.fill_circle(pt(c.x, c.y + 0.7), core + 0.6, Color::BLACK.a(0.28));
-                ui.cv.fill_oval(Rect::centered(c, core * 2.0, core * 2.0), Paint::vertical(&[stop(0.0, Color::WHITE), stop(1.0, pixo_ui::rgb(0xE6E6EC))]));
-                ui.cv.fill_circle(c, core * 0.34, to.mix(Color::BLACK, 0.08));
-            } else {
-                let g = reach + 4.0;
-                ui.cv.fill_oval(Rect::centered(c, g * 2.0, g * 2.0), Paint::glow(to.a(0.22 + 0.33 * v)));
-                for i in 0..4 {
-                    let a = i as f32 * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
-                    let (dx, dy) = (a.cos(), a.sin());
-                    ui.cv.line(pt(c.x + dx * (core + 2.0), c.y + dy * (core + 2.0)), pt(c.x + dx * reach, c.y + dy * reach), NEON_YELLOW, &Stroke::round(1.4));
-                }
-                let d = format!("M{},{} L{},{} L{},{} L{},{} Z", c.x, c.y - core, c.x + core, c.y, c.x, c.y + core, c.x - core, c.y);
-                ui.cv.fill_path(&d, pt(0.0, 0.0), 1.0, NEON_YELLOW);
+            if lit_w > 0.0 {
+                let stops = (0..=4).map(|k| stop(k as f32 / 4.0, ramp(th.accent, k as f32 / 4.0, true))).collect();
+                let paint = Paint::Linear { from: pt(r.x, mid), to: pt(r.x + w, mid), stops, absolute: true };
+                ui.cv.fill_rrect(rect(r.x, mid - tr / 2.0, lit_w, tr), rr.min(lit_w / 2.0), paint);
             }
+            let to = ramp(th.accent, v, true);
+            let c = pt(r.x + fx, mid);
+            let halo = core + 5.0;
+            ui.cv.fill_oval(Rect::centered(c, halo * 2.0, halo * 2.0), Paint::glow(to.a(0.08 + 0.2 * v)));
+            ui.cv.fill_circle(pt(c.x, c.y + 0.7), core + 0.6, Color::BLACK.a(0.28));
+            ui.cv.fill_oval(Rect::centered(c, core * 2.0, core * 2.0), Paint::vertical(&[stop(0.0, Color::WHITE), stop(1.0, pixo_ui::rgb(0xE6E6EC))]));
+            ui.cv.fill_circle(c, core * 0.34, to.mix(Color::BLACK, 0.08));
         }
         Look::Dots => {
             let d = (if hot { 6.0 } else { 5.0 }) + grow * 0.3;
@@ -146,15 +182,11 @@ pub fn level_slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, 
             for i in 0..n {
                 let (x, t) = (i as f32 * step, i as f32 / (n - 1) as f32);
                 let lit = ((v * w - x) / d).clamp(0.0, 1.0);
-                let on = if sq { th.accent } else { ramp(th.accent, t, false) };
+                let on = ramp(th.accent, t, false);
                 let c = dim.mix(on, lit);
                 let size = if lit > 0.0 { d } else { d * 0.8 };
                 let b = Rect::centered(pt(r.x + x + d / 2.0, mid), size, size);
-                if sq {
-                    ui.cv.fill_rect(b, c);
-                } else {
-                    ui.cv.fill_oval(b, c);
-                }
+                ui.cv.fill_oval(b, c);
             }
         }
     }
@@ -223,6 +255,55 @@ pub fn battery_icon(ui: &mut Ui, th: &Theme, r: Rect, level: f32, charging: bool
 mod tests {
     use super::*;
     use pixo_ui::rgb;
+
+    #[test]
+    fn brightness_matches_rounded_end_labels_while_dragging() {
+        for (v, expected) in [(0.0, 0.0), (0.004, 0.0), (0.005, 0.005), (0.412, 0.412),
+            (0.994, 0.994), (0.995, 1.0), (1.0, 1.0)] {
+            assert_eq!(brightness_fill(v), expected);
+        }
+    }
+
+    #[test]
+    fn neon_volume_ticks_fit_both_rows_and_fill_to_the_ends() {
+        for w in [94.5, 123.0, 288.0, 320.0, 407.5] {
+            let r = rect(11.0, 12.0, w, 18.0);
+            for compact in [false, true] {
+                let mut last = r.x;
+                for (tick, lit) in neon_ticks(r, 1.0, 1.0, compact) {
+                    assert!(tick.x >= last && tick.y >= r.y && tick.bottom() <= r.bottom());
+                    assert!(lit > 0.9999);
+                    last = tick.right();
+                }
+                assert!((last - r.right()).abs() < 0.001);
+                assert!(neon_ticks(r, 0.0, 0.0, compact).all(|(_, lit)| lit == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn neon_faders_reach_the_first_and_last_pixels_of_the_hit_area() {
+        use pixo_ui::{id, Input, UiState};
+        pixo_ui::win::init_com();
+        let g = pixo_ui::Gfx::new(true).unwrap();
+        let th = Theme::for_key("neon", 16);
+        let surface = g.offscreen(340, 24, 1.).unwrap();
+        for look in [Look::Sun, Look::Bars, Look::Dots] {
+            let width = if look == Look::Dots { 98 } else { 320 };
+            for (value, edge) in [(0., 10), (1., 10 + width - 1)] {
+                let mut state = UiState::default();
+                let mut input = Input::default();
+                let mut ui = Ui::begin(surface.begin(&g), &mut input, &mut state, 1.);
+                let mut v = value;
+                level_slider(&mut ui, &th, id("level"), rect(10., 3., width as f32, 18.), &mut v, look, 4.);
+                surface.end(&g, ui.end()).unwrap();
+                let pixels = surface.pixels(&g).unwrap();
+                let p = (340 * 12 + edge) * 4;
+                assert!(pixels[p] < 30 && pixels[p + 1] > 200 && pixels[p + 2] > 230 && pixels[p + 3] > 240,
+                    "{look:?} at {value} should have a yellow handle at x={edge}");
+            }
+        }
+    }
 
     #[test]
     fn hsl_round_trips() {

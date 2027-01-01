@@ -860,6 +860,10 @@ impl Notch {
     }
 
     fn toggle_launcher(&mut self) {
+        self.launch_search(None);
+    }
+
+    fn launch_search(&mut self, file: Option<String>) {
         if self.view.update_sheet.is_some() || self.session_locked { return; }
         if self.view.launcher {
             self.collapse();
@@ -870,7 +874,11 @@ impl Notch {
         let capture = self.view.settings.ai_chat && self.view.settings.ai_tools;
         self.chat.borrow_mut().selection_source(self.previous_window.filter(|_| capture));
         // Prepare the overlay first so expand() never starts the saved page's services.
-        self.view.open_launcher();
+        if let Some(name) = file {
+            self.view.find_file(name);
+        } else {
+            self.view.open_launcher();
+        }
         if self.view.mode == Mode::Expanded {
             self.sync_monitor();
         } else {
@@ -1703,9 +1711,13 @@ impl Notch {
     fn show_timed_notice(&mut self, cmd: Cmd, kind: crate::device_feedback::Kind, target: Option<crate::device_feedback::Action>) {
         if self.session_locked || self.view.settings.locked {return;}
         if let (Some(alerts), Some(key), Cmd::Notice{title,sub,..}) = (&self.alerts,kind.history_kind(),&cmd) {
-            let decision=alerts.service.alert(pixo_notify::center::OwnAlert{
+            let file = match &target {
+                Some(crate::device_feedback::Action::ShowFile(path)) => Some(path.as_path()),
+                _ => None,
+            };
+            let decision=alerts.service.alert_with_file(pixo_notify::center::OwnAlert{
                 kind:key.into(),title:title.clone(),body:sub.clone(),force:false,
-            });
+            }, file);
             if !decision.is_pop() {return;}
         }
         if self.gaming.quiet || self.view.game.is_some() || self.view.notice.is_some()
@@ -1888,6 +1900,7 @@ impl Notch {
             }
             Cmd::DockChat=>self.close_chat(true),
             Cmd::OpenLauncher => self.toggle_launcher(),
+            Cmd::FindFile(name) => self.launch_search(Some(name)),
             Cmd::PlaySpotify { title, artist } => crate::chat_panel::spotify::recognized(title, artist),
             Cmd::AskContext(draft) => {
                 if self.session_locked || self.view.mode != Mode::Expanded { return; }
@@ -1911,6 +1924,9 @@ impl Notch {
             Cmd::LockNotch => self.set_locked(true),
             Cmd::Close => self.collapse(),
             Cmd::SettingsChanged => {
+                // The quick bar and compact controls can change a profile
+                // without any input reaching the Preferences window.
+                if let Some(prefs) = &mut self.preferences { prefs.refresh(); }
                 self.bind_search();
                 self.bind_shortcuts();
                 pixo_core::loc::set_language(&self.view.settings.language);
@@ -1948,6 +1964,12 @@ impl Notch {
                 pixo_power::keepalive::mark_user_exit();
                 let _ = DestroyWindow(self.hwnd);
             },
+            Cmd::EditProfile(i) => {
+                self.run(Cmd::OpenPrefs("Profiles".into()));
+                if let (Some(window), Some(profile)) = (self.preferences.as_mut(), self.view.settings.profiles.items().get(i)) {
+                    window.edit_profile(profile);
+                }
+            }
             Cmd::OpenPrefs(section) => {
                 self.collapse();
                 if let Some(prefs) = self.preferences.as_mut() {
@@ -1992,6 +2014,7 @@ impl Notch {
     }
     fn pump_chat(&mut self,now:f64){
         let Some(window)=self.detached.as_mut() else{return};
+        window.set_reduced_motion(self.view.reduce_motion(self.windows_motion));
         match window.pump(&self.g, &mut self.view.settings, now, false, 0, 0) {
             Ok(Some(_))=>{
                 for cmd in window.chat_commands(){
@@ -2058,6 +2081,7 @@ impl Notch {
                 self.expire_notice(now);
                 self.pump_chat(now);
                 if let Some(prefs) = self.preferences.as_mut() {
+                    prefs.set_reduced_motion(self.view.reduce_motion(self.windows_motion));
                     match prefs.pump(&self.g, &mut self.view.settings, now, self.view.shortcut_taken, self.desk_keys.conflicts(), self.page_keys.conflicts) {
                         Ok(Some(true)) if prefs.resizing => {
                             self.view.preview_dimensions();
@@ -2065,10 +2089,18 @@ impl Notch {
                             if b != self.bounds { self.reposition(); }
                             self.dirty = true;
                         }
+                        Ok(Some(true)) if prefs.pending_drag => {
+                            pixo_sound::configure(crate::feedback::config(&self.view.settings));
+                            self.run(Cmd::SettingsPreview);
+                        }
                         Ok(Some(true)) => self.run(Cmd::SettingsChanged),
                         Ok(Some(false)) => {},
-                        Ok(None) => self.preferences = None,
-                        Err(e) => { log!("Preferences draw: {e}"); self.preferences = None; }
+                        closed => {
+                            if let Err(e) = closed { log!("Preferences draw: {e}"); }
+                            let finish = prefs.pending_drag;
+                            self.preferences = None;
+                            if finish { self.run(Cmd::SettingsChanged); }
+                        }
                     }
                 }
                 if self.wants_frame() {

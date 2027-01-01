@@ -347,3 +347,60 @@ fn instrument_views_render_without_actions() {
         }
     }
 }
+
+#[test]
+fn inspection_follows_the_pointer_and_keeps_overview_clickable() {
+    use pixo_ui::{pt, Gfx, Input, UiState};
+    pixo_ui::win::init_com();
+    let gfx = Gfx::new(true).unwrap();
+    let off = gfx.offscreen(880, 432, 2.).unwrap();
+    let th = Theme::for_key("abyss", 12);
+    let mut settings = Settings::default();
+    let mut page = HardwarePage::sample(Sample::Busy);
+    page.network_range = 1; // The demo feed contains exactly one minute.
+    let mut cmds = vec![];
+    let mut menu = Default::default();
+    let r = rect(0., 0., 440., 216.);
+    for (label, view, x, y) in [
+        ("cpu", View::Cpu, 310., 51.), ("heat", View::Gpu, 300., 188.),
+        ("battery", View::Battery, 376., 73.), ("memory", View::Memory, 280., 60.),
+        ("network", View::Network, 305., 99.), ("overview", View::Overview, 155., 127.),
+    ] {
+        page.set_view(view);
+        let mut state = UiState::default();
+        state.reduce_motion = true;
+        let mut input = Input::default();
+        input.mouse_in = true;
+        input.focused = true;
+        let mut inspect = |x, frame| {
+            input.mouse = pt(x, y);
+            input.pressed[0] = frame == 6;
+            input.down[0] = frame == 6;
+            input.released[0] = frame == 7;
+            let mut cv = off.begin(&gfx);
+            cv.fill_rect(r, &th.body);
+            let mut ui = Ui::begin(cv, &mut input, &mut state, frame as f64 * 0.25);
+            page.draw(&mut ui, &mut Cx { th:&th, settings:&mut settings, cmds:&mut cmds,
+                menu:&mut menu, current:true }, r);
+            off.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+        };
+        inspect(x - 12., 0);
+        inspect(x - 12., 1);
+        let first = off.pixels(&gfx).unwrap();
+        inspect(x, 2);
+        inspect(x, 3);
+        assert!(first != off.pixels(&gfx).unwrap(), "{label} should change under the cursor");
+        if let Some(dir) = std::env::var_os("PIXO_HW_RENDER") {
+            off.save_png(&gfx, &std::path::PathBuf::from(dir).join(format!("inspect-{label}.png"))).unwrap();
+        }
+        if view == View::Overview {
+            inspect(x, 6);
+            inspect(x, 7);
+            assert_eq!(page.view(), View::Network);
+        } else {
+            assert_eq!(page.view(), view);
+        }
+        assert!(cmds.is_empty());
+    }
+}

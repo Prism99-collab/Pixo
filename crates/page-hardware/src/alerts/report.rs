@@ -219,6 +219,7 @@ impl Report {
                 &th.text_dim(10.).middle().right().trim(),
             );
             let plot = &self.plots[i];
+            let mut inspecting = false;
             if plot.iter().flatten().count() >= 2 {
                 let bar = rect(x + 10., row.y + 27., w - 94., 24.);
                 let max = if e.unit == "%" { 100. } else { 120. };
@@ -263,11 +264,21 @@ impl Report {
                         color,
                     );
                 }
-                ui.cv.text(
-                    "−60s  ›",
-                    rect(bar.right() + 3., bar.y, 64., bar.h),
-                    &th.text_dim(11.).right().middle(),
-                );
+                let detail = rect(bar.right() + 3., bar.y, 64., bar.h);
+                inspecting = hit.hovered && ui.contains_mouse(bar);
+                if inspecting {
+                    let step = bar.w / plot.len() as f32;
+                    let sec = (((ui.mouse().x - bar.x) / step) as usize).min(60);
+                    let x = bar.x + sec as f32 * step + (step - 1.) * 0.5;
+                    ui.cv.fill_rect(rect(x - 0.5, bar.y, 1., bar.h), th.ink.a(0.65));
+                    let value = plot[sec].map_or_else(|| "—".into(), |v| format!("{v:.1}{}", e.unit));
+                    let stamp = if sec == 60 { "0s".into() } else { format!("−{}s", 60 - sec) };
+                    let label = rect(detail.x, detail.y - 2., detail.w, 14.);
+                    ui.cv.text(&value, label, &th.number(11.).right().middle().trim());
+                    ui.cv.text(&stamp, label.offset(0., 14.), &th.text_dim(10.).right().middle());
+                } else {
+                    ui.cv.text("−60s  ›", detail, &th.text_dim(11.).right().middle());
+                }
             } else {
                 let cause = e.causes.first().cloned().unwrap_or_else(|| {
                     if detail::windows(e) {
@@ -287,7 +298,7 @@ impl Report {
                     &th.text(14.).middle().color(th.accent),
                 );
             }
-            if hit.hovered {
+            if hit.hovered && !inspecting {
                 ui.tip(&hit, row, &t("Timeline and causes  ›"));
             }
             if hit.clicked {

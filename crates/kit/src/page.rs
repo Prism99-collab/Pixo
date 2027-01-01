@@ -72,6 +72,8 @@ pub enum Cmd {
     OpenPowerSettings,
     ToggleEnergySaver,
     OpenLauncher,
+    /// Open the Files scope with a filename. Never submit or execute the query.
+    FindFile(String),
     PlaySpotify { title: String, artist: String },
     /// Preview a local context draft without submitting it.
     AskContext(String),
@@ -97,6 +99,7 @@ pub enum Cmd {
     SettingsPreview,
     /// Open the settings window on a section.
     OpenPrefs(String),
+    EditProfile(usize),
     /// A short message in the closed notch: icon glyph, title, line under it.
     Notice { glyph: String, title: String, sub: String },
     /// Keep the notch open even with the pointer away (a text box is in use, a file dialog is open).
@@ -162,6 +165,7 @@ pub trait Page {
     /// An explicit picker may own the pointer or keyboard outside the notch.
     fn picker_open(&self) -> bool { false }
     fn launch_search(&mut self, _cx: &mut Cx) {}
+    fn find_file(&mut self, _name: String, _cx: &mut Cx) {}
 
     /// Optional status content beside the clock, after the page refreshed its data.
     /// Return the width used, or zero to keep the date.

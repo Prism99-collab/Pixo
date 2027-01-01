@@ -203,9 +203,7 @@ pub struct MusicPage {
     meter: Meter,
     phase: f32,
     spin: disc::Spin,
-    sounding: bool,
-    quiet: u32,
-    listen_at: f64,
+    last_target: (Option<u32>, u64),
 }
 
 pub(crate) fn rgb8(c: [u8; 3]) -> Color {
@@ -282,9 +280,7 @@ impl MusicPage {
             meter: Meter::default(),
             phase: 0.0,
             spin: disc::Spin::default(),
-            sounding: false,
-            quiet: 0,
-            listen_at: 0.0,
+            last_target: (None, 0),
         }
     }
 
@@ -930,7 +926,7 @@ impl MusicPage {
     }
 
     fn artwork(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, r: Rect, view: View) -> f32 {
-        let resp = ui.interact(id("music.cover"), r);
+        let resp = ui.interact(mix(id("music.cover"), snap.track_serial), r);
         if resp.hovered {
             ui.cursor(Cursor::Hand);
         }
@@ -1117,30 +1113,20 @@ impl MusicPage {
         }
     }
 
-    /// Is the playing app really making sound? A browser tells Windows about one tab only, so a paused tab can
-    /// hide one that plays. Asked once a second, only while the record is on screen and the player says paused;
-    /// three quiet seconds in a row before it counts as stopped (songs have quiet moments).
-    fn listen(&mut self, ui: &mut Ui, snap: &Snapshot) {
-        if snap.playing || !snap.has_session() {
-            self.sounding = false;
-            self.quiet = 0;
-            return;
+    /// Reset in-progress gestures before drawing a different player or track.
+    /// A browser can reuse the same player ID when a different tab takes over.
+    fn sync_target(&mut self, snap: &Snapshot) {
+        if self.last_target.0 != snap.current {
+            self.vol_drag = false;
+            self.vol_before = 0.6;
         }
-        let Some(audio) = &self.audio else { return };
-        if ui.st.time >= self.listen_at {
-            self.listen_at = ui.st.time + 1.0;
-            let peak = audio.find_app(&snap.source_app).map_or(0.0, |a| audio.app_peak(&a.key));
-            if peak > 0.004 {
-                self.sounding = true;
-                self.quiet = 0;
-            } else {
-                self.quiet += 1;
-                if self.quiet >= 3 {
-                    self.sounding = false;
-                }
-            }
+        let target = (snap.current, snap.track_serial);
+        if self.last_target != target {
+            self.last_target = target;
+            self.seeking = false;
+            self.cover_pending = None;
+            self.cover_double = false;
         }
-        ui.wake_in(1.0);
     }
 
     /// Feeds the meter while the music plays (and lets it settle when it doesn't). True while it moves.
@@ -1154,7 +1140,8 @@ impl MusicPage {
                 None if demo => Some((0.55 + 0.3 * (time * 5.0).sin() as f32, 0.5 + 0.3 * (time * 4.1).cos() as f32)),
                 None => None,
             });
-            self.phase += dt * (2.4 + 6.5 * self.meter.loud); // it goes faster when the music is louder
+            // Keep the visual rhythm independent of coarse browser timestamps and seeks.
+            self.phase += dt * (2.35 + 1.65 * self.meter.loud);
             true
         } else if !self.meter.resting() {
             self.meter.rest(dt);
@@ -1166,8 +1153,8 @@ impl MusicPage {
 
     fn draw_disc(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, r: Rect) {
         let th = cx.th;
-        self.listen(ui, snap);
-        let playing = snap.has_session() && (snap.playing || self.sounding);
+        // A browser-wide audio peak may be a notification or another tab.
+        let playing = snap.has_session() && snap.playing;
         let still = ui.st.reduce_motion;
         let moving = !still && self.spin.step(ui.st.dt, playing);
         let lifted = ui.tween(id("music.arm"), if playing { 0.0 } else { 1.0 }, 0.52, Ease::OutBack(0.17));
@@ -1179,8 +1166,16 @@ impl MusicPage {
         disc::draw(&mut ui.cv, th, r.inset(3.0), &look);
     }
 
-    /// The visualizer in the cover's colours (Neon: yellow to cyan), in the style the closed notch wears.
-    fn draw_visualizer(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, r: Rect) {
+    /// Keep the meter aligned to the song title, with the seek bar at full width.
+    fn draw_visualizer(&mut self, ui: &mut Ui, cx: &mut Cx, snap: &Snapshot, area: Rect) {
+        let r = wave::bounds(area);
+        let resp = ui.interact(id("music.viz"), r);
+        if resp.hovered {
+            ui.cursor(Cursor::Hand);
+        }
+        if resp.clicked {
+            self.next_wave(ui, cx);
+        }
         let th = cx.th;
         let style = logic::wave_key(&cx.settings.music_wave);
         let (a, b) = if let Some([a,b])=self.palette.filter(|_|self.art.is_some()) {
@@ -1197,25 +1192,29 @@ impl MusicPage {
         } else {
             (th.accent, th.accent.mix(th.ink, 0.45))
         };
-        // (the meter was fed by the record this frame; a still visualizer keeps the resting shape)
-        let levels = if cx.settings.animated_visualizer { self.meter.level } else { logic::REST };
-        let phase = if !cx.settings.animated_visualizer||ui.st.reduce_motion {0.} else if snap.has_timeline {self.frame_position.as_secs_f32()*3.2} else {self.phase};
-        let resp = ui.interact(id("music.viz"), r);
+        let motion = cx.settings.animated_visualizer && !ui.st.reduce_motion;
+        let levels = if motion { self.meter.level } else { logic::REST };
+        let phase = if motion { self.phase } else { 0. };
         if resp.hovered {
-            ui.cursor(Cursor::Hand);
+            let (next, live) = logic::wave_next(style, cx.settings.animated_visualizer);
+            ui.tip(&resp, r, &format!("{}  →  {}", t(logic::wave_name(style, cx.settings.animated_visualizer)), t(logic::wave_name(next, live))));
         }
-        ui.tip(&resp, r, &t("Click: the next style"));
-        // One style owns the entire visualizer area, including its click target.
-        wave::draw(&mut ui.cv, r, style, &levels, phase, th.is_neon(), a, b);
-        if resp.clicked {
-            self.next_wave(ui, cx);
-        }
+        let hover = ui.feedback(resp.id, &resp, 0.4);
+        let reveal = ui.tween(id("music.viz.reveal"), 1., 0.19, Ease::OutCubic);
+        let lift = 0.15 * hover;
+        let h = r.h * (0.60 + reveal * 0.40);
+        let visual = rect(r.x, r.cy() - h * 0.5, r.w * (0.91 + reveal * 0.09), h);
+        ui.cv.push_alpha(0.48 + reveal * 0.52);
+        wave::draw(&mut ui.cv, visual, style, &levels, phase, th.is_neon(), a.mix(th.ink, lift), b.mix(th.ink, lift));
+        ui.cv.pop();
     }
 
     pub(crate) fn next_wave(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (key, animated) = logic::wave_next(&cx.settings.music_wave, cx.settings.animated_visualizer);
         cx.settings.music_wave = key.to_string();
         cx.settings.animated_visualizer = animated;
+        ui.tween_restart(id("music.viz.reveal"), 0.);
+        ui.animate();
         cx.cmds.push(Cmd::SettingsChanged);
         pixo_sound::play("Tap");
         self.say(ui, t(logic::wave_name(key, animated)));
@@ -1249,7 +1248,8 @@ impl MusicPage {
             return;
         }
         ui.push_disabled(!can);
-        let slide = slider(ui, th, id("music.progress"), bar, &mut v, &fill, SliderLook::Wave, live);
+        let progress_id = mix(id("music.progress"), snap.track_serial);
+        let slide = slider(ui, th, progress_id, bar, &mut v, &fill, SliderLook::Wave, live);
         ui.pop();
         if !can && slide.hovered {
             ui.cursor(Cursor::Arrow);
@@ -1270,7 +1270,7 @@ impl MusicPage {
             ui.cv.fill_rrect(rect(x - 0.6, bar.cy() - h, 1.2, h * 2.), 0.6, th.ink.a(0.85 * reveal));
             ui.cv.fill_circle(pt(x, bar.cy() - h), 1.75, accent.a(reveal));
         }
-        let tip = Response { id: id("music.progress"), hovered: slide.hovered && can, ..Default::default() };
+        let tip = Response { id: progress_id, hovered: slide.hovered && can, ..Default::default() };
         if inspecting {
             let hint = fmt("Click or drag to move in the song · the wheel steps {0} s", &[&step]);
             ui.tip(&tip, bar, &format!("{} · {hint}", logic::clock(dur.mul_f32(fraction))));
@@ -1311,8 +1311,9 @@ impl MusicPage {
         resp
     }
 
-    fn play_button(ui: &mut Ui, th: &Theme, r: Rect, playing: bool, on: bool) -> bool {
-        let bid = id("music.play");
+    fn play_button(ui: &mut Ui, th: &Theme, r: Rect, snap: &Snapshot, on: bool) -> bool {
+        let bid = mix(id("music.play"), snap.track_serial);
+        let playing = snap.playing;
         ui.push_disabled(!on);
         let resp = ui.interact(bid, r);
         ui.pop();
@@ -1369,8 +1370,9 @@ impl MusicPage {
                 self.vol_before = level;
             }
             let b = rect(row.x - 7.0, cy - 14.0, 28.0, 28.0);
-            let wheel = pixo_kit::wheel_step(ui, id("music.vol.mute"), b);
-            let resp = Self::button(ui, th, id("music.vol.mute"), b, logic::vol_glyph(level), 13.0, soft, &t("Mute this app · the wheel changes its volume"), true);
+            let mute_id = mix(id("music.vol.mute"), id(&app.key));
+            let wheel = pixo_kit::wheel_step(ui, mute_id, b);
+            let resp = Self::button(ui, th, mute_id, b, logic::vol_glyph(level), 13.0, soft, &t("Mute this app · the wheel changes its volume"), true);
             if wheel != 0.0 {
                 self.set_volume(&app, level + if wheel > 0.0 { 0.05 } else { -0.05 });
             }
@@ -1379,13 +1381,14 @@ impl MusicPage {
             }
             let s = rect(b.right() + 2.0, cy - 10.0, 66.0, 20.0);
             let mut v = level;
-            let slide = slider(ui, th, id("music.vol"), s, &mut v, &Paint::Solid(ink), SliderLook::Pill, false);
+            let volume_id = mix(id("music.vol"), id(&app.key));
+            let slide = slider(ui, th, volume_id, s, &mut v, &Paint::Solid(ink), SliderLook::Pill, false);
             if slide.changed {
                 self.set_volume(&app, v);
             }
             self.vol_drag = slide.dragging;
             self.vol_v = v;
-            let tip = Response { id: id("music.vol"), hovered: slide.hovered, ..Default::default() };
+            let tip = Response { id: volume_id, hovered: slide.hovered, ..Default::default() };
             ui.tip(&tip, s, &t("The volume of the app that's playing"));
         } else {
             self.vol_drag = false;
@@ -1398,24 +1401,24 @@ impl MusicPage {
         if shuffle {
             let b = rect(x, cy - 15.0, 30.0, 30.0);
             let on = snap.shuffle == Some(true);
-            if Self::button(ui, th, id("music.shuffle"), b, "\u{E8B1}", 13.0, if on { accent } else { soft }, &t("Shuffle"), true).clicked {
+            if Self::button(ui, th, mix(id("music.shuffle"), snap.track_serial), b, "\u{E8B1}", 13.0, if on { accent } else { soft }, &t("Shuffle"), true).clicked {
                 if let Some(m) = &self.media {
                     m.toggle_shuffle();
                 }
             }
             x += 36.0;
         }
-        if Self::button(ui, th, id("music.prev"), rect(x, cy - 16.0, 32.0, 32.0), "\u{E892}", 14.0, ink, &t("Previous"), has && snap.can_previous).clicked {
+        if Self::button(ui, th, mix(id("music.prev"), snap.track_serial), rect(x, cy - 16.0, 32.0, 32.0), "\u{E892}", 14.0, ink, &t("Previous"), has && snap.can_previous).clicked {
             if let Some(m) = &self.media {
                 m.previous();
             }
         }
         x += 40.0;
-        if Self::play_button(ui, th, rect(x, cy - 17.0, 34.0, 34.0), snap.playing, has) {
+        if Self::play_button(ui, th, rect(x, cy - 17.0, 34.0, 34.0), snap, has) {
             self.toggle_play();
         }
         x += 42.0;
-        if Self::button(ui, th, id("music.next"), rect(x, cy - 16.0, 32.0, 32.0), "\u{E893}", 14.0, ink, &t("Next"), has && snap.can_next).clicked {
+        if Self::button(ui, th, mix(id("music.next"), snap.track_serial), rect(x, cy - 16.0, 32.0, 32.0), "\u{E893}", 14.0, ink, &t("Next"), has && snap.can_next).clicked {
             if let Some(m) = &self.media {
                 m.next();
             }
@@ -1424,7 +1427,7 @@ impl MusicPage {
         if repeat {
             let b = rect(x, cy - 15.0, 30.0, 30.0);
             let on = matches!(snap.repeat, Repeat::All | Repeat::One);
-            let resp = Self::button(ui, th, id("music.repeat"), b, "\u{E8EE}", 13.0, if on { accent } else { soft }, &t("Repeat"), true);
+            let resp = Self::button(ui, th, mix(id("music.repeat"), snap.track_serial), b, "\u{E8EE}", 13.0, if on { accent } else { soft }, &t("Repeat"), true);
             if snap.repeat == Repeat::One {
                 ui.cv.text("1", rect(b.right() - 12.0, b.y + 3.0, 8.0, 10.0), &TextStyle::new(7.5, accent).bold().center());
             }
@@ -1570,6 +1573,7 @@ impl Page for MusicPage {
 
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let snap = self.snapshot();
+        self.sync_target(&snap);
         self.sync_song(&snap, cx.settings);
         self.sync_art(ui, &snap, cx.settings);
         let view = logic::view_of(&cx.settings.music_view, cx.settings.lyrics_online);
@@ -1640,7 +1644,6 @@ impl Page for MusicPage {
         }
         self.shift_jump = true;
         self.view_seen = None;
-        self.listen_at = 0.0;
     }
 
     fn hidden(&mut self) {
@@ -1663,6 +1666,23 @@ impl Drop for MusicPage {
             sys::free_icon(raw);
         }
     }
+}
+
+#[test]
+fn switching_mid_drag_drops_only_the_gestures_whose_target_changed() {
+    let mut page = MusicPage::sample_of(Sample::Mixer);
+    let mut snap = Snapshot { current: Some(7), track_serial: 3, ..Default::default() };
+    page.sync_target(&snap);
+    page.vol_drag = true;
+    page.seeking = true;
+    page.sync_target(&snap);
+    assert!(page.vol_drag && page.seeking);
+    snap.track_serial += 1;
+    page.sync_target(&snap);
+    assert!(page.vol_drag && !page.seeking);
+    snap.current = Some(14);
+    page.sync_target(&snap);
+    assert!(!page.vol_drag);
 }
 
 #[test]

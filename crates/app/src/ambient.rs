@@ -3,6 +3,14 @@ use pixo_core::settings::Particles;
 use pixo_kit::{pages, Theme};
 use pixo_ui::{id, pt, rect, rgb, stop, Color, Ease, Paint, Rect, Stroke, TextStyle, Ui};
 
+mod circuit;
+use circuit::circuit;
+
+pub(super) fn page_ink(th: &Theme, page: usize) -> Option<Color> {
+    if !th.is_neon() { return None; }
+    circuit(page).map(|signal| th.pills.unwrap_or(signal.ink))
+}
+
 fn palette(th: &Theme) -> Option<(Color, Color, usize)> {
     Some(match th.key {
         "original" => (th.signature, rgb(0xd2deff), 22),
@@ -186,7 +194,12 @@ pub fn draw(
             };
         }
         let gain = f32::from(options.brightness.min(150)) / 100.;
-        for ((x, y, rx, ry, opacity), color) in lights.into_iter().zip([a, b]) {
+        // Reuse the existing two lamps. Let a little of the page's signal
+        // colour fall on the lower corner, keeping custom light colours intact.
+        let lamp = if light == "Still" && options.colors == "Theme" {
+            page_ink(th, page).map_or(a, |ink| a.mix(ink, 0.38))
+        } else { a };
+        for ((x, y, rx, ry, opacity), color) in lights.into_iter().zip([lamp, b]) {
             ui.cv.fill_ellipse(
                 pt(r.x + r.w * x, r.y + r.h * y),
                 r.w * rx,
@@ -391,6 +404,10 @@ fn split_strength(progress: f32, reduced: bool) -> f32 {
 }
 
 pub(super) fn neon_header(ui: &mut Ui, th: &Theme, bar: Rect, progress: f32) {
+    page_header(ui, th, bar, progress, pages::HOME);
+}
+
+pub(super) fn page_header(ui: &mut Ui, th: &Theme, bar: Rect, progress: f32, page: usize) {
     if !th.is_neon() || bar.w < 120. { return; }
     let split = split_strength(progress, ui.st.reduce_motion);
     let y = bar.bottom() - 3.5;
@@ -403,9 +420,19 @@ pub(super) fn neon_header(ui: &mut Ui, th: &Theme, bar: Rect, progress: f32) {
         ui.cv.line(at(2., -3.), at(17., -3.), tint.a(0.58), &fine);
         ui.cv.line(at(17., -3.), at(20., 0.), tint.a(0.48), &fine);
         ui.cv.line(at(20., 0.), at(length, 0.), tint.a(0.28), &fine);
-        for (d, opacity) in [(4., 0.63), (8., 0.37), (12., 0.20)] {
-            ui.cv.line(at(length + d, 1.), at(length + d + 2., -2.),
-                th.accent.a(opacity), &Stroke::new(1.7));
+        if let Some(signal) = circuit(page).filter(|_| dir > 0. && bar.w > 260.) {
+            let ink = th.pills.unwrap_or(signal.ink).mix(th.ink, 0.12);
+            ui.cv.stroke_path(signal.path, at(length, 0.), 1., ink.a(0.67), &fine);
+            ui.cv.fill_rect(rect(x + length + 28., y - 1.5, 3., 3.), ink.a(0.68));
+            if split > 0.001 {
+                ui.cv.line(at(length - 38. + 36. * split, 0.), at(length - 30. + 36. * split, 0.),
+                    ink.a(0.86 * split), &Stroke::new(1.6));
+            }
+        } else {
+            for (d, opacity) in [(4., 0.63), (8., 0.37), (12., 0.20)] {
+                ui.cv.line(at(length + d, 1.), at(length + d + 2., -2.),
+                    th.accent.a(opacity), &Stroke::new(1.7));
+            }
         }
         if split > 0.001 {
             let dx = 5. * split;

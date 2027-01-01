@@ -117,9 +117,11 @@ mod tests {
     fn the_table_is_sorted_and_whole() {
         let t = table::TABLE;
         assert!(t.windows(2).all(|w| w[0].key() < w[1].key()), "sorted, no key twice");
-        assert_eq!(t.len(), 2205);
-        assert_eq!(t.iter().filter(|r| !r.translation(true).is_empty()).count(), 2202);
-        assert_eq!(t.iter().filter(|r| !r.translation(false).is_empty()).count(), 2203);
+        assert_eq!(t.len(), 2220);
+        assert_eq!(t.iter().filter(|r| !r.translation(true).is_empty()).count(), 2217);
+        assert_eq!(t.iter().filter(|r| !r.translation(false).is_empty()).count(), 2218);
+        assert_eq!(find(FR, "Open chat"), Some("Ouvrir le chat"));
+        assert_eq!(find(AR, "Open chat"), Some("فتح الدردشة"));
         let hint = "Show Caps Lock, Wi-Fi and power changes";
         assert!(find(FR, hint).unwrap().contains("Verr. Maj"));
         assert!(find(AR, hint).unwrap().contains("Caps Lock"));

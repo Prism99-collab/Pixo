@@ -269,6 +269,7 @@ impl TerminalPage {
             },
             1.,
         );
+        pixo_kit::signal_marks(ui, th, r, if ui.st.focus == input { 1. } else { 0.48 });
         ui.cv.text(
             ">",
             rect(r.x + 10., r.y, 14., r.h),

@@ -11,10 +11,11 @@ mod shortcuts;
 mod diagnostics;
 mod style;
 mod providers;
+mod profiles;
 pub(crate) use providers::KeyField;
 #[cfg(test)]
 mod tests;
-use pixo_core::{loc::t, settings::Settings};
+use pixo_core::{loc::{t, tr}, settings::Settings};
 use pixo_kit::{
     capsule, field, fill_shape, pages, row_button, switch, theme, Menu, MenuItem, Theme, Tone,
 };
@@ -25,9 +26,10 @@ const MUSIC_PAGE: usize = 17;
 const FPS_PAGE: usize = 18;
 const CLOCKS_PAGE: usize = 19;
 const FACE_PAGE: usize = 22;
-const SIDEBAR: [usize; 17] = [0, 1, 2, 4, 21, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+const PROFILES_PAGE: usize = 23;
+const SIDEBAR: [usize; 18] = [0, 1, PROFILES_PAGE, 2, 4, 21, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const LOOK_PAGES: [usize; 7] = [2, IDLE_PAGE, FACE_PAGE, 3, CLOCKS_PAGE, MUSIC_PAGE, FPS_PAGE];
-const SECTIONS: [(&str, &str, &str); 23] = [
+const SECTIONS: [(&str, &str, &str); 24] = [
     ("General", "\u{E713}", "Language, startup and power"),
     (
         "Updates",
@@ -63,6 +65,7 @@ const SECTIONS: [(&str, &str, &str); 23] = [
     ("Idle", "", "Collapsed display"),
     ("Audio", "\u{E9E9}", "Equalizer, pitch and speaker routing"),
     ("Face", "", "Personality, outfit and reactions"),
+    ("Profiles", "\u{E77B}", "Swipe left or use the pencil to edit a profile."),
 ];
 
 #[derive(Default)]
@@ -86,6 +89,8 @@ pub(super) struct Panel {
     reorder: reorder::Preview,
     reset: bool,
     diagnostics: diagnostics::Diagnostics,
+    profiles: profiles::Gallery,
+    bound_profile: Option<pixo_core::profiles::Profile>,
 }
 #[test]
 fn overlay_shortcut_targets_appearance_and_can_return_to_behaviour() {
@@ -110,12 +115,36 @@ fn section(name: &str) -> usize {
         })
 }
 impl Panel {
+    pub(super) fn edit_profile(&mut self, profile: &pixo_core::profiles::Profile) {
+        self.profiles.request(profile);
+    }
+    // The quick bar can switch profiles while this window stays open. The
+    // previous profile's drafts and replacement prompt must not follow it.
+    fn sync_profile(&mut self, ui: &mut Ui, s: &Settings) {
+        let active = &s.profiles.items()[s.profiles.active()];
+        if let Some(previous) = &self.bound_profile {
+            if previous.same_snapshot(active) { return; }
+            self.profiles.cancel();
+            self.menu = Default::default();
+            self.overlay_colors = Default::default();
+            self.shortcuts = Default::default();
+            self.reorder = Default::default();
+            self.order_open = false;
+            self.reset = false;
+            self.volume_tracks.clear();
+            ui.set_focus(0);
+            ui.st.active = 0;
+        }
+        self.bound_profile = Some(active.clone());
+    }
+
     pub fn select(&mut self, name: &str) {
         self.page = section(name);
         self.reveal_section = true;
         self.order_open=false;
         self.reorder=Default::default();
         self.diagnostics = Default::default();
+        self.profiles = Default::default();
         self.face_demo = Default::default();
         self.filter.clear();
         self.volume_tracks.clear();
@@ -124,23 +153,30 @@ impl Panel {
         self.shortcuts = Default::default();
     }
     pub fn draw(&mut self, ui: &mut Ui, s: &mut Settings, w: f32, h: f32, taken: bool) -> bool {
+        self.sync_profile(ui, s);
         let th = &Theme::from_settings(s, pixo_core::time::local_now().hour);
         let r = rect(0., 0., w, h);
         let compact = w < 660.;
         let rail = if compact { 62. } else { 204. };
         style::background(ui, th, r, rail);
-        let nav = rect(8., 60., rail - 16., (h - 70.).max(1.));
+        // Fit the last section on a standard window. On short windows keep
+        // comfortable hit areas and let the rail scroll with the selection.
+        let available = (h - 70.).max(1.);
+        let slots = (available / 34.).floor().clamp(1., SIDEBAR.len() as f32);
+        let step = (available / slots).floor().clamp(34., 36.);
+        let nav = rect(8., 60., rail - 16., available.min(slots * step));
         let nav_key = id("prefs.nav");
         self.menu.capture_wheel(ui);
         let current = if LOOK_PAGES.contains(&self.page) { 2 } else { self.page };
         let active = SIDEBAR.iter().position(|&i| i == current).unwrap_or(0);
         let sc = ui.st.scroll(nav_key);
         if std::mem::take(&mut self.reveal_section) || sc.viewport != nav.h {
-            let top = active as f32 * 36.;
-            sc.content = SIDEBAR.len() as f32 * 36.;
+            let top = active as f32 * step;
+            sc.content = SIDEBAR.len() as f32 * step;
             sc.viewport = nav.h;
             let max = sc.max();
-            sc.jump(sc.target.clamp((top + 36. - nav.h).clamp(0., top), top).min(max));
+            let aligned = (sc.target / step).round() * step;
+            sc.jump(aligned.clamp((top + step - nav.h).clamp(0., top), top).min(max));
         }
         if !self.menu.is_open() {
             if let Some(next) = pixo_kit::wheel_selection(ui, nav_key, rect(0., nav.y, rail, nav.h), SIDEBAR.len(), active) {
@@ -149,22 +185,27 @@ impl Panel {
                 ui.set_focus(0);
                 ui.st.scroll(id("prefs.body")).jump(0.);
                 let sc = ui.st.scroll(nav_key);
-                let top = next as f32 * 36.;
-                sc.target = sc.target.clamp((top + 36. - nav.h).max(0.).min(top), top);
+                let top = next as f32 * step;
+                sc.target = sc.target.clamp((top + step - nav.h).max(0.).min(top), top);
             }
         }
         ui.scroll_begin(nav_key, nav);
         let mut nav_y = nav.y;
+        // Use one selection snapshot for the entire pass. Clicking a later
+        // section used to paint both rows selected for a frame.
+        let selected = if LOOK_PAGES.contains(&self.page) { 2 } else { self.page };
+        let browsing = self.filter.trim().is_empty();
         for i in SIDEBAR {
             let (name, icon, _) = SECTIONS[i];
-            let b = rect(nav.x, nav_y, nav.w - 4., 33.);
-            nav_y += 36.;
-            let on = self.filter.trim().is_empty() && (self.page == i || i == 2 && LOOK_PAGES.contains(&self.page));
-            if on {
+            let b = rect(nav.x, nav_y, nav.w - 4., step - 3.);
+            nav_y += step;
+            let on = browsing && selected == i;
+            let level = ui.fade(mix(id("prefs.nav.current"), i as u64), on, 0.125);
+            if level > 0.001 {
                 let tint = th.pills.unwrap_or(th.accent).mix(th.ink, 0.18);
-                fill_shape(ui, th, b, 7., tint.a(0.14));
-                ui.cv
-                    .fill_rrect(rect(b.x + 1., b.y + 7., 3., 19.), 1.5, th.accent);
+                fill_shape(ui, th, b.inset_xy(3. * (1. - level), 0.), 7., tint.a(0.15 * level));
+                let h = 5. + 14. * level;
+                ui.cv.fill_rrect(rect(b.x + 1., b.cy() - h * 0.5, 3., h), 1.5, th.accent.a(level));
             }
             let item = row_button(ui, th, mix(nav_key, i as u64), b);
             if compact { ui.tip(&item, b, &t(name)); }
@@ -172,16 +213,17 @@ impl Panel {
                 self.select(name);
                 ui.set_focus(0);
                 ui.st.scroll(id("prefs.body")).jump(0.);
+                ui.animate();
             }
             ui.cv.text(
                 icon,
                 rect(b.x + 5., b.y, 32., b.h),
-                &TextStyle::icon(14., if on { th.accent.mix(th.ink, 0.25) } else { th.dim }),
+                &TextStyle::icon(14., th.dim.mix(th.accent.mix(th.ink, 0.25), level)),
             );
             if !compact {
                 let label = if on { th.text(13.).semibold() } else { th.text(13.) };
                 ui.cv.text(
-                    &t(name),
+                    tr(name),
                     rect(b.x + 40., b.y, b.w - 44., b.h),
                     &label.middle().trim(),
                 );
@@ -205,20 +247,25 @@ impl Panel {
         }
         let search = id("prefs.find");
         if ui.take_key(70, true, false) {
+            self.menu.close();
             ui.set_focus(search);
         }
         if !self.menu.is_open() && ui.take_key(27, false, false) {
+            self.profiles.cancel();
             if !self.filter.is_empty() {
                 self.volume_tracks.clear();
                 ui.st.scroll(id("prefs.body")).jump(0.);
+                ui.animate();
             }
             self.filter.clear();
             ui.set_focus(0);
         }
         let bar = rect(x, 16., (width - 200.).clamp(80.,424.), 34.);
         if field(ui, th, search, bar, &mut self.filter, &t("Find a setting")).changed {
+            self.profiles.cancel();
             self.volume_tracks.clear();
             ui.st.scroll(id("prefs.body")).jump(0.);
+            ui.animate();
         }
         if self.filter.is_empty() && !ui.has_focus(search) && bar.w >= 250. {
             let key = rect(bar.right() - 62., bar.y + 6., 54., 22.);
@@ -240,9 +287,11 @@ impl Panel {
             ui.set_focus(search);
             self.volume_tracks.clear();
             ui.st.scroll(id("prefs.body")).jump(0.);
+            ui.animate();
         }
-        let undone = self.edits.header(ui, th, s, w-28., self.menu.is_open());
+        let (undone, mut save) = self.edits.header(ui, th, s, w-28., self.menu.is_open());
         if undone {
+            self.profiles.cancel();
             self.overlay_colors=Default::default();
             self.shortcuts=Default::default();
         }
@@ -312,6 +361,9 @@ impl Panel {
             scroll.jump(scroll.y);
             std::mem::take(&mut ui.input.wheel)
         } else { 0. };
+        if self.page == PROFILES_PAGE && query.is_empty() {
+            self.profiles.prepare(ui, s, viewport.h);
+        }
         ui.scroll_begin(body, viewport);
         if adjust { ui.input.wheel = wheel; }
         let mut form = Form {
@@ -337,10 +389,20 @@ impl Panel {
             form.replies(s);
         }
         form.shortcuts(s, &mut self.shortcuts, self.page_conflicts, self.desk_conflicts);
+        let mut open_profiles = false;
         if !query.is_empty() {
+            if form.visible(PROFILES_PAGE, "Save a profile")
+                && form.action("Profiles", "Layout, colors, sounds and timing", "Open profiles")
+            {
+                form.ui.st.scroll(id("prefs.body")).jump(0.);
+                form.ui.set_focus(0);
+                form.ui.animate();
+                open_profiles = true;
+            }
             form.pages(s);
         } else {
             match self.page {
+                PROFILES_PAGE => self.profiles.draw(&mut form, s, &mut save),
                 1 => {
                     if form.action("Installed version", env!("CARGO_PKG_VERSION"), "Check now") {
                         pixo_page_settings::request_update();
@@ -386,6 +448,9 @@ impl Panel {
         }
         let height = form.y - viewport.y;
         let changed = form.changed;
+        if open_profiles {
+            self.select("Profiles");
+        }
         if height < 1. {
             ui.cv.text(
                 &t("No matching settings"),
@@ -406,6 +471,7 @@ impl Panel {
         } else {
             self.edits.end(ui,s,changed);
         }
+        if save { self.edits.save(ui, s); }
         if changed || undone {ui.animate();}
         changed || undone
     }
@@ -445,14 +511,34 @@ struct Form<'a, 'b, 'g> {
     y: f32,
     changed: bool,
 }
+
+/// Queries are normalized once per frame. Avoid constructing and lowercasing
+/// a combined label for every setting while the results scroll or animate.
+fn matches_setting(query: &str, page: usize, label: &str) -> bool {
+    let parent = if LOOK_PAGES.contains(&page) { "Appearance" } else { "" };
+    let section = SECTIONS[page].0;
+    let fields = [parent, section, label];
+    query.split_whitespace().all(|word| {
+        let contains = |text: &str| {
+            if word.is_ascii() {
+                text.as_bytes().windows(word.len()).any(|part| part.eq_ignore_ascii_case(word.as_bytes()))
+            } else {
+                !text.is_ascii() && text.to_lowercase().contains(word)
+            }
+        };
+        fields.iter().any(|&field| {
+            let translated = tr(field);
+            contains(field) || (translated != field && contains(translated))
+        })
+    })
+}
+
 impl Form<'_, '_, '_> {
     fn visible(&self, page: usize, label: &str) -> bool {
         if self.query.is_empty() {
             return self.page == page;
         }
-        let parent = if LOOK_PAGES.contains(&page) { t("Appearance") } else { String::new() };
-        let all = format!("{parent} {} {} {} {}", SECTIONS[page].0, t(SECTIONS[page].0), label, t(label)).to_lowercase();
-        self.query.split_whitespace().all(|q| all.contains(q))
+        matches_setting(self.query, page, label)
     }
     fn next(&mut self) -> Rect {
         self.row(50.)
@@ -460,8 +546,19 @@ impl Form<'_, '_, '_> {
     fn row(&mut self, height: f32) -> Rect {
         let b = rect(self.area.x, self.y, self.area.w - 10., height);
         self.y += height + 2.;
-        if self.ui.contains_mouse(b) {
-            pixo_kit::faded_surface(self.ui, b, self.th.ink, 0.055, false);
+        if !self.ui.visible(b) {
+            return b;
+        }
+        // Let controls own input. A second hit target here would steal slider
+        // drags or light up the row through an open drop-down.
+        let key = mix(mix(id("prefs.row"), self.page as u64), (b.y - self.area.y).to_bits() as u64);
+        let hover = pixo_ui::Response {
+            hovered: !self.menu.is_open() && self.ui.contains_mouse(b) && !self.ui.input.touch,
+            ..Default::default()
+        };
+        let level = self.ui.feedback(key, &hover, 1.);
+        if level > 0.01 {
+            pixo_kit::faded_surface(self.ui, b, self.th.ink, 0.055 * level, false);
         }
         self.ui.cv.fill_rect(
             rect(b.x + 12., b.bottom() + 0.5, b.w - 24., 1.),
@@ -470,24 +567,29 @@ impl Form<'_, '_, '_> {
         b
     }
     fn label(&mut self, b: Rect, name: &str, sub: &str, space: f32) {
+        if !self.ui.visible(b) { return; }
         let w = b.w - 32. - space;
-        let top = if sub.is_empty() { b.cy() - 11. } else { b.y + 5. };
-        let title = t(name);
-        let detail = t(sub);
+        let title = tr(name);
+        let detail = tr(sub);
         let title_st = self.th.text(13.).middle().trim();
         let detail_st = self.th.text_dim(11.).middle().trim();
         let label = rect(b.x + 16., b.y, w, b.h);
-        self.ui.cv.text(&title, rect(label.x, top, w, 22.), &title_st);
-        if !detail.is_empty() {
-            self.ui.cv.text(&detail, rect(label.x, b.y + 26., w, 18.), &detail_st);
+        let overflow = !detail.is_empty() && self.ui.cv.measure(detail, &detail_st, f32::INFINITY).w > w;
+        let wrap = overflow && b.h >= 50.;
+        let top = if sub.is_empty() { b.cy() - 11. } else if wrap { b.y } else { b.y + 5. };
+        self.ui.cv.text(title, rect(label.x, top, w, 22.), &title_st);
+        if wrap {
+            self.ui.cv.text(detail, rect(label.x, b.y + 21., w, 27.),
+                &detail_st.line_height(13.).wrap().max_lines(2));
+        } else if !detail.is_empty() {
+            self.ui.cv.text(detail, rect(label.x, b.y + 26., w, 18.), &detail_st);
         }
         // Do not register another button over a clickable row.
         if self.ui.contains_mouse(label)
-            && (self.ui.cv.measure(&title, &title_st, f32::INFINITY).w > w
-                || self.ui.cv.measure(&detail, &detail_st, f32::INFINITY).w > w)
+            && (self.ui.cv.measure(title, &title_st, f32::INFINITY).w > w || overflow)
         {
             let hover = pixo_ui::Response { id: mix(id("prefs.label"), id(name)), hovered: true, ..Default::default() };
-            let full = if detail.is_empty() { title } else { format!("{title}\n{detail}") };
+            let full = if detail.is_empty() { title.to_owned() } else { format!("{title}\n{detail}") };
             self.ui.tip(&hover, label, &full);
         }
     }

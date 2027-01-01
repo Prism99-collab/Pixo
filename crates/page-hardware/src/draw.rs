@@ -10,6 +10,9 @@ use crate::fmt::Level;
 use pixo_hw::monitor::CHART_MS;
 use std::collections::VecDeque;
 
+pub(super) mod inspect;
+use inspect::Pick;
+
 /// Two extrema per 2.5 s bucket keep short spikes visible without building
 /// thousands of Béziers on every frame. Keep the two live samples untouched.
 const BUCKET_MS: u64 = 2500;
@@ -219,13 +222,16 @@ pub struct Trace<'a> {
 
 /// Project only the visible interval plus one sample to the left. Collapse flat
 /// spans into their two endpoints without rounding or dropping brief spikes.
-fn project(t: &Trace, area: Rect, end: Reading, p: &mut [Point; SPAN]) -> usize {
+fn project(t: &Trace, area: Rect, end: Reading, p: &mut [Point; SPAN], cursor: Option<f32>) -> (usize, Option<Pick>) {
     let step = t.data.previous.map_or(0, |prev| end.ms.saturating_sub(prev.ms));
     let slide = t.glide * step as f32;
     let window = t.window_ms.map(|v| v as f32).unwrap_or_else(||
         (end.ms.saturating_sub(t.data.first_ms) as f32 - slide).clamp(60_000., CHART_MS as f32));
     let dx = area.w / window;
     let dy = area.h / t.top.max(0.0001);
+    let cursor = cursor.map(|x| x.clamp(area.x, area.right()));
+    let mut selected = None;
+    let mut closest = f32::INFINITY;
     let mut n = 0;
     for sample in t.data.points() {
         let age = end.ms.saturating_sub(sample.ms) as f32 - slide;
@@ -234,11 +240,27 @@ fn project(t: &Trace, area: Rect, end: Reading, p: &mut [Point; SPAN]) -> usize 
         // interpolation as the digits. It used to slide outside the clip.
         let v = if age <= 0. { t.data.display(end.value, t.glide) } else { sample.value };
         let next = pt(area.right() - age.max(0.) * dx, area.bottom() - (v * dy).clamp(0., area.h));
+        // Select measured points before flat runs are collapsed. Never inspect
+        // the off-screen anchor or extrapolate into a new chart's empty past.
+        if let Some(x) = cursor {
+            let distance = (x - next.x).abs();
+            if age <= window && distance <= closest {
+                let color = t.thresholds.map_or(t.color, |(warm, hot)| severity(t.color, v, warm, hot));
+                selected = Some(Pick { at: next, value: Some(v), age_ms: end.ms.saturating_sub(sample.ms), color });
+                closest = distance;
+            }
+        }
         if n >= 2 && p[n-2].y == next.y && p[n-1].y == next.y { n -= 1; }
         p[n] = next;
         n += 1;
     }
-    n
+    if let Some(x) = cursor.filter(|x| x + 3. < p[0].x) {
+        selected = Some(Pick {
+            at: pt(x, area.cy()), value: None,
+            age_ms: ((area.right() - x) / dx + slide).round() as u64, color: t.color,
+        });
+    }
+    (n, selected)
 }
 
 pub fn marker(ui: &mut Ui, at: Point, ink: Color, radius: f32) {
@@ -248,7 +270,7 @@ pub fn marker(ui: &mut Ui, at: Point, ink: Color, radius: f32) {
 
 /// Fill and stroke the same Direct2D geometry. Put the three closing edges
 /// outside the clip so only the reading curve is outlined.
-pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
+pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) -> Option<Pick> {
     let area = plot_area(r);
     let top = t.top.max(0.0001);
     let y_of = |v: f32| area.bottom() - area.h * (v / top).clamp(0., 1.);
@@ -257,9 +279,10 @@ pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
         ui.cv.line(pt(area.x, y), pt(area.right(), y), t.color.mix(Color::WHITE, 0.35).a(0.47),
             &Stroke::new(1.).dash(&[2., 3.], 0.));
     }
-    let Some(end) = t.data.latest else { return };
+    let end = t.data.latest?;
     let mut p = [pt(0., 0.); SPAN];
-    let n = project(t, area, end, &mut p);
+    let cursor = (ui.input.mouse_in && ui.contains_mouse(r)).then(|| ui.mouse().x);
+    let (n, selected) = project(t, area, end, &mut p, cursor);
     let last = p[n-1];
     let tint = t.thresholds.map_or(t.color, |(warm, hot)| severity(t.color, t.data.display(end.value, t.glide), warm, hot));
     if n > 1 && last.x > p[0].x {
@@ -310,6 +333,7 @@ pub fn trace(ui: &mut Ui, r: Rect, t: &Trace) {
         ui.pop();
     }
     marker(ui, last, tint, if r.h < 32. || t.dashed { 1.65 } else { 2.2 });
+    selected
 }
 
 /// A thin scale that fills to `v` (0..1), with a mark at `limit`. `None`: the track alone.
@@ -376,7 +400,7 @@ mod tests {
         for glide in [1., 0.8, 0.5, 0.1, 0.] {
             let t = Trace { data:&s, top:100., color:Color::WHITE, fill:true, limit:None,
                 glide, window_ms:None, thresholds:None, dashed:false };
-            let n = project(&t, area, s.latest.unwrap(), &mut points);
+            let (n, _) = project(&t, area, s.latest.unwrap(), &mut points, None);
             let tip = points[n-1];
             assert_eq!(tip.x, area.right());
             assert!((tip.y - (area.bottom() - area.h * s.display(100., glide) / 100.)).abs() < 0.001);
@@ -393,7 +417,7 @@ mod tests {
         for expected in [2, 5] {
             let t = Trace { data:&s, top:100., color:Color::WHITE, fill:true, limit:None,
                 glide:0., window_ms:None, thresholds:None, dashed:false };
-            let n = project(&t, area, s.latest.unwrap(), &mut points);
+            let (n, _) = project(&t, area, s.latest.unwrap(), &mut points, None);
             assert_eq!(n, expected);
             assert!(points[0].x <= 0.001);
             assert_eq!(points[n-1], pt(100.,95.));
@@ -461,5 +485,49 @@ mod tests {
         assert!(s.top(0.) < peak && s.top(0.) > 1.15);
         assert_eq!(s.top(500.), 500.);
         assert!(s.still());
+    }
+}
+
+#[cfg(test)]
+mod inspection_tests {
+    use super::*;
+
+    #[test]
+    fn no_reading_is_invented_before_the_first_sample() {
+        let mut s = Series::default();
+        s.push_at(10_000, 18.);
+        s.push_at(10_400, 42.);
+        let t = Trace { data: &s, top: 100., color: Color::WHITE, fill: true, limit: None,
+            glide: 0.5, window_ms: Some(30_000), thresholds: None, dashed: false };
+        let mut p = [Point::default(); SPAN];
+        let area = rect(10., 20., 300., 100.);
+        let pick = project(&t, area, s.latest.unwrap(), &mut p, Some(area.x)).1.unwrap();
+        assert!(pick.value.is_none());
+        let pick = project(&t, area, s.latest.unwrap(), &mut p, Some(area.right())).1.unwrap();
+        assert_eq!(pick.value, Some(30.));
+        assert_eq!(pick.at, pt(area.right(), 90.));
+        assert_eq!(pick.age_ms, 0);
+    }
+
+    #[test]
+    fn inspect_retained_points_across_flat_spans_and_zoomed_spikes() {
+        let mut s = Series::default();
+        for i in 0..=1200 { s.push_at(i * 250, if i == 1176 { 99. } else { 7. }); }
+        let area = rect(0., 0., 300., 100.);
+        let mut p = [Point::default(); SPAN];
+        for window in [30_000, 60_000, 300_000] {
+            let trace = Trace { data: &s, top: 100., color: Color::WHITE, fill: true, limit: None,
+                glide: 0., window_ms: Some(window), thresholds: Some((75., 90.)), dashed: false };
+            let x = area.right() - 6_000. * area.w / window as f32;
+            let (count, pick) = project(&trace, area, s.latest.unwrap(), &mut p, Some(x));
+            let pick = pick.unwrap();
+            assert!(count < 10);
+            assert_eq!(pick.age_ms, 6_000);
+            assert_eq!(pick.value, Some(99.));
+            assert_eq!(pick.at.y, 1.);
+            let mid = project(&trace, area, s.latest.unwrap(), &mut p, Some(area.cx())).1.unwrap();
+            assert_eq!(mid.age_ms, window / 2);
+            assert_eq!(mid.value, Some(7.));
+        }
     }
 }

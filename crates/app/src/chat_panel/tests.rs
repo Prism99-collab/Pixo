@@ -46,7 +46,7 @@ fn choosing_discord_by_mouse_keeps_the_draft_for_review() {
 }
 
 #[test]
-fn ask_ai_overview_tab_opens_full_chat_with_the_unsent_draft() {
+fn ask_ai_overview_keyboard_and_pointer_open_full_chat_without_sending() {
     use crate::search_page::SearchPage;
     use pixo_kit::Page;
     pixo_ui::win::init_com();
@@ -54,6 +54,7 @@ fn ask_ai_overview_tab_opens_full_chat_with_the_unsent_draft() {
     let surface = gfx.offscreen(440, 268, 1.).unwrap();
     let mut s = pixo_core::settings::Settings::default();
     s.ai_chat = true;
+    s.ai_history = false;
     s.search_page_ai = true;
     s.search_page_notes = false;
     let th = Theme::for_key("mono", 16);
@@ -64,17 +65,32 @@ fn ask_ai_overview_tab_opens_full_chat_with_the_unsent_draft() {
         cmds: &mut Vec::new(),
         current: true,
     };
-    for draft in ["", "don't send this draft"] {
+    // Keyboard Tab, the Open chat label and arrow, and the clickable Tab key.
+    for (draft, x) in [
+        ("", None),
+        ("don't send this draft", None),
+        ("", Some(336.)),
+        ("", Some(402.)),
+        ("keep this draft", Some(287.)),
+    ] {
         let mut page = SearchPage::default();
         page.shown(&mut cx);
         let mut st = UiState::default();
         let mut input = Input::default();
         input.focused = true;
-        for frame in 0..4 {
+        if let Some(x) = x {
+            input.mouse_in = true;
+            input.mouse = pixo_ui::pt(x, 58.);
+        }
+        for frame in 0..5 {
             if frame == 1 {
                 input.text.push_str(draft);
             }
-            if frame == 2 {
+            if x.is_some() {
+                input.down[0] = frame == 2;
+                input.pressed[0] = frame == 2;
+                input.released[0] = frame == 3;
+            } else if frame == 3 {
                 input.keys.push(KeyPress {
                     vk: pixo_ui::vk::TAB,
                     ctrl: false,
@@ -86,8 +102,10 @@ fn ask_ai_overview_tab_opens_full_chat_with_the_unsent_draft() {
             let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut st, frame as f64);
             page.draw(&mut ui, &mut cx, rect(0., 0., 440., 268.));
             surface.end(&gfx, ui.end()).unwrap();
-            assert_eq!(page.full_chat(), frame >= 2);
-            assert_eq!(st.focus, id("chat.prompt"));
+            assert_eq!(page.full_chat(), frame >= 3, "frame {frame}, x {x:?}");
+            if x.is_none() || frame == 4 {
+                assert_eq!(st.focus, id("chat.prompt"));
+            }
             assert!(page.chat.borrow().pending.is_none());
             if frame > 0 {
                 assert_eq!(page.chat.borrow().prompt, draft);

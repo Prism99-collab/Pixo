@@ -95,7 +95,7 @@ fn empty_flow_actions_route_to_real_views() {
     let off = gfx.offscreen(440, 218, 1.).unwrap();
     for (tab, row, expected) in [
         (0, 0, 2),
-        (1, 0, 3),
+        (1, 0, 1),
         (2, 0, 2),
         (3, 0, 1),
         (3, 1, 3),
@@ -120,11 +120,14 @@ fn empty_flow_actions_route_to_real_views() {
             });
             pixo_ui::pt(308., 185.)
         } else if tab == 0 {
-            pixo_ui::pt(285., 130.)
+            pixo_ui::pt(260., 130.)
+        } else if tab == 2 {
+            pixo_ui::pt(407., 28.)
+        } else if row == 1 {
+            pixo_ui::pt(370., 28.)
         } else {
-            // Empty states place actions side by side, with three columns in Chats and Inbox.
-            let x = if tab == 1 || tab == 3 { 153. + 109. * row as f32 } else { 179. };
-            pixo_ui::pt(x, 175.)
+            // Empty Chats only shows Pixo. Alerts provides compact icon actions.
+            pixo_ui::pt(239., 175.)
         };
         let mut st = pixo_ui::UiState::default();
         for i in 0..if row == 2 {6} else {3} {
@@ -270,6 +273,25 @@ fn resume_and_unread_filter_mark_only_the_opened_conversation() {
     click(&mut page, 40., 38.);
     click(&mut page, 155., 147.);
     assert_eq!((page.tab, page.project), (2, Some(0)));
+
+    // A direct click and the overflow menu both preserve the exact record.
+    // Preview mode never launches an external process.
+    click(&mut page, 40., 181.);
+    assert_eq!(page.tab, 3);
+    click(&mut page, 157., 112.);
+    assert_eq!(page.detail.as_deref(), Some("demo-14"));
+    click(&mut page, 112., 28.);
+    click(&mut page, 408., 160.);
+    assert_eq!(page.detail.as_deref(), Some("demo-45"));
+    click(&mut page, 407., 28.);
+    assert!(matches!(&page.manage, Some(Manage::Inbox(entries))
+        if entries.len() == 1 && entries[0].id == "demo-45"));
+    click(&mut page, 174., 178.);
+    assert!(page.manage.is_none());
+    assert_eq!(page.detail.as_deref(), Some("demo-45"));
+    click(&mut page, 112., 28.);
+    click(&mut page, 407., 28.);
+    assert!(matches!(&page.manage, Some(Manage::Inbox(entries)) if entries.len() == 3));
 }
 
 #[test]

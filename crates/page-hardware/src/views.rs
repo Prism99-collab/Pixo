@@ -5,7 +5,7 @@ use pixo_hw::{Battery, DriveKind, Gpu};
 use pixo_kit::{capsule, capsule_width, Cmd, Cx, Theme, Tone};
 use pixo_ui::{id, mix, pt, rect, Color, Cursor, Rect, Ui};
 
-use crate::draw::{fact, grid, meter, pal, readout, severity, trace, well, Pal, Series, Trace};
+use crate::draw::{fact, grid, inspect, meter, pal, readout, severity, trace, well, Pal, Series, Trace};
 use crate::fmt::{self, heat_level, load_level, Level, DASH};
 use crate::{head, HardwarePage, View};
 
@@ -19,9 +19,17 @@ fn fahrenheit(cx: &Cx) -> bool {
 }
 
 /// A chart on its plate: one filled trace.
-fn chart(ui: &mut Ui, th: &Theme, r: Rect, s: &Series, top: f32, color: Color, limit: Option<f32>, glide: f32) {
+fn chart(ui: &mut Ui, th: &Theme, r: Rect, s: &Series, footer: Option<Rect>, color: Color, limit: Option<f32>, glide: f32) -> bool {
     grid(ui, th, r, color);
-    trace(ui, r, &Trace { data: s, top, color, fill: true, limit, glide, window_ms: None, thresholds: Some((75.,90.)), dashed: false });
+    let pick = trace(ui, r, &Trace { data: s, top: 100., color, fill: true, limit, glide, window_ms: None, thresholds: Some((75.,90.)), dashed: false });
+    let Some(pick) = pick else { return false };
+    let value = pick.value.map_or_else(|| DASH.into(), |v| format!("{v:.1}%"));
+    if let Some(row) = footer {
+        pick.footer(ui, th, r, row, &value);
+    } else {
+        pick.bubble(ui, th, r, &value);
+    }
+    true
 }
 
 fn component_palette(th: &Theme, index: usize) -> Pal {
@@ -186,7 +194,8 @@ impl HardwarePage {
                 pixo_kit::fill_shape(ui, th, hit, th.radius(10.0), th.ink.a(0.05 * hover));
             }
             let hue = crate::apps::metric(th, i);
-            if resp.hovered {
+            let plot = rect(x, c.y+26., 100., 42.);
+            if resp.hovered && !ui.contains_mouse(plot) {
                 let tip = match i {
                     0 => self.chip.cpu.clone(),
                     1 => card
@@ -209,13 +218,14 @@ impl HardwarePage {
             let value = m.value.map(|v| format!("{:.0}%", m.series.display(v, glide))).unwrap_or_else(|| DASH.into());
             let ink = m.value.map_or(th.faint, |v| severity(hue, v, 75., 90.));
             ui.cv.text(&value, rect(x+34., c.y, 66., 24.), &th.number(19.).right().middle().color(ink));
-            let plot = rect(x, c.y+26., 100., 42.);
-            chart(ui, th, plot, m.series, 100., hue, m.limit, glide);
-            let mut w = 100.;
-            if let Some((text, color)) = &m.side {
-                w -= ui.cv.text(text, rect(x, c.y+69., 100., 15.), &th.text(10.5).tabular().middle().right().color(*color)).w + 3.;
+            let footer = rect(x, c.y+69., 100., 15.);
+            if !chart(ui, th, plot, m.series, Some(footer), hue, m.limit, glide) {
+                let mut w = 100.;
+                if let Some((text, color)) = &m.side {
+                    w -= ui.cv.text(text, footer, &th.text(10.5).tabular().middle().right().color(*color)).w + 3.;
+                }
+                ui.cv.text(&m.detail, rect(x, c.y+69., w, 15.), &th.text_dim(10.5).tabular().middle().trim());
             }
-            ui.cv.text(&m.detail, rect(x, c.y+69., w, 15.), &th.text_dim(10.5).tabular().middle().trim());
             if resp.clicked {
                 go = Some(m.view);
             }
@@ -241,18 +251,20 @@ impl HardwarePage {
                 if let Some(a) = net.adapter.as_ref().filter(|_| net.ready && net.online) {
                     let down = crate::apps::metric(th, 2);
                     let up = crate::apps::metric(th, 1);
-                    let ping = s.ping.ms.map(|v| format!("{v} ms")).unwrap_or_default();
-                    let w = ui.cv.text(&ping, header, &th.text_dim(10.).middle().right()).w;
-                    ui.cv.text(&a.name, rect(x,y,96.-w,16.), &label);
                     let top = 1024_f32.max(self.hist.down.peak_in(60000).max(self.hist.up.peak_in(60000))*1.1);
                     grid(ui, th, plot, down);
-                    for (data,color,dashed) in [(&self.hist.down,down,false),(&self.hist.up,up,true)] {
+                    let picks = [(&self.hist.down,down,false),(&self.hist.up,up,true)].map(|(data,color,dashed)| {
                         trace(ui, plot, &Trace { data, top, color, fill: !dashed, limit: None, glide,
-                            window_ms: Some(60000), thresholds: None, dashed });
+                            window_ms: Some(60000), thresholds: None, dashed })
+                    });
+                    if !inspect::network(ui, th, plot, picks, Some([header,footer])) {
+                        let ping = s.ping.ms.map(|v| format!("{v} ms")).unwrap_or_default();
+                        let w = ui.cv.text(&ping, header, &th.text_dim(10.).middle().right()).w;
+                        ui.cv.text(&a.name, rect(x,y,96.-w,16.), &label);
+                        let rate = fmt::speed_text(self.hist.down.display(net.down_bps as f32,glide) as f64);
+                        ui.cv.text(&format!("↓ {rate}"), footer, &th.number(11.).middle().color(down).trim());
+                        if resp.hovered { ui.tip(&resp, hit, &format!("↓ {rate}   ↑ {}",fmt::speed_text(net.up_bps))); }
                     }
-                    let rate = fmt::speed_text(self.hist.down.display(net.down_bps as f32,glide) as f64);
-                    ui.cv.text(&format!("↓ {rate}"), footer, &th.number(11.).middle().color(down).trim());
-                    if resp.hovered { ui.tip(&resp, hit, &format!("↓ {rate}   ↑ {}",fmt::speed_text(net.up_bps))); }
                 } else {
                     ui.cv.text(&t("Network"), header, &label);
                     ui.cv.text(&t(if net.ready { "Offline" } else if self.monitor.is_none() { "Not reported" } else { "Reading…" }), plot, &label);
@@ -261,13 +273,20 @@ impl HardwarePage {
             } else if i == 1 {
                 let (name, pct, detail, ink, target) = if let Some(b) = &s.battery {
                     let color = if b.percent.is_some_and(|v| v <= 20) && !b.on_ac { p.hot } else { p.good };
-                    if resp.hovered {
+                    if resp.hovered && !ui.contains_mouse(plot) {
                         if let Some(h) = b.health_pct { ui.tip(&resp, hit, &format!("{}  {h:.0}%",t("Health"))); }
                     }
-                    (t("Battery"), b.percent.map(f32::from), battery_line(b), color, View::Battery)
+                    let info = if resp.hovered && ui.contains_mouse(plot) {
+                        battery_watts(b).map(|w| format!("{w} W"))
+                            .or_else(|| b.health_pct.map(|h| format!("{}  {h:.0}%",t("Health"))))
+                    } else { None };
+                    (t("Battery"), b.percent.map(f32::from), info.unwrap_or_else(|| battery_line(b)), color, View::Battery)
                 } else if let Some(d) = s.drives.iter().filter(|d| d.total>0).max_by_key(|d| u128::from(d.used()) * 10000 / u128::from(d.total)) {
                     let used = d.used() as f32 / d.total as f32 * 100.;
-                    (d.name.clone(), Some(used), fmt::of_gb(d.used(),d.total), severity(crate::apps::metric(th,3), used,80.,90.),View::Drives)
+                    let detail = if resp.hovered && ui.contains_mouse(plot) {
+                        tf("{0} free", &[&fmt::bytes_text(d.free as f64)])
+                    } else { fmt::of_gb(d.used(),d.total) };
+                    (d.name.clone(), Some(used), detail, severity(crate::apps::metric(th,3), used,80.,90.),View::Drives)
                 } else {
                     (t("Drives"), None, t(if s.drives_ready || self.monitor.is_none() { "Not reported" } else { "Reading…" }), th.dim, View::Drives)
                 };
@@ -282,10 +301,14 @@ impl HardwarePage {
                     ui.cv.text(&t("System"),rect(x,y,53.,16.),&label);
                     ui.cv.text(&fmt::deg_unit(z.celsius,f),header,&num.color(severity(ink,z.celsius,80.,92.)));
                     grid(ui, th, plot, ink);
-                    trace(ui,plot,&Trace { data:&self.hist.thermal, top:110.,color:ink,fill:true,limit:None,glide,
+                    let pick = trace(ui,plot,&Trace { data:&self.hist.thermal, top:110.,color:ink,fill:true,limit:None,glide,
                         window_ms:None,thresholds:Some((80.,92.)),dashed:false });
-                    ui.cv.text(&t("Thermal zone"),footer,&label);
-                    ui.tip(&resp, hit, &t("Thermal zone, not the CPU's own"));
+                    if let Some(pick) = pick {
+                        pick.footer(ui, th, plot, footer, &pick.value.map_or_else(|| DASH.into(), |v| fmt::deg_unit(v, f)));
+                    } else {
+                        ui.cv.text(&t("Thermal zone"),footer,&label);
+                        ui.tip(&resp, hit, &t("Thermal zone, not the CPU's own"));
+                    }
                 } else {
                     ui.cv.text(&t("Uptime"),header,&label);
                     let duration = if s.uptime_s > 0 { fmt::duration(s.uptime_s) } else { DASH.into() };
@@ -314,7 +337,7 @@ impl HardwarePage {
             ui.cv.text(&tf("base {0} GHz", &[&fmt::ghz(chip.base_mhz as f32)]), rect(c.x, c.y + 85.0, 102.0, 13.0), &th.text_faint(10.0).tabular().trim());
         }
         let limit = line(cx, cx.settings.strain_cpu, cx.settings.strain_cpu_line);
-        chart(ui, th, hero_chart(c), &self.hist.cpu, 100.0, crate::apps::metric(th, 0), limit, glide);
+        chart(ui, th, hero_chart(c), &self.hist.cpu, None, crate::apps::metric(th, 0), limit, glide);
 
         ui.cv.text(&t("Logical processors"), rect(c.x, c.y + 106.0, 126.0, 14.0), &th.text_dim(10.5).trim());
         let mut side = Vec::new();
@@ -407,7 +430,7 @@ impl HardwarePage {
         hero(ui, th, c, g.load.map(|v| format!("{:.0}", self.hist.cards.get(&g.luid).map_or(v, |(series, _)| series.display(v, glide)))), "%", p.level(lv), &under, if g.load.is_none() { th.faint } else { temp_color });
         let empty = (Series::default(), Series::default());
         let (load, heat) = self.hist.cards.get(&g.luid).unwrap_or(&empty);
-        chart(ui, th, hero_chart(c), load, 100.0, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
+        chart(ui, th, hero_chart(c), load, None, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
         let w = (c.w - 16.0) / 2.0;
         scale_row(ui, th, &p, mix(id("hw.gpu.ded"), g.luid), rect(c.x, c.y + 106.0, w, 26.0), &t("Dedicated memory"), g.dedicated_used, g.dedicated_total);
         scale_row(ui, th, &p, mix(id("hw.gpu.shr"), g.luid), rect(c.x + w + 16.0, c.y + 106.0, w, 26.0), &t("Shared memory"), g.shared_used, g.shared_total);
@@ -417,7 +440,9 @@ impl HardwarePage {
             let r = rect(c.x, c.y + 166.0, c.w, 38.0);
             let color = p.trace.mix(th.ink, 0.35);
             grid(ui, th, r, color);
-            trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: true, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide, window_ms: None, thresholds: Some((78.,88.)), dashed: false });
+            if let Some(pick) = trace(ui, r, &Trace { data: heat, top: 110.0, color, fill: true, limit: line(cx, st.strain_gpu_temp, st.strain_gpu_temp_line), glide, window_ms: None, thresholds: Some((78.,88.)), dashed: false }) {
+                pick.bubble(ui, th, r, &pick.value.map_or_else(|| DASH.into(), |v| fmt::deg_unit(v, f)));
+            }
         }
     }
 
@@ -441,7 +466,7 @@ impl HardwarePage {
         }
         let empty = (Series::default(), Series::default());
         let (load, _) = self.hist.cards.get(&g.luid).unwrap_or(&empty);
-        chart(ui, th, rect(r.x + 84.0, r.y + 24.0, 112.0, 44.0), load, 100.0, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
+        chart(ui, th, rect(r.x + 84.0, r.y + 24.0, 112.0, 44.0), load, None, crate::apps::metric(th, 1), line(cx, st.strain_gpu, st.strain_gpu_line), glide);
         let m = rect(r.x + 212.0, r.y + 22.0, r.w - 212.0, 24.0);
         scale_row(ui, th, &p, mix(id("hw.gpu.ded"), g.luid), m, &t("Dedicated"), g.dedicated_used, g.dedicated_total);
         scale_row(ui, th, &p, mix(id("hw.gpu.shr"), g.luid), m.offset(0.0, 30.0), &t("Shared"), g.shared_used, g.shared_total);
@@ -457,7 +482,7 @@ impl HardwarePage {
         let lv = if known { load_level(m.percent()) } else { Level::Calm };
         let under = if known { fmt::of_gb(m.used, m.total) } else { t("Reading…") };
         hero(ui, th, c, known.then(|| format!("{:.0}", self.hist.mem.display(m.percent(), glide))), "%", p.level(lv), &under, th.dim);
-        chart(ui, th, hero_chart(c), &self.hist.mem, 100.0, crate::apps::metric(th, 2), line(cx, cx.settings.strain_ram, cx.settings.strain_ram_line), glide);
+        chart(ui, th, hero_chart(c), &self.hist.mem, None, crate::apps::metric(th, 2), line(cx, cx.settings.strain_ram, cx.settings.strain_ram_line), glide);
 
         // what the memory holds: in use, kept as cache (given back the moment an app asks), free
         let bar = rect(c.x, c.y + 108.0, c.w, 8.0);
@@ -491,6 +516,17 @@ impl HardwarePage {
             ui.cv.text(name, rect(x + 11.0, c.y + 123.0, 89.0, 14.0), &th.text_dim(10.5).trim());
             let v = if known { format!("{} GB", fmt::gb(*bytes)) } else { DASH.into() };
             ui.cv.text(&v, rect(x + 11.0, c.y + 137.0, 89.0, 15.0), &th.text(11.5).tabular().medium());
+        }
+        if known {
+            let area = rect(bar.x, bar.y - 5., bar.w, bar.h + 10.);
+            if ui.contains_mouse(area) {
+                let dx = ui.mouse().x - bar.x;
+                let i = if dx < used_w { 0 } else if standby.is_some() && dx < used_w + cache_w { 1 } else { legend.len() - 1 };
+                let (name, bytes, _) = &legend[i];
+                let hit = ui.interact(mix(id("hw.mem.part"), i as u64), area);
+                let usage = *bytes as f64 * 100. / m.total as f64;
+                ui.tip(&hit, area, &format!("{name} · {usage:.1}% · {}", fmt::bytes_text(*bytes as f64)));
+            }
         }
         let r = rect(c.x, c.y + 162.0, c.w, 26.0);
         scale_row(ui, th, &p, id("hw.mem.commit"), r, &t("Committed"), m.commit, m.commit_limit);
@@ -529,7 +565,11 @@ impl HardwarePage {
             let lv = share.map_or(Level::Calm, |s| heat_level(s, 80.0, 90.0));
             meter(ui, th, mix(id("hw.drive"), i as u64), rect(r.x, r.y + 22.0, r.w - 86.0, 4.0), share.map(|s| s / 100.0), p.level_fill(lv), None);
             if d.total > 0 {
-                ui.cv.text(&fmt::of_gb(d.used(), d.total), rect(r.right() - 82.0, r.y + 17.0, 82.0, 14.0), &th.text_faint(10.0).tabular().right().middle().trim());
+                let detail = match share {
+                    Some(pct) if ui.contains_mouse(r) => format!("{pct:.1}%"),
+                    _ => fmt::of_gb(d.used(), d.total),
+                };
+                ui.cv.text(&detail, rect(r.right() - 82.0, r.y + 17.0, 82.0, 14.0), &th.text_faint(10.0).tabular().right().middle().trim());
             }
         }
         ui.scroll_end(sid, view, drives.len() as f32 * PITCH - 6.0, &th.ink.a(0.3).into());
@@ -563,10 +603,12 @@ impl HardwarePage {
         let r = rect(c.x, c.y+50., c.w, 78.);
         grid(ui, th, r, down);
         if live {
-            for (i, (data, _, color, _)) in series.into_iter().enumerate() {
+            let picks = [0, 1].map(|i| {
+                let (data, _, color, _) = series[i];
                 trace(ui, r, &Trace { data, top, color, fill: i == 0, limit: None, glide,
-                    window_ms: Some(window), thresholds: None, dashed: i == 1 });
-            }
+                    window_ms: Some(window), thresholds: None, dashed: i == 1 })
+            });
+            inspect::network(ui, th, r, picks, None);
         } else {
             ui.cv.text(&facts, r, &th.text_dim(12.).middle().center().trim());
         }
@@ -638,7 +680,9 @@ impl HardwarePage {
             let plot = rect(r.x, r.y + 16., r.w, r.h - 16.);
             let ink = if b.charging { p.good } else { p.trace };
             grid(ui, th, plot, ink);
-            trace(ui, plot, &Trace { data: &self.hist.watts, top, color: ink, fill: true, limit: None, glide, window_ms: None, thresholds: None, dashed: false });
+            if let Some(pick) = trace(ui, plot, &Trace { data: &self.hist.watts, top, color: ink, fill: true, limit: None, glide, window_ms: None, thresholds: None, dashed: false }) {
+                pick.bubble(ui, th, plot, &pick.value.map_or_else(|| DASH.into(), |v| format!("{v:.1} W")));
+            }
             caption(ui, th, r, &format!("{top:.0} W"));
         } else {
             well(ui, th, r);
@@ -659,10 +703,12 @@ impl HardwarePage {
         };
         fact(ui, th, cell(1), &t("Health"), &b.health_pct.map(|h| format!("{h:.0}")).unwrap_or_default(), "%", &wear, health_color);
         fact(ui, th, cell(2), &t("Charge cycles"), &b.cycles.map(|n| n.to_string()).unwrap_or_default(), "", &if b.cycles.is_some() { String::new() } else { t("not reported") }, th.ink);
-        if let (Some(now), Some(full)) = (b.remaining_wh, b.full_wh) {
+        if let (Some(now), Some(full)) = (b.remaining_wh, b.full_wh.filter(|w| *w > 0.)) {
             let r = rect(c.x, c.y + 172.0, c.w, 26.0);
             ui.cv.text(&t("Charge"), rect(r.x, r.y, r.w, 14.0), &th.text_dim(10.5).trim());
-            ui.cv.text(&tf("{0:0.0} of {1:0.0} Wh", &[&now, &full]), rect(r.x, r.y, r.w, 14.0), &th.text(10.5).tabular().right());
+            let mut amount = tf("{0:0.0} of {1:0.0} Wh", &[&now, &full]);
+            if ui.contains_mouse(r) { amount.push_str(&format!("  ·  {:.1}%", (100. * now / full).clamp(0., 100.))); }
+            ui.cv.text(&amount, rect(r.x, r.y, r.w, 14.0), &th.text(10.5).tabular().right());
             meter(ui, th, id("hw.bat.charge"), rect(r.x, r.y + 19.0, r.w, 4.0), Some((now / full.max(0.1)).clamp(0.0, 1.0)), color, None);
         }
     }

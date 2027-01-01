@@ -106,17 +106,24 @@ pub fn foreground() -> Option<Item> {
         Some(item)
     }
 }
-pub fn activate(item: &Item) -> bool {
-    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
-    let Some((raw, pid)) = item.window else {
-        return false;
+fn matches_window(item: &Item, hwnd: windows::Win32::Foundation::HWND, saved: Option<u32>) -> bool {
+    use windows::{
+        core::PWSTR,
+        Win32::{Foundation::CloseHandle, System::Threading::*, UI::WindowsAndMessaging::*},
     };
     unsafe {
-        let hwnd = HWND(raw as *mut _);
         let mut current = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut current));
-        if current != pid {
+        if current == 0
+            || current == std::process::id()
+            || saved.is_some_and(|p| p != current)
+            || !IsWindowVisible(hwnd).as_bool()
+        {
             return false;
+        }
+        // Private/unsupported windows have no stored title or lookup key.
+        if item.kind == "app" {
+            return saved.is_some();
         }
         let mut buf = [0u16; 1024];
         let n = GetWindowTextW(hwnd, &mut buf);
@@ -126,6 +133,68 @@ pub fn activate(item: &Item) -> bool {
         {
             return false;
         }
+        if saved.is_some() {
+            return true;
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, current) else {
+            return false;
+        };
+        let mut len = buf.len() as u32;
+        let result =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        result.is_ok()
+            && Path::new(&String::from_utf16_lossy(&buf[..len as usize]))
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(&item.app))
+    }
+}
+
+/// A saved title is only useful if it identifies one visible window of the same app.
+/// Never switch to the new tab in a recycled window or pick between duplicates.
+pub fn activate(item: &Item) -> bool {
+    use windows::{
+        core::BOOL,
+        Win32::{
+            Foundation::{HWND, LPARAM},
+            UI::WindowsAndMessaging::*,
+        },
+    };
+    struct Match<'a> {
+        item: &'a Item,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+        let m = unsafe { &mut *(param.0 as *mut Match<'_>) };
+        if matches_window(m.item, hwnd, None) && m.found.replace(hwnd).is_some() {
+            m.found = None;
+            return false.into();
+        }
+        true.into()
+    }
+    let saved = item.window.and_then(|(raw, pid)| {
+        let h = HWND(raw as *mut _);
+        matches_window(item, h, Some(pid)).then_some(h)
+    });
+    unsafe {
+        let hwnd = if let Some(h) = saved {
+            h
+        } else {
+            if item.key.is_empty()
+                || item.path.is_some()
+                || item.url.is_some()
+                || item.kind == "app"
+            {
+                return false;
+            }
+            let mut m = Match { item, found: None };
+            if EnumWindows(Some(visit), LPARAM(&mut m as *mut _ as isize)).is_err() {
+                return false;
+            }
+            let Some(h) = m.found else { return false };
+            h
+        };
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
@@ -349,6 +418,7 @@ impl Log {
             self.pruned_at = now;
             self.items.retain(|i| {
                 parse_iso(&i.last).unwrap_or(now) >= now - 14 * 86400 || i.path.is_some()
+                    || (i.url.is_some() && self.projects.iter().any(|p| p.keys.contains(&i.key)))
             });
             self.sessions
                 .retain(|s| parse_iso(&s.end).unwrap_or(now) >= now - 14 * 86400);
@@ -540,6 +610,17 @@ mod tests {
         assert_eq!(log.projects[a].keys, ["one"]);
         assert!(log.projects[a].excluded.is_empty() && log.projects[b].keys.is_empty());
         assert_eq!(log.projects[b].excluded, ["one"]);
+    }
+    #[test]
+    fn a_link_saved_in_a_project_survives_recent_activity_pruning() {
+        let mut log = Log::default();
+        let p = log.create("A".into());
+        let mut link = super::super::work::bookmark("https://example.org/brief").unwrap();
+        link.last = iso_utc(now_unix() - 20 * 86400);
+        log.projects[p].keys.push(link.key.clone());
+        log.items.push(link);
+        log.record(parse("notepad", "File.txt - Notepad").unwrap(), 5, None);
+        assert_eq!(log.items.len(), 2);
     }
     #[test]
     fn tracking() {

@@ -4,6 +4,8 @@ pub mod controls;
 pub mod companion;
 pub mod page;
 pub mod motion;
+mod neon_slider;
+pub use neon_slider::{neon_fader, neon_level};
 pub mod theme;
 pub mod widgets;
 

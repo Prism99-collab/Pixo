@@ -145,6 +145,7 @@ impl SearchPage {
             ]),
             1.,
         );
+        pixo_kit::signal_marks(ui, th, bar.inset_xy(6., 0.), 0.42 + 0.5 * focus);
         let hit = row_button(ui, th, key, filter);
         let lit = ui.fade(
             id("launcher.filtered"),

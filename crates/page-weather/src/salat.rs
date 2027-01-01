@@ -942,6 +942,7 @@ impl Page for SalatPage {
             if lit {
                 ui.cv.fill_oval(row, Paint::glow(accent.a(0.24)));
                 ui.cv.fill_circle(pt(row.x + 1., row.cy()), 2., accent);
+                pixo_kit::signal_marks(ui, th, row, 0.68);
             }
             let color = if lit {
                 accent

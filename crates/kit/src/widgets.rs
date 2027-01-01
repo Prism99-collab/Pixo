@@ -35,7 +35,22 @@ pub fn control_radius(_th: &Theme, r: Rect) -> f32 {
 }
 
 fn secondary(th: &Theme) -> Color {
-    th.pills.unwrap_or_else(|| if th.is_neon() { NEON_CYAN } else { th.ink.mix(th.accent, 0.32) })
+    th.pills.or(th.circuit).unwrap_or_else(|| if th.is_neon() { NEON_CYAN } else { th.ink.mix(th.accent, 0.32) })
+}
+
+/// Two opposing bevels attached to the selected control's edge. Stay out
+/// of the centre so a long translated label never fights a decoration.
+fn register(ui: &mut Ui, r: Rect, ink: Color, level: f32) {
+    if level <= 0.01 || r.w < 20. || r.h < 16. { return; }
+    let scale = if r.w < 40. || r.h < 20. { 0.75 } else { 1. };
+    let ink = ink.mix(Color::WHITE, 0.1).a(0.88 * level);
+    ui.cv.fill_path("M0 5 L5 0 H12 L10 2 H5 L0 7 Z", pt(r.x, r.y), scale, ink);
+    ui.cv.fill_path("M12 2 L7 7 H0 L2 5 H7 L12 0 Z", pt(r.right() - 12. * scale, r.bottom() - 7. * scale), scale, ink);
+}
+
+/// For custom selection surfaces that don't use a TabStrip.
+pub fn signal_marks(ui: &mut Ui, th: &Theme, r: Rect, level: f32) {
+    if let Some(ink) = th.circuit { register(ui, r, ink, level); }
 }
 
 pub fn plate(ui: &mut Ui, th: &Theme, r: Rect, _radius: f32) {
@@ -81,7 +96,13 @@ pub fn circle_button_in(ui: &mut Ui, th: &Theme, id: Id, r: Rect, glyph: &str, s
     ui.push_zoom(k, r.center());
     if hover > 0.01 {
         let side = r.w.min(r.h);
-        ui.cv.fill_oval(r.place(side, side, 0.5, 0.5), secondary(th).a(hover * 0.13));
+        let tile = r.place(side, side, 0.5, 0.5);
+        if let Some(ink) = th.circuit {
+            ui.cv.fill_rrect(tile, 6., ink.a(hover * 0.14));
+            register(ui, tile, ink, hover);
+        } else {
+            ui.cv.fill_oval(tile, secondary(th).a(hover * 0.13));
+        }
     }
     let (bounds, size) = icon_box(r, glyph, size);
     let amount = if ui.st.reduce_motion { 0. } else { (hover / 0.6).min(1.) };
@@ -103,6 +124,9 @@ pub fn row_button(ui: &mut Ui, th: &Theme, id: Id, r: Rect) -> Response {
     let hover = ui.feedback(mix(id, 1), &resp, 0.58);
     if hover > 0.01 {
         faded_surface(ui, r, secondary(th), hover * 0.19, false);
+        if let Some(ink) = th.circuit {
+            register(ui, r.inset(1.), ink, hover);
+        }
     }
     resp
 }
@@ -222,6 +246,12 @@ pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Re
             // A long label needs the same contrast at both ends as in the middle.
             let radius = if th.is_neon() { control_radius(th, r).min(8.) } else { control_radius(th, r) };
             ui.cv.fill_rrect(r, radius, th.accent.a(1.));
+            if th.circuit.is_some() && r.w >= 62. && r.h >= 23. {
+                // Two small angled cuts in the padding, tucked below the baseline.
+                let corner = pt(r.right() - 16., r.bottom() - 4.);
+                ui.cv.fill_path("M0 4 L3 0 H5 L2 4 Z M4 4 L7 0 H9 L6 4 Z",
+                    corner, 1., th.on_accent.a(0.34 + 0.33 * active));
+            }
             if active > 0.01 || th.accent.luma() < 0.2 {
                 let edge = if th.accent.luma() < 0.2 { 0.32 } else { 0. };
                 ui.cv.stroke_rrect(r.inset(0.5), (radius - 0.5).max(0.), th.on_accent.a(edge + 0.32 * active), 1.);
@@ -234,6 +264,9 @@ pub fn draw_capsule(ui: &mut Ui, th: &Theme, id: Id, r: Rect, tone: Tone) -> (Re
             let radius = control_radius(th, r).min(9.);
             ui.cv.fill_rrect(r, radius, tint.a(0.14 + 0.065 * active));
             ui.cv.stroke_rrect(r.inset(0.5), (radius - 0.5).max(0.), tint.a(0.27 + active * 0.24), 1.);
+            if let Some(ink) = th.circuit {
+                register(ui, r.inset_xy(3., 0.), ink, 0.66 + active * 0.34);
+            }
         }
         Tone::Danger => faded_surface(ui, r, th.c(crate::theme::sys::RED), 0.10 + active * 0.12, false),
         Tone::Plain => {
@@ -272,7 +305,9 @@ pub fn segment_track(ui: &mut Ui, th: &Theme, _r: Rect, lit: Rect) {
     let tint = selected_tint(th);
     let tile = lit.inset_xy(1.75, 1.5);
     if tile.w <= 0. || tile.h <= 0. { return; }
-    tab_surface(ui, tile, tint, 1., 0., th.is_neon());
+    let surface = th.circuit.map_or(tint, |ink| tint.mix(ink, 0.42));
+    tab_surface(ui, tile, surface, 1., 0., th.is_neon());
+    signal_marks(ui, th, tile, 1.);
     let w = marker_width(tile);
     tab_marker(ui, tile.cx() - w * 0.5, tile.bottom() - 1., w, tint, th.is_neon());
 }
@@ -316,6 +351,7 @@ pub fn tab_tint(th: &Theme, index: usize) -> Color {
 /// while a single accent travels between them, even across uneven tabs.
 pub struct TabStrip {
     neon: bool,
+    circuit: Option<Color>,
     key: Id,
     track: Rect,
     selected: usize,
@@ -323,7 +359,7 @@ pub struct TabStrip {
 
 impl TabStrip {
     pub fn new(th: &Theme, key: Id, track: Rect, selected: usize) -> Self {
-        Self { neon: th.is_neon(), key, track, selected }
+        Self { neon: th.is_neon(), circuit: th.circuit, key, track, selected }
     }
 
     pub fn draw(&self, ui: &mut Ui, index: usize, cell: Rect, tint: Color, hover: f32) {
@@ -341,7 +377,11 @@ impl TabStrip {
         let level = ui.selection(key, if on { 1. } else { 0. }).clamp(0., 1.);
         let tile = cell.inset_xy(1.75, 1.5);
         if tile.w <= 0. || tile.h <= 0. { return; }
-        tab_surface(ui, tile, tint, level, hover, self.neon);
+        let surface = self.circuit.map_or(tint, |ink| tint.mix(ink, 0.42));
+        tab_surface(ui, tile, surface, level, hover, self.neon);
+        if let Some(ink) = self.circuit {
+            register(ui, tile, ink, level.max(hover * 0.45));
+        }
         if on {
             let (x, w) = self.indicator(ui, tile);
             let y = if above { tile.y - 0.5 } else { tile.bottom() - 1. };
@@ -567,6 +607,9 @@ pub fn field(ui: &mut Ui, th: &Theme, id: Id, r: Rect, text: &mut String, placeh
     let focused = ui.has_focus(id);
     let glow = ui.fade(mix(id, 0xf0c), focused, 0.12);
     ui.cv.fill_rrect(r, control_radius(th, r), th.ink.a(0.055));
+    if let Some(ink) = th.circuit {
+        register(ui, r.inset_xy(8., 0.), ink, 0.4 + glow * 0.6);
+    }
     if glow > 0.01 {
         let color = selected_tint(th).a(0.88 * glow);
         ui.cv.fill_rrect(rect(r.x + 7., r.bottom() - 2., r.w - 14., 2.), 1., Paint::horizontal(&[

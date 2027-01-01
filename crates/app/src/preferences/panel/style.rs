@@ -376,6 +376,35 @@ impl Form<'_, '_, '_> {
         self.y += 32.;
     }
 
+    // Keep the thumb exactly under the pointer. Only the surrounding focus
+    // ring eases in and out as input switches between keyboard and mouse.
+    pub(super) fn slider_rail(
+        &mut self,
+        res: &pixo_ui::Response,
+        focused: bool,
+        rail: Rect,
+        fraction: f32,
+        origin: f32,
+        tint: Color,
+    ) {
+        let hover = self.ui.feedback(mix(res.id, 111), res, 0.68);
+        let focus = self.ui.fade(mix(res.id, 112), focused, 0.11);
+        let ring = focus.max(hover * 0.72);
+        if self.th.is_neon() {
+            pixo_kit::neon_level(self.ui, rail, fraction, origin, tint, ring);
+            return;
+        }
+        let x = rail.x + rail.w * fraction;
+        let y = rail.cy();
+        let start = rail.x + rail.w * origin;
+        self.ui.cv.fill_rrect(rail, 2., self.th.ink.a(0.16));
+        self.ui.cv.fill_rrect(rect(start.min(x), rail.y, (x - start).abs(), rail.h), 2., tint);
+        if ring > 0.01 {
+            self.ui.cv.fill_circle(pt(x, y), 6. + 4. * ring, tint.a(0.21 * ring));
+        }
+        self.ui.cv.fill_circle(pt(x, y), 6. + hover, tint);
+    }
+
     pub(super) fn number(
         &mut self,
         name: &str,
@@ -385,6 +414,7 @@ impl Form<'_, '_, '_> {
         step: f64,
     ) -> Option<f64> {
         let b = self.next();
+        if !self.ui.visible(b) && self.ui.st.active == 0 { return None; }
         let alert_duration = name == "Notification duration";
         let duration = matches!(name, "Opening duration" | "Closing duration");
         // A compact stepper works for short lists, but a 512 px width or a
@@ -437,28 +467,12 @@ impl Form<'_, '_, '_> {
             if self.ui.take_key(35, false, false) { value = max; }
         }
         let f = ((value - min) / (max - min)).clamp(0., 1.) as f32;
-        let x = track.x + 6. + (width - 12.) * f;
-        self.ui.cv.fill_rrect(
-            rect(track.x + 6., y - 2., width - 12., 4.),
-            2.,
-            self.th.ink.a(0.16),
-        );
+        let rail = rect(track.x + 6., y - 2., width - 12., 4.);
         let origin = if min == -max {
             self.ui.cv.fill_rect(rect(track.cx() - 0.5, y - 5., 1., 10.), self.th.ink.a(0.55));
-            track.cx()
-        } else { track.x + 6. };
-        self.ui.cv.fill_rrect(
-            rect(origin.min(x), y - 2., (x - origin).abs(), 4.),
-            2.,
-            self.th.accent,
-        );
-        let hover = self.ui.feedback(mix(k, 111), &res, 0.78);
-        if focused {
-            self.ui.cv.fill_circle(pt(x, y), 10., self.th.accent.a(0.22));
-        }
-        self.ui
-            .cv
-            .fill_circle(pt(x, y), 6. + hover, self.th.accent);
+            0.5
+        } else { 0. };
+        self.slider_rail(&res, focused, rail, f, origin, self.th.accent);
         self.ui.cv.text(
             &if alert_duration {
                 format!("{value:.1} s")
@@ -467,8 +481,16 @@ impl Form<'_, '_, '_> {
             } else if name.contains("(%)") || matches!(name, "Background blur" | "Background clarity"
                 | "Face expression intensity" | "Reaction frequency" | "Head movement") {
                 format!("{value:.0}%")
-            } else if matches!(name, "Custom notch width" | "Custom notch height" | "Line length" | "Line thickness" | "Island gap" | "Line gap") {
+            } else if matches!(name, "Custom notch width" | "Custom notch height" | "Line length" | "Line thickness" | "Island gap" | "Line gap" | "GIF width") {
                 format!("{value} px")
+            } else if name == "GIF frame rate" {
+                format!("{value} fps")
+            } else if name == "GIF seconds" {
+                format!("{value} s")
+            } else if matches!(name, "Daily budget" | "Monthly budget") {
+                if value == 0. { t("Off") } else { format!("${value}") }
+            } else if name == "Stop after minutes" && value == 0. {
+                t("Off")
             } else if name == "Speaking rate" {
                 format!("{value:.2}×")
             } else {

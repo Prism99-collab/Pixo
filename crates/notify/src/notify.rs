@@ -90,6 +90,17 @@ enum Msg {
     Stop,
 }
 
+/// Kept only during this session. Notification text is never a launch target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Destination {
+    Source(String),
+    Download(PathBuf),
+    Downloads,
+    Battery,
+    Hardware,
+    Timer,
+}
+
 struct State {
     center: NotificationCenter,
     calls: Calls,
@@ -100,9 +111,17 @@ struct State {
     ring_card: Option<PopUp>,
     dms: crate::discord::Snapshot,
     discord_toasts: Vec<(String, u64)>,
+    destinations: std::collections::VecDeque<(String, i64, Destination)>,
 }
 
 impl State {
+    fn remember(&mut self, id: String, at_ms: i64, destination: Destination) {
+        if self.destinations.len() >= 256 {
+            self.destinations.pop_front();
+        }
+        self.destinations.push_back((id, at_ms, destination));
+    }
+
     // A Windows toast and an accessibility badge can describe the same arrival.
     // Pair them once, even when the browser supplied the original notification.
     // The Windows list itself is not evidence of a *new* DM.
@@ -202,6 +221,9 @@ impl Shared {
             let saved_at = toast.created_ms.min(at.wall_ms);
             let title = if title.trim().is_empty() { toast.app.trim() } else { title.trim() };
             let stored = self.history.add_with_id(saved_at, &toast.app, title, &body);
+            if let Some(id) = stored.as_ref().filter(|_| !toast.app_id.is_empty() && toast.app_id.len() <= 256) {
+                st.remember(id.clone(), saved_at, Destination::Source(toast.app_id.clone()));
+            }
             match decision {
                 Decision::Pop(mut p) if !call => {
                     if p.kind == crate::center::Kind::Message && p.code.is_none() && !p.sender.is_empty() {
@@ -267,7 +289,7 @@ impl Notifications {
     }
 
     fn new(wake: Wake, history: Arc<History>) -> (Self, Receiver<Msg>) {
-        let state = State { center: NotificationCenter::default(), calls: Calls::new(time::tick_ms()), events: Vec::new(), status: "starting".into(), available: false, interval_ms: 2000, ring_card:None, dms:Default::default(), discord_toasts:Vec::new() };
+        let state = State { center: NotificationCenter::default(), calls: Calls::new(time::tick_ms()), events: Vec::new(), status: "starting".into(), available: false, interval_ms: 2000, ring_card:None, dms:Default::default(), discord_toasts:Vec::new(), destinations:Default::default() };
         let (tx, rx) = mpsc::channel();
         (Notifications { shared: Arc::new(Shared { state: Mutex::new(state), history, wake, changed: AtomicBool::new(false) }), tx, worker: Mutex::new(None) }, rx)
     }
@@ -350,11 +372,32 @@ impl Notifications {
 
     /// One of Pixo's own alerts: show it? The kinds worth looking back on are kept in the history, shown or not.
     pub fn alert(&self, a: OwnAlert) -> Decision {
+        self.alert_with_file(a, None)
+    }
+
+    pub fn destination(&self, entry: &crate::notif_history::Entry) -> Option<Destination> {
+        let state = lock(&self.shared.state);
+        if state.center.gate().locked { return None; }
+        state.destinations.iter().rev().find(|(id, at, _)| id == &entry.id && *at == entry.at_ms)
+            .map(|(_, _, target)| target.clone())
+    }
+
+    pub fn alert_with_file(&self, a: OwnAlert, file: Option<&std::path::Path>) -> Decision {
         let at = stamp();
         let decision = lock(&self.shared.state).center.decide(&Event { at, what: What::Alert(a.clone()) });
         pixo_core::log!("alert: {} · {}", a.kind, decision.label());
         if kept_alert(&a.kind) && !matches!(decision, Decision::Drop(_)) {
-            self.history().add(at.wall_ms, PIXO_APP, &a.title, &a.body);
+            if let Some(id) = self.history().add_with_id(at.wall_ms, PIXO_APP, &a.title, &a.body) {
+                let destination = match a.kind.as_str() {
+                    "download" => file.filter(|p| p.is_absolute()).map(|p| Destination::Download(p.into())).unwrap_or(Destination::Downloads),
+                    "download-failed" => Destination::Downloads,
+                    "battery" | "full-charge" | "smart-drain" | "smart-charge" => Destination::Battery,
+                    "strain" => Destination::Hardware,
+                    "timer" => Destination::Timer,
+                    _ => return decision,
+                };
+                lock(&self.shared.state).remember(id, at.wall_ms, destination);
+            }
         }
         decision
     }
@@ -1124,6 +1167,10 @@ mod tests {
         let entries = n.history().recent();
         assert_eq!(entries[1].id,target);
         assert_eq!(entries[1].title,"Sam");
+        assert_eq!(n.destination(&entries[1]), Some(Destination::Source("com.example.Discord".into())));
+        let mut stale = entries[1].clone();
+        stale.at_ms += 1;
+        assert_eq!(n.destination(&stale), None);
         assert!(entries.iter().all(crate::notif_history::from_person));
         n.history().flush(2000);
         drop(n);
@@ -1268,7 +1315,9 @@ mod tests {
     fn own_alerts_scripts_flashes_and_app_modes() {
         let (n, _, dir) = service("own");
         n.shared.feed(at(0), Cause::Start, vec![]);
-        assert!(n.alert(OwnAlert { kind: "download".into(), title: "Download complete".into(), body: "a.zip".into(), force: false }).is_pop());
+        let file = PathBuf::from(r"C:\Downloads\a.zip");
+        assert!(n.alert_with_file(OwnAlert { kind: "download".into(), title: "Download complete".into(), body: "a.zip".into(), force: false }, Some(&file)).is_pop());
+        assert_eq!(n.destination(&n.history().recent()[0]), Some(Destination::Download(file)));
         assert!(n.alert(OwnAlert { kind: "volume".into(), title: "Volume".into(), body: "40%".into(), force: false }).is_pop());
         assert!(n.script(ScriptNotice { text: "Build done".into(), icon: "ok".into(), ..ScriptNotice::default() }).is_pop());
         assert_eq!(n.history().recent().iter().map(|e| (e.app.as_str(), e.title.as_str())).collect::<Vec<_>>(), [("Pixo", "Download complete")]);

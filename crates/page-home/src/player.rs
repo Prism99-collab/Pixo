@@ -137,8 +137,9 @@ impl HomePage {
                 self.card_media = true;
                 if let Some(s) = &self.svc {
                     s.media.select(pid);
+                } else {
+                    Arc::make_mut(&mut self.s.media).current = Some(pid);
                 }
-                Arc::make_mut(&mut self.s.media).current = Some(pid);
             }
         }
         self.flip = (now, dir as f32);
@@ -232,7 +233,7 @@ impl HomePage {
         // the cover, as a record
         let art = rect(row.x, row.y, 64.0, 64.0);
         self.draw_record(ui, th, art, has, m.playing, live);
-        let art_resp = ui.interact(id("home.art"), art);
+        let art_resp = ui.interact(mix(id("home.art"), m.track_serial), art);
 
         // the buttons on the right
         let (w_id, w_skip, w_play, gap) = if neon { (34.0, 34.0, 44.0, 0.0) } else { (34.0, 32.0, 40.0, 0.0) };
@@ -253,17 +254,17 @@ impl HomePage {
         }
         x += w_id;
         let r_prev = rect(x, controls.cy() - w_skip / 2.0, w_skip, w_skip);
-        let prev = path_button(ui, th, id("home.prev"), r_prev, PREV, 17.0, ink, has && m.can_previous, false);
+        let prev = path_button(ui, th, mix(id("home.prev"), m.track_serial), r_prev, PREV, 17.0, ink, has && m.can_previous, false);
         ui.tip(&prev, r_prev, &t("Previous track"));
         x += w_skip;
         let r_play = rect(x + (w_play - 40.0) / 2.0, controls.y, 40.0, 40.0);
         let play = {
             ui.push_disabled(!has);
-            let resp = ui.interact(id("home.play"), r_play);
+            let resp = ui.interact(mix(id("home.play"), m.track_serial), r_play);
             if resp.hovered {
                 ui.cursor(Cursor::Hand);
             }
-            let k = press_scale(ui, id("home.play"), resp.held || resp.pressed, 0.9);
+            let k = press_scale(ui, mix(id("home.play"), m.track_serial), resp.held || resp.pressed, 0.9);
             let hover = ui.feedback(id("home.play.h"), &resp, 0.78);
             let d = if neon { 38.0 } else { 34.0 };
             let disc = Rect::centered(r_play.center(), d * k, d * k);
@@ -288,7 +289,7 @@ impl HomePage {
         ui.tip(&play, r_play, &t(if m.playing { "Pause" } else { "Play" }));
         x += w_play;
         let r_next = rect(x, controls.cy() - w_skip / 2.0, w_skip, w_skip);
-        let next = path_button(ui, th, id("home.next"), r_next, NEXT, 17.0, ink, has && m.can_next, false);
+        let next = path_button(ui, th, mix(id("home.next"), m.track_serial), r_next, NEXT, 17.0, ink, has && m.can_next, false);
         ui.tip(&next, r_next, &t("Next track"));
         if play.clicked {
             if let Some(s) = &self.svc {
@@ -310,7 +311,8 @@ impl HomePage {
         if let Some(mut v) = app_vol {
             let r = rect(controls.x, controls.bottom() + 2.0, cw, 20.0);
             ui.cv.text(words::level_glyph(v), rect(r.x, r.y, 18.0, 20.0), &TextStyle::icon(11.0, th.dim));
-            let s = level_slider(ui, th, id("home.appvol"), rect(r.x + 22.0, r.y, r.w - 26.0, 20.0), &mut v, Look::Dots, 6.0);
+            let volume_id = mix(id("home.appvol"), self.s.app_volume.as_ref().map_or(0, |a| id(&a.0)));
+            let s = level_slider(ui, th, volume_id, rect(r.x + 22.0, r.y, r.w - 26.0, 20.0), &mut v, Look::Dots, 6.0);
             if s.changed {
                 self.set_app_volume(v, ui.st.time);
             }
@@ -325,7 +327,7 @@ impl HomePage {
         let (th_h, a_h, p_h) = ((ts * 1.34f32).ceil(), if wrap { 31.0 } else { (as_ * 1.36f32).ceil() }, if timeline { 20.0 + if neon { 4.0 } else { 2.0 } } else { 0.0 });
         let mut y = (row.cy() - (th_h + 1.0 + a_h + p_h) / 2.0).round();
         let t_rect = rect(tx, y, tw, th_h);
-        let title_resp = ui.interact(id("home.title"), t_rect);
+        let title_resp = ui.interact(mix(id("home.title"), m.track_serial), t_rect);
         ui.cv.text(&title, t_rect, &th.title(ts).color(th.ink.fade(if has || neon { 1.0 } else { 0.83 })).middle().trim());
         if has && !m.title.is_empty() {
             ui.tip(&title_resp, t_rect, &m.title);
@@ -365,7 +367,7 @@ impl HomePage {
             let fill = if colourful { Paint::Solid(self.song_color(th)) } else { accent_fill(th) };
             let mut v = shown.clamp(0.0, 1.0);
             ui.push_disabled(!m.can_seek); // a player that can't seek: the bar only shows
-            let s = slider(ui, th, id("home.progress"), bar, &mut v, &fill, SliderLook::Wave, live);
+            let s = slider(ui, th, mix(id("home.progress"), m.track_serial), bar, &mut v, &fill, SliderLook::Wave, live);
             ui.pop();
             if s.dragging || s.changed {
                 self.seek = Some(v);
@@ -741,6 +743,38 @@ mod wheel_tests {
             assert_eq!(ui.st.animating, frame == 1);
             if frame > 1 { assert_eq!(before, (page.disc_angle, page.hud_angle)); }
             off.end(&gfx, ui.end()).unwrap();
+        }
+    }
+
+    #[test]
+    fn releasing_play_after_a_source_switch_never_pauses_the_new_player() {
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let off = gfx.offscreen(396, 64, 1.).unwrap();
+        let mut page = HomePage::sample(Sample::Playing);
+        let mut cx = Cx {
+            th: &Theme::for_key("original", 9),
+            settings: &mut Default::default(),
+            cmds: &mut Vec::new(),
+            menu: &mut Default::default(),
+            current: true,
+        };
+        let mut input = pixo_ui::Input::default();
+        let mut state = pixo_ui::UiState::default();
+        for frame in 0..6 {
+            input.mouse_in = true;
+            input.mouse = pt(341., 23.);
+            input.pressed[0] = frame % 3 == 1;
+            input.down[0] = input.pressed[0];
+            input.released[0] = frame % 3 == 2;
+            if frame == 2 {
+                Arc::make_mut(&mut page.s.media).track_serial += 1;
+            }
+            let mut ui = Ui::begin(off.begin(&gfx), &mut input, &mut state, frame as f64 * 0.1);
+            page.draw_media(&mut ui, &mut cx, rect(0., 0., 396., 64.));
+            off.end(&gfx, ui.end()).unwrap();
+            input.end_frame();
+            assert_eq!(page.s.media.playing, frame < 5);
         }
     }
 

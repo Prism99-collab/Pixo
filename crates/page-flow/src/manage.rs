@@ -167,14 +167,14 @@ impl FlowPage {
                 t("Delete these project notes and links from Pixo. Original files and recent work stay on your PC."),
                 "Delete",
             ),
-            Manage::HideChats(_) => (
-                t("Hide these chats?"),
+            Manage::HideChats(heads) => (
+                t(if heads.len() == 1 { "Hide this chat?" } else { "Hide these chats?" }),
                 t("They return with the next message. Your notification history and original conversations stay intact."),
                 "Hide",
             ),
             Manage::Inbox(entries) => (
                 format!("Clear {} {}?", entries.len(), t(if entries.len()==1{"notification"}else{"notifications"})),
-                t("Remove these results from Pixo Inbox and Chats. Messages in the original apps and new arrivals stay intact."),
+                t("Remove these notifications from Pixo only. Messages in your apps stay intact."),
                 "Clear",
             ),
             _=>return,

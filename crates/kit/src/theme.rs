@@ -101,6 +101,8 @@ pub struct Theme {
     pub key: &'static str,
     pub name: &'static str,
     pub family: Family,
+    /// Scoped to one rendered notch page, never the floating menus or preferences.
+    pub(crate) circuit: Option<Color>,
     /// Mono and Minimal: no glow, no living background, no bounce.
     pub quiet: bool,
 
@@ -325,6 +327,15 @@ fn readable_on(ink: Color, surface: Color, ratio: f32) -> Color {
 }
 
 impl Theme {
+    /// Supply a Neon page's secondary colour without cloning all the materials.
+    /// Siblings in a swipe can have different accents in the same frame.
+    pub fn with_circuit(&mut self, color: Option<Color>, draw: impl FnOnce(&Self)) {
+        let previous = self.circuit;
+        self.circuit = color.filter(|_| self.is_neon());
+        draw(self);
+        self.circuit = previous;
+    }
+
     /// The theme for a key as it comes, before the user's own colours.
     pub fn for_key(key: &str, hour: u32) -> Theme {
         let key = valid_key(key);
@@ -332,6 +343,7 @@ impl Theme {
             key,
             name: name_of(key),
             family: Family::Glass,
+            circuit: None,
             quiet: false,
             body: v(&[stop(0.0, Color::BLACK), stop(0.55, Color::BLACK), stop(1.0, rgb(0x0B0B0E))]),
             top: Color::BLACK,

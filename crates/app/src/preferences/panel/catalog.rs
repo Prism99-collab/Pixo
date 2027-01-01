@@ -321,13 +321,15 @@ impl Form<'_, '_, '_> {
             self.toggle("Animated visualizer", "", &mut s.animated_visualizer);
         }
         if self.visible(MUSIC_PAGE, "Music visualization") {
-            self.choice(
+            // Display the same fallback as the Music page for legacy styles.
+            let mut wave = pixo_core::visualizer::wave_key(&s.music_wave).to_owned();
+            if self.choice(
                 "Music visualization",
-                &mut s.music_wave,
-                &[
-                    "ribbon", "pillars", "bounce", "pulse", "mirror", "silk", "spikes", "dots",
-                ],
-            );
+                &mut wave,
+                &pixo_core::visualizer::WAVES.map(|(key, _)| key),
+            ) {
+                s.music_wave = wave;
+            }
         }
         if self.visible(MUSIC_PAGE, "Cover art background") {
             self.toggle("Cover art background", "", &mut s.music_cover_bg);
@@ -339,7 +341,7 @@ impl Form<'_, '_, '_> {
         }
         if self.visible(MUSIC_PAGE, "Background clarity") {
             if let Some(v) =
-                self.number("Background clarity", s.music_bg_clear as f64, 0., 100., 5.)
+                self.number("Background clarity", s.music_bg_clear.clamp(10, 100) as f64, 10., 100., 1.)
             {
                 s.music_bg_clear = v as i32;
             }
@@ -391,7 +393,7 @@ impl Form<'_, '_, '_> {
                 s.clip_keep_texts as f64,
                 1.,
                 500.,
-                5.,
+                1.,
             ) {
                 s.clip_keep_texts = v as i32;
             }
@@ -429,7 +431,7 @@ impl Form<'_, '_, '_> {
         }
 
         self.group(6, "Launcher");
-        if self.visible(6, "Open search") {
+        if self.visible(6, "Open search") || self.visible(6, "Search shortcut hotkey Alt Space") {
             self.choice(
                 "Open search",
                 &mut s.search_hotkey,
@@ -745,10 +747,10 @@ impl Form<'_, '_, '_> {
             }
         }
         if self.visible(10, "Remember pairing code") {
+            let remembered = s.phone_keep_code;
             self.toggle("Remember pairing code", "Reuse the same private link between sessions", &mut s.phone_keep_code);
-            if !s.phone_keep_code && !s.phone_token.is_empty() {
+            if remembered && !s.phone_keep_code {
                 s.phone_token.clear();
-                self.changed = true;
             }
         }
 
@@ -788,20 +790,18 @@ impl Form<'_, '_, '_> {
                 &["small", "balanced", "best"],
             );
         }
-        if self.visible(11, "GIF seconds") {
-            if let Some(v) = self.number("GIF seconds", s.toolbox_gif_seconds as f64, 1., 60., 1.) {
-                s.toolbox_gif_seconds = v as i32;
-            }
-        }
-        if self.visible(11, "GIF frame rate") {
-            if let Some(v) = self.number("GIF frame rate", s.toolbox_gif_fps as f64, 1., 30., 1.) {
-                s.toolbox_gif_fps = v as i32;
-            }
-        }
-        if self.visible(11, "GIF width") {
-            if let Some(v) = self.number("GIF width", s.toolbox_gif_width as f64, 120., 1920., 40.)
-            {
-                s.toolbox_gif_width = v as i32;
+        // Match the conversion engine. Older profiles could request e.g.
+        // 1920 px and silently receive 1280 px. Opening a panel is read-only.
+        for (label, value, min, max, step) in [
+            ("GIF seconds", &mut s.toolbox_gif_seconds, 3, 30, 1),
+            ("GIF frame rate", &mut s.toolbox_gif_fps, 5, 30, 1),
+            ("GIF width", &mut s.toolbox_gif_width, 160, 1280, 40),
+        ] {
+            if self.visible(11, label) {
+                let shown = (*value).clamp(min, max);
+                if let Some(v) = self.number(label, shown as f64, min as f64, max as f64, step as f64) {
+                    *value = v as i32;
+                }
             }
         }
         self.group(11, "History and suggestions");

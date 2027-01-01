@@ -24,6 +24,7 @@ pub(super) fn modes(ui: &mut Ui, th: &Theme, r: Rect, tab: usize) -> Option<usiz
     let ink = tint(th);
     ui.cv.fill_rrect(r, 9., th.ink.a(0.045));
     ui.cv.fill_rrect(lit.inset(2.), 7., ink.a(0.16));
+    pixo_kit::signal_marks(ui, th, lit.inset(2.), 1.);
     ui.cv
         .fill_rrect(rect(lit.cx() - 14., lit.bottom() - 2., 28., 2.), 1., ink);
     let mut picked = None;

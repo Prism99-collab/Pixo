@@ -463,33 +463,7 @@ pub fn level_at(levels: &[f32; 5], u: f32) -> f32 {
     (0.12 + v * 0.95).clamp(0.0, 1.0)
 }
 
-/// The visualizer's styles, in the order the chip shows them.
-pub const WAVES: [(&str, &str); 8] = [("ribbon", "Ribbon"), ("pillars", "Pillars"), ("bounce", "Bounce"), ("pulse", "Pulse"), ("mirror", "Mirror"), ("silk", "Silk"), ("spikes", "Spikes"), ("dots", "Dots")];
-
-pub fn wave_key(setting: &str) -> &'static str {
-    WAVES.iter().find(|w| w.0 == setting).map_or("ribbon", |w| w.0)
-}
-
-/// The chip's name: the style, or "Still".
-pub fn wave_name(setting: &str, animated: bool) -> &'static str {
-    if !animated {
-        return "Still";
-    }
-    WAVES.iter().find(|w| w.0 == setting).map_or("Ribbon", |w| w.1)
-}
-
-/// Ribbon › Pillars › … › Dots › Still › Ribbon: (the style, animated).
-pub fn wave_next(setting: &str, animated: bool) -> (&'static str, bool) {
-    if !animated {
-        return (WAVES[0].0, true);
-    }
-    let i = WAVES.iter().position(|w| w.0 == setting).unwrap_or(0);
-    if i == WAVES.len() - 1 {
-        (WAVES[i].0, false)
-    } else {
-        (WAVES[i + 1].0, true)
-    }
-}
+pub use pixo_core::visualizer::{wave_key, wave_name, wave_next, WAVES};
 
 /// The mixer's order: apps playing now first, then the rest by name; Windows' system sounds last.
 pub fn mixer_sort(apps: &mut [pixo_audio::App]) {
@@ -658,7 +632,7 @@ mod tests {
         assert!((level_at(&l, 1.0) - 0.12).abs() < 1e-5);
         assert_eq!(wave_key("silk"), "silk");
         assert_eq!(wave_key("?"), "ribbon");
-        assert_eq!(wave_next("ribbon", true), ("pillars", true));
+        assert_eq!(wave_next("ribbon", true), ("helix", true));
         assert_eq!(wave_next("dots", true), ("dots", false));
         assert_eq!(wave_next("dots", false), ("ribbon", true));
         assert_eq!(wave_name("mirror", true), "Mirror");

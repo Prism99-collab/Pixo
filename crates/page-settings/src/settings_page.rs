@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use pixo_core::loc::t;
 use pixo_core::settings::Settings;
-use pixo_core::Wake;
+use pixo_core::{visualizer, Wake};
 use pixo_kit::theme::{name_of, next_key, valid_key};
 use pixo_kit::{capsule, capsule_shell, capsule_width, circle_button, fill_shape, switch, Cmd, Cx, Page, Theme, Tone};
 use pixo_ui::{id, mix, pt, rect, vk, white, Cursor, Ease, EditStyle, Id, Rect, TextStyle, Ui};
@@ -31,7 +31,6 @@ pub enum AskError {
 pub type Asker = Arc<dyn Fn(&str, &str) -> Result<String, AskError> + Send + Sync>;
 
 const TABS: [&str; 3] = ["Display", "Behaviour", "Smart"];
-const WAVES: [(&str, &str); 8] = [("ribbon", "Ribbon"), ("pillars", "Pillars"), ("bounce", "Bounce"), ("pulse", "Pulse"), ("mirror", "Mirror"), ("silk", "Silk"), ("spikes", "Spikes"), ("dots", "Dots")];
 const ISLANDS: [(&str, &str); 4] = [("classic", "Classic"), ("horizon", "Horizon"), ("mercury", "Mercury"), ("eclipse", "Eclipse")];
 const BREAKS: [i32; 4] = [45, 60, 90, 120];
 const PAGE_TIP: &str = "Win+Alt+N opens the notch · drag sideways or swipe the touchpad to change page";
@@ -196,25 +195,13 @@ fn help_prompt(s: &Settings) -> String {
 }
 
 fn wave_name(s: &Settings) -> &'static str {
-    if !s.animated_visualizer {
-        return "Still";
-    }
-    WAVES.iter().find(|w| w.0 == s.music_wave).unwrap_or(&WAVES[0]).1
+    visualizer::wave_name(&s.music_wave, s.animated_visualizer)
 }
 
-/// Ribbon › Pillars › … › Dots › Still › Ribbon.
 fn next_wave(s: &mut Settings) {
-    if !s.animated_visualizer {
-        s.animated_visualizer = true;
-        s.music_wave = WAVES[0].0.into();
-        return;
-    }
-    let at = WAVES.iter().position(|w| w.0 == s.music_wave).unwrap_or(0);
-    if at == WAVES.len() - 1 {
-        s.animated_visualizer = false;
-    } else {
-        s.music_wave = WAVES[at + 1].0.into();
-    }
+    let (key, animated) = visualizer::wave_next(&s.music_wave, s.animated_visualizer);
+    s.music_wave = key.into();
+    s.animated_visualizer = animated;
 }
 
 fn island_at(s: &Settings) -> usize {
@@ -820,11 +807,11 @@ mod tests {
         s.animated_visualizer = true;
         s.music_wave = "ribbon".into();
         let mut seen = vec![wave_name(&s)];
-        for _ in 0..9 {
+        for _ in 0..=visualizer::WAVES.len() {
             next_wave(&mut s);
             seen.push(wave_name(&s));
         }
-        assert_eq!(seen, ["Ribbon", "Pillars", "Bounce", "Pulse", "Mirror", "Silk", "Spikes", "Dots", "Still", "Ribbon"]);
+        assert_eq!(seen, ["Ribbon", "Helix", "Comet", "Halo", "Pillars", "Bounce", "Pulse", "Mirror", "Silk", "Spikes", "Dots", "Still", "Ribbon"]);
         s.theme = "coffee".into();
         s.neon = false;
         next_theme(&mut s);

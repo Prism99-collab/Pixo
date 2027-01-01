@@ -13,6 +13,7 @@ fn title(page: usize) -> &'static str {
 
 pub(super) struct Editor {
     page: usize,
+    initialized: bool,
     chord: Chord,
     error: String,
 }
@@ -21,6 +22,7 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             page: pages::HOME,
+            initialized: false,
             chord: Chord {
                 modifiers: 0,
                 key: 7,
@@ -32,6 +34,7 @@ impl Default for Editor {
 
 impl Editor {
     fn select(&mut self, s: &Settings, page: usize) {
+        self.initialized = true;
         self.page = page;
         self.error.clear();
         if let Some(chord) = s
@@ -166,7 +169,7 @@ impl Form<'_, '_, '_> {
 
     fn page_editor(&mut self, s: &mut Settings, e: &mut Editor, conflicts: u32) {
         let order = pages::order(&s.page_order);
-        if !visible(s, e.page) {
+        if !e.initialized || !visible(s, e.page) {
             e.select(s, pages::HOME);
         }
         let th = self.th;
@@ -432,6 +435,33 @@ mod tests {
         assert_eq!(s.page_hotkeys[&pages::HARDWARE], "Ctrl + Alt + H");
         assert!(e.assign(&mut s, |_| true));
         assert_eq!(s.page_hotkeys[&pages::HARDWARE], "Alt + Shift + F3");
+    }
+
+    #[test]
+    fn open_preferences_follow_shortcuts_and_colors_after_a_quick_switch() {
+        use pixo_core::profiles;
+        pixo_ui::win::init_com();
+        let g = pixo_ui::Gfx::new(true).unwrap();
+        let off = g.offscreen(906, 710, 1.).unwrap();
+        let mut panel = Panel::default();
+        panel.select("Shortcuts");
+        let mut s = Settings::default();
+        s.page_hotkeys.insert(pages::HOME, "Alt + Shift + F3".into());
+        profiles::create(&mut s, "Work").unwrap();
+        let mut input = pixo_ui::Input::default();
+        let mut state = pixo_ui::UiState::default();
+        for (i, expected) in ["Alt + Shift + F3", "Ctrl + Alt + H", "Alt + Shift + F3"].into_iter().enumerate() {
+            if i > 0 {
+                panel.overlay_colors[7] = Some("#FF".into());
+                profiles::apply(&mut s, i - 1).unwrap();
+            }
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut state, i as f64);
+            assert!(!panel.draw(&mut ui, &mut s, 906., 710., false));
+            off.end(&g, ui.end()).unwrap();
+            assert_eq!(panel.shortcuts.chord.label(), expected);
+            assert!(panel.overlay_colors[7].is_none());
+            input.end_frame();
+        }
     }
 
     #[test]

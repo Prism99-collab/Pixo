@@ -590,6 +590,8 @@ pub struct Settings {
     pub ai_groq_asked: bool,
     /// Chats older than this many days are deleted (0: keep the newest 60, whatever their age).
     pub ai_keep_days: i32,
+    #[serde(skip_serializing_if = "crate::profiles::Profiles::implicit")]
+    pub profiles: crate::profiles::Profiles,
 }
 
 // Home is implicit in the original 241-field preferences format.
@@ -601,6 +603,7 @@ fn is_home(page: &usize) -> bool { *page == 0 }
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            profiles: Default::default(),
             minimal_when_idle: true,
             eco_on_battery: false,
             notch_open_seconds: 0.35,
@@ -925,17 +928,35 @@ impl Settings {
     /// Reads settings.json; damaged or missing, settings.bak.json; neither, the defaults. A damaged settings.json is
     /// copied to settings.damaged.json first. Settings saved by older versions come back in today's words.
     pub fn load() -> Settings {
-        load_from(crate::paths::data_dir())
+        let mut settings = load_from(crate::paths::data_dir());
+        crate::profiles::initialize(&mut settings);
+        settings
     }
 
     /// Saves in the background (the screen never waits for the disk): what's saved is a copy made right now, and an
     /// older copy never lands after a newer one. Many saves in a row cost one write of the newest.
     pub fn save(&self) {
-        let Some(job) = self.snapshot() else { return };
+        self.enqueue_save(None);
+    }
+
+    /// Manual Save uses the same ordered writer as autosave. The window can
+    /// report the actual result without waiting for filesystem or antivirus I/O.
+    pub fn save_tracked(&self) -> std::sync::mpsc::Receiver<bool> {
+        let (send, done) = std::sync::mpsc::channel();
+        self.enqueue_save(Some(send));
+        done
+    }
+
+    fn enqueue_save(&self, receipt: Option<std::sync::mpsc::Sender<bool>>) {
+        // Clone only the live options here. Profile snapshots are shared and
+        // the writer serializes only the newest queued copy.
+        let job = (Box::new(self.clone()), next_stamp());
         let mut queue = lock(&QUEUE);
         if queue.next.as_ref().is_none_or(|waiting| waiting.1 < job.1) {
             queue.next = Some(job);
         }
+        // Coalescing an autosave must not lose the manual save confirmation.
+        if let Some(tx) = receipt { queue.receipts.push(tx); }
         if !queue.writing {
             queue.writing = std::thread::Builder::new().name("settings".into()).spawn(write_waiting).is_ok();
             if !queue.writing {
@@ -961,7 +982,7 @@ impl Settings {
 
     fn snapshot(&self) -> Option<(String, u64)> {
         let json = serde_json::to_string_pretty(self).ok()?;
-        Some((json, STAMP.fetch_add(1, Ordering::Relaxed) + 1))
+        Some((json, next_stamp()))
     }
 }
 
@@ -999,11 +1020,16 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
     // (a null where a value is expected: that setting's default, not the whole file thrown away)
     json.as_object_mut()?.retain(|_, value| !value.is_null());
     let predates_audio = json.get("AudioFx").is_none();
+    let profiles = json.as_object_mut()?.remove("Profiles");
     let mut settings: Settings = serde_json::from_value(json).ok()?;
     if predates_audio && !settings.hidden_pages.contains(&AUDIO_PAGE_ID) {
         settings.hidden_pages.push(AUDIO_PAGE_ID);
     }
-    Some(upgrade(settings))
+    let mut settings = upgrade(settings);
+    if let Some(data) = profiles {
+        crate::profiles::load_gallery(&mut settings, data);
+    }
+    Some(settings)
 }
 
 /// Settings saved by older versions, in today's words (the neon theme had another name before 1.8.1).
@@ -1027,13 +1053,18 @@ fn upgrade(mut s: Settings) -> Settings {
 
 static STAMP: AtomicU64 = AtomicU64::new(0);
 
+fn next_stamp() -> u64 {
+    STAMP.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// The newest copy waiting for the writer thread, and whether that thread is at work.
 struct Queue {
-    next: Option<(String, u64)>,
+    next: Option<(Box<Settings>, u64)>,
+    receipts: Vec<std::sync::mpsc::Sender<bool>>,
     writing: bool,
 }
 
-static QUEUE: Mutex<Queue> = Mutex::new(Queue { next: None, writing: false });
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { next: None, receipts: Vec::new(), writing: false });
 
 /// What's on the disk: the stamp of the last copy written, and whether it's sealed.
 struct Disk {
@@ -1049,22 +1080,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn write_waiting() {
     loop {
-        let job = {
+        let (job, receipts) = {
             let mut queue = lock(&QUEUE);
             let job = queue.next.take();
             queue.writing = job.is_some();
-            job
+            (job, std::mem::take(&mut queue.receipts))
         };
-        match job {
-            Some((json, stamp)) => commit(&json, stamp),
-            None => return,
-        };
+        let Some((settings, stamp)) = job else { return };
+        let saved = serde_json::to_string_pretty(&settings).is_ok_and(|json| commit(&json, stamp));
+        for tx in receipts { let _ = tx.send(saved); }
     }
 }
 
 fn commit(json: &str, stamp: u64) -> bool {
     let mut disk = lock(&DISK);
-    if disk.sealed || stamp < disk.written {
+    if disk.sealed || stamp <= disk.written {
         return false; // sealed (a reset), or a newer copy is already on the disk
     }
     disk.written = stamp;
@@ -1469,10 +1499,25 @@ mod tests {
         }
         assert_eq!(Settings::load().body_opacity, 100);
 
+        let timeout = std::time::Duration::from_secs(5);
+        // Simulate the disk being busy while the user saves again.
+        let disk = lock(&DISK);
+        let receipts: Vec<_> = (81..=85).map(|v| {
+            s.body_opacity = v;
+            s.save_tracked()
+        }).collect();
+        drop(disk);
+        for rx in receipts { assert_eq!(rx.recv_timeout(timeout), Ok(true)); }
+        assert_eq!(Settings::load().body_opacity, 85);
+        s.body_opacity = 91;
+        assert_eq!(s.save_tracked().recv_timeout(timeout), Ok(true));
+        assert_eq!(Settings::load().body_opacity, 91);
+
         s.theme = "neon".into();
         assert!(s.save_and_seal());
         s.theme = "mono".into();
         assert!(!s.save_now());
+        assert_eq!(s.save_tracked().recv_timeout(timeout), Ok(false));
         s.save();
         assert_eq!(Settings::load().theme, "neon");
     }

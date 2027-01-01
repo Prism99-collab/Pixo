@@ -9,6 +9,9 @@ mod log;
 #[cfg(test)]
 mod navigation_tests;
 mod work;
+pub fn accepts_link(text: &str) -> bool {
+    work::link(text).is_some()
+}
 use log::{Item, Log};
 use pixo_core::{
     loc::t,
@@ -175,6 +178,16 @@ impl FlowPage {
         page.unread_heads.extend([0, 1]);
         match mode {
             "flow-chats" => page.switch(1),
+            "flow-empty" => {
+                page.entries.clear();
+                page.thread_indices.clear();
+                page.unread_heads.clear();
+                page.switch(1);
+            }
+            "flow-project" => {
+                page.switch(2);
+                page.project = Some(0);
+            }
             "flow-badge" | "flow-preview" => {
                 let row = "discord-dm:123456789012345";
                 page.entries[1].id = row.into();
@@ -338,12 +351,7 @@ impl FlowPage {
                 .collect();
             if list.is_empty() {
                 icon(ui, th, at(0., 102., 31., 25.), "\u{E896}");
-                label(ui, th, at(36., 102., 284., 25.), "Drop files here");
-                ui.cv.text(
-                    &t("Or right-click a recent item to move it here."),
-                    at(36., 128., 285., 18.),
-                    &th.text_dim(11.).trim(),
-                );
+                label(ui, th, at(36., 102., 284., 25.), "Drop files or links");
                 if hints::link(
                     ui,
                     th,
@@ -392,7 +400,8 @@ impl FlowPage {
                 let item = &self.log.items[*i];
                 let y = 96. + j as f32 * 44.;
                 if work_row(ui, th, at(0., y, 292., 39.), item).clicked && !self.preview {
-                    open(item)
+                    release_editor(ui, cx);
+                    open(cx, item)
                 }
                 if circle_button(
                     ui,
@@ -422,7 +431,7 @@ impl FlowPage {
             },
         );
         if self.adding.is_none() && !self.log.projects.is_empty() && !self.log.readonly
-            && button(ui, th, at(150., 0., 79., 25.), "Manage", Tone::Plain)
+            && visual::tool(ui, th, at(255., 0., 29., 27.), "flow.projects.manage", "\u{E712}", "Manage projects")
         {
             self.manage = Some(Manage::Projects);
             return;
@@ -439,12 +448,12 @@ impl FlowPage {
             let project = &self.log.projects[*i];
             (!project.pinned, project.stage == 2)
         });
-        if list.is_empty() {
-            self.empty_work(ui, cx, r);
+        if !self.log.readonly && visual::tool(ui, th, at(292., 0., 31., 27.), "flow.projects.add", "\u{E710}", "Create a project") {
+            self.create_project(ui);
             return;
         }
-        if button(ui, th, at(235., 0., 88., 25.), "+ New", Tone::Accent) {
-            self.create_project(ui);
+        if list.is_empty() {
+            self.empty_work(ui, cx, r);
             return;
         }
         if list.len() <= 3
@@ -589,14 +598,20 @@ impl Page for FlowPage {
             self.flush()
         }
     }
-    fn drop_files(&mut self, files: Vec<PathBuf>, _: Option<String>) {
-        if self.preview || files.is_empty() {
+    fn drop_files(&mut self, files: Vec<PathBuf>, text: Option<String>) {
+        let link = text.as_deref().and_then(work::bookmark);
+        if self.preview || (files.is_empty() && link.is_none()) {
             return;
         }
         self.load();
+        if self.log.readonly { return; }
         let index = self
             .project
+            .filter(|&index| index < self.log.projects.len())
             .unwrap_or_else(|| self.log.create(t("New project")));
+        if let Some(item) = link {
+            self.log.record(item, 0, Some(index));
+        }
         for file in files {
             let name = file
                 .file_name()
@@ -724,14 +739,13 @@ impl Drop for FlowPage {
         }
     }
 }
-fn open(i: &Item) {
-    if log::activate(i) {
-        return;
-    }
-    if let Some(path) = &i.path {
-        pixo_tools::grab::open_result(std::path::Path::new(path), false)
-    } else if !work::launch(i) {
-        pixo_ui::win::set_clipboard_text(i.url.as_ref().unwrap_or(&i.name));
+fn open(cx: &mut Cx, i: &Item) {
+    if !work::open(i) && !work::find_file(i, cx) {
+        cx.cmds.push(Cmd::Notice {
+            glyph: "\u{E7BA}".into(),
+            title: t("Unavailable"),
+            sub: i.name.clone(),
+        });
     }
 }
 fn work_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item) -> pixo_ui::Response {
@@ -740,33 +754,17 @@ fn work_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item) -> pixo_ui::Response {
 fn recent_row(ui: &mut Ui, th: &Theme, r: Rect, i: &Item, seconds:u32) -> pixo_ui::Response {
     let resp = ui.interact(id(&format!("flow.item{}", i.key)), r);
     if resp.hovered {
-        let action = pixo_core::loc::tr(if i.path.is_some() || i.url.is_some() {
-            "Open"
-        } else if i.window.is_some() {
+        let action = pixo_core::loc::tr(if i.window.is_some() {
             "Switch to window"
         } else {
-            "Copy name"
+            "Open"
         });
         ui.tip(&resp, r, &format!("{} · {} · {action}", i.name, i.app));
     }
     tile(ui, th, r, resp.hovered);
     if resp.hovered { ui.cursor(pixo_ui::Cursor::Hand); }
-    let glyph = match i.kind.as_str() {
-        "code" => "\u{E943}",
-        "tab" => "\u{E774}",
-        "sheet" => "\u{E80A}",
-        "pdf" => "\u{EA90}",
-        "doc" => "\u{E8A5}",
-        _ => "\u{ECAA}",
-    };
     let c = if resp.hovered { visual::accent(th) } else { th.dim };
-    if r.h >= 35. {
-        let tint = visual::accent(th);
-        ui.cv.fill_rrect(rect(r.x, r.cy() - 13., 26., 26.), 7., tint.a(0.09));
-        visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, tint, 14.);
-    } else {
-        visual::mark(ui, rect(r.x, r.y, 26., r.h), glyph, c, 14.);
-    }
+    visual::file_mark(ui, th, rect(r.x, r.y, 26., r.h), i, resp.hovered);
     if r.h < 35. {
         let end = if seconds > 0 { 57. } else { 3. };
         ui.cv.text(

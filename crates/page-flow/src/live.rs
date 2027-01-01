@@ -16,21 +16,14 @@ impl FlowPage {
             &th.text_dim(10.).color(th.accent).middle().trim(),
         );
         tile(ui, th, at(0., 22., 323., 96.), false);
-        icon(
-            ui,
-            th,
-            at(6., 27., 34., 23.),
-            if item.kind == "app" {
-                "\u{ECAA}"
-            } else {
-                "\u{E8A5}"
-            },
-        );
-        ui.cv.text(
-            &t("App"),
-            at(6., 49., 34., 14.),
-            &th.text_dim(9.).middle().center(),
-        );
+        let title = at(4., 24., 204., 43.);
+        let hit = pixo_kit::row_button(ui, th, id("flow.live.open"), title);
+        ui.tip(&hit, title, &t("Open"));
+        if hit.clicked && !self.preview {
+            release_editor(ui, cx);
+            open(cx, item);
+        }
+        visual::file_mark(ui, th, at(6., 25., 34., 40.), item, hit.hovered);
         ui.cv.text(
             &item.name,
             at(45., 26., 161., 20.),
@@ -97,7 +90,8 @@ impl FlowPage {
             .find(|i| i.key != item.key && parse_iso(&i.last).unwrap_or(0) > cutoff)
         {
             if work_row(ui, th, rr, last).clicked && !self.preview {
-                open(last);
+                release_editor(ui, cx);
+                open(cx, last);
             }
         } else {
             ui.cv.text(

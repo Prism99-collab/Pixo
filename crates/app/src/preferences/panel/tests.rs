@@ -196,7 +196,8 @@ fn sidebar_wheel_navigates_sections_without_moving_the_body() {
     input.focused = true;
     panel.select("Updates");
     for (i, (x, wheel, expected)) in [
-        (80., -0.5, 1), (80., -0.5, 2), (80., -1., 4), (80., 1., 2), (350., -1., 2),
+        (80., -0.5, 1), (80., -0.5, PROFILES_PAGE), (80., -1., 2),
+        (80., 1., PROFILES_PAGE), (350., -1., PROFILES_PAGE),
     ].into_iter().enumerate() {
         input.mouse = pixo_ui::pt(x, 175.);
         input.wheel = wheel;
@@ -207,6 +208,85 @@ fn sidebar_wheel_navigates_sections_without_moving_the_body() {
         if x < 200. { assert_eq!(st.scroll(id("prefs.body")).target, 0.); }
         input.end_frame();
     }
+}
+
+#[test]
+fn compact_gif_sliders_match_actual_export_limits_and_leave_old_values_alone_until_edit() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(544, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    let mut s = Settings {
+        toolbox_gif_seconds: 60,
+        toolbox_gif_fps: 1,
+        toolbox_gif_width: 1920,
+        ..Settings::default()
+    };
+    let mut time = 0.;
+    for (query, start, end) in [
+        ("gif seconds", 97., 499.),
+        ("gif frame rate", 499., 97.),
+        ("gif width", 97., 499.),
+    ] {
+        panel.filter = query.into();
+        let before = s.clone();
+        for i in 0..4 {
+            input.mouse = pixo_ui::pt(if i < 2 { start } else { end }, 167.);
+            input.pressed[0] = i == 1;
+            input.down[0] = i == 1 || i == 2;
+            input.released[0] = i == 3;
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, time);
+            panel.draw(&mut ui, &mut s, 544., 360., false);
+            off.end(&g, ui.end()).unwrap();
+            input.end_frame();
+            time += 0.06;
+            if i == 0 {
+                assert_eq!(s, before);
+                continue;
+            }
+            let export = pixo_tools::toolbox::ToolboxOptions::from_settings(&s);
+            match query {
+                "gif seconds" => assert_eq!((s.toolbox_gif_seconds, export.gif_seconds), if i == 1 { (3, 3) } else { (30, 30) }),
+                "gif frame rate" => assert_eq!((s.toolbox_gif_fps, export.gif_fps), if i == 1 { (30, 30) } else { (5, 5) }),
+                _ => assert_eq!((s.toolbox_gif_width, export.gif_width), if i == 1 { (160, 160) } else { (1280, 1280) }),
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_music_picker_reaches_the_last_visualizer() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(544, 360, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    input.focused = true;
+    input.mouse_in = true;
+    let mut s = Settings { music_wave: "legacy".into(), ..Settings::default() };
+    panel.filter = "music visualization".into();
+    let last = pixo_core::visualizer::WAVES.len() - 1;
+    for frame in 0..8 {
+        input.mouse = pixo_ui::pt(398., if frame < 4 { 157. } else { 22. + last as f32 * 28. });
+        input.down[0] = frame % 4 == 1;
+        input.pressed[0] = frame % 4 == 1;
+        input.released[0] = frame % 4 == 2;
+        let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, frame as f64 * 0.1);
+        panel.draw(&mut ui, &mut s, 544., 360., false);
+        off.end(&g, ui.end()).unwrap();
+        input.end_frame();
+        if frame == 3 {
+            assert!(panel.menu.is_open());
+            assert_eq!(s.music_wave, "legacy");
+        }
+    }
+    assert_eq!(s.music_wave, pixo_core::visualizer::WAVES[last].0);
+    assert!(!panel.menu.is_open());
 }
 
 #[test]
@@ -358,6 +438,54 @@ fn appearance_picker_previews_without_modifying_settings() {
         assert_eq!(s, original);
         if let Some(dir) = std::env::var_os("PIXO_STYLE_RENDER") {
             surface.save_png(&g, &std::path::PathBuf::from(dir).join(format!("{section}.png"))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn compact_sections_are_read_only_and_motion_settles_after_quick_navigation() {
+    pixo_ui::win::init_com();
+    let g = pixo_ui::Gfx::new(true).unwrap();
+    let off = g.offscreen(544, 420, 1.).unwrap();
+    let mut panel = Panel::default();
+    let mut s = Settings {
+        phone_keep_code: false,
+        phone_token: "sample-session".into(),
+        ..Settings::default()
+    };
+    let initial = s.clone();
+    let mut st = pixo_ui::UiState::default();
+    let mut input = pixo_ui::Input::default();
+    let mut time = 0.;
+    for reduced in [false, true] {
+        st.reduce_motion = reduced;
+        for (i, (label, _, _)) in SECTIONS.iter().enumerate().chain(std::iter::once((0, &SECTIONS[0]))) {
+            panel.select(label);
+            let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, time);
+            assert!(!panel.draw(&mut ui, &mut s, 544., 420., false), "{label}");
+            off.end(&g, ui.end()).unwrap();
+            if reduced {
+                if let Some(dir) = std::env::var_os("PIXO_COMPACT_RENDER") {
+                    off.save_png(&g, &std::path::PathBuf::from(dir).join(format!("compact-{i}.png"))).unwrap();
+                }
+            }
+            input.end_frame();
+            time += 1. / 60.;
+        }
+        assert_eq!(s, initial);
+        if reduced {
+            assert!(!st.animating);
+        } else {
+            assert!(st.animating);
+            for _ in 0..24 {
+                if !st.animating { break; }
+                let mut ui = Ui::begin(off.begin(&g), &mut input, &mut st, time);
+                assert!(!panel.draw(&mut ui, &mut s, 544., 420., false));
+                off.end(&g, ui.end()).unwrap();
+                input.end_frame();
+                time += 1. / 60.;
+            }
+            assert!(!st.animating, "resting General page should not request continuous frames");
         }
     }
 }

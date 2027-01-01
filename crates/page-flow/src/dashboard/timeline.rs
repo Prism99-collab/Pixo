@@ -3,14 +3,14 @@
 use super::*;
 
 impl Dashboard {
-    pub(super) fn draw_day(
+    pub(super) fn draw_day<'a>(
         &mut self,
         ui: &mut Ui,
         th: &Theme,
         r: Rect,
         today: LocalTime,
-        log: &Log,
-    ) {
+        log: &'a Log,
+    ) -> Option<&'a Item> {
         let at = |x, y, w, h| rect(r.x + x, r.y + y, w, h);
         let index = self.day.unwrap_or(6);
         if button(ui, th, at(0., 0., 59., 26.), "Back", Tone::Plain)
@@ -18,7 +18,7 @@ impl Dashboard {
         {
             self.timeline = false;
             ui.animate();
-            return;
+            return None;
         }
         let labels: Vec<_> = (0..7).map(|i| day_name(today, i)).collect();
         if let Some(i) = pixo_kit::tab_segment(
@@ -46,7 +46,7 @@ impl Dashboard {
                 at(0., 75., r.w, 39.),
                 &th.text_dim(12.).middle().center(),
             );
-            return;
+            return None;
         }
         let graph = at(0., 62., r.w, 61.);
         let hit = ui.interact(id("flow.timeline.hour"), graph);
@@ -113,6 +113,11 @@ impl Dashboard {
         };
         if let Some((index, secs)) = leader {
             if let Some(item) = log.items.get(index) {
+                let area = at(0., 141., r.w, 24.);
+                let row = pixo_kit::row_button(ui, th,
+                    pixo_ui::mix(id("flow.timeline.open"), id(&item.key)), area);
+                ui.tip(&row, area, &item.name);
+                if row.clicked { return Some(item); }
                 let pct = (secs as f64
                     / (if focused { day.hours[hour] } else { day.total }).max(1) as f64
                     * 100.)
@@ -143,6 +148,7 @@ impl Dashboard {
             at(0., 166., r.w, 21.),
             &th.text_dim(10.5).middle().trim(),
         );
+        None
     }
 }
 

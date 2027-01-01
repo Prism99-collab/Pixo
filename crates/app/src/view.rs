@@ -487,9 +487,21 @@ impl View {
         self.retarget();
     }
     pub fn open_launcher(&mut self) {
+        self.launch_query(None);
+    }
+
+    pub fn find_file(&mut self, name: String) {
+        self.launch_query(Some(name));
+    }
+
+    fn launch_query(&mut self, name: Option<String>) {
         self.begin_launcher();
         let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
-        self.pages[pages::SEARCH].launch_search(&mut cx);
+        if let Some(name) = name {
+            self.pages[pages::SEARCH].find_file(name, &mut cx);
+        } else {
+            self.pages[pages::SEARCH].launch_search(&mut cx);
+        }
         self.retarget();
     }
 
@@ -904,7 +916,7 @@ impl View {
             if dim { ui.pop(); }
             // A closing page is still visible for a few frames. It must not
             // accept footer clicks or gestures intended for the closed notch.
-            ui.push_disabled(self.mode != Mode::Expanded);
+            ui.push_disabled(self.mode != Mode::Expanded || self.menu.is_open_for(id("header.profiles")));
             self.menu.capture_wheel(ui);
             self.draw_open(ui, panel, &now);
             ui.pop();
@@ -921,6 +933,7 @@ impl View {
         ui.pop();
         let inside = self.body(win.w);
         self.menu.draw(ui, &self.th, inside);
+        self.quick.finish(&mut self.menu, &mut self.settings, &mut self.cmds);
         if self.settings.hover_hints { self.draw_tip(ui, win); }
     }
 
@@ -951,6 +964,14 @@ impl View {
         None
     }
 
+    fn draw_panel(&mut self, ui: &mut Ui, page: usize, r: Rect, current: bool) {
+        let ink = crate::ambient::page_ink(&self.th, page);
+        self.th.with_circuit(ink, |th| {
+            let mut cx = Cx { th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current };
+            self.pages[page].draw(ui, &mut cx, r);
+        });
+    }
+
     fn draw_open(&mut self, ui: &mut Ui, panel: Rect, now: &LocalTime) {
         if let Some(sheet) = &self.update_sheet {
             let hat = crate::outfit::current(&self.settings.face_outfit, now.month, now.day);
@@ -965,8 +986,7 @@ impl View {
         }
         if (self.launcher || chat) && self.mode == Mode::Expanded {
             let height=if chat { (panel.h-20.).max(252.) } else { shape::EXPANDED.h - 20. };
-            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current: true };
-            self.pages[pages::SEARCH].draw(ui, &mut cx, rect(panel.x, panel.y + 10., PAGE_W, height));
+            self.draw_panel(ui, pages::SEARCH, rect(panel.x, panel.y + 10., PAGE_W, height), true);
             if chat!=self.full_chat(){
                 self.grip_origin=None;
                 self.retarget();
@@ -1016,7 +1036,7 @@ impl View {
             }
         }
         // ── status line: the clock, the page's name, the battery
-        crate::ambient::neon_header(ui, &self.th, rect(panel.x, panel.y, panel.w, STATUS_H), self.page_progress.value);
+        crate::ambient::page_header(ui, &self.th, rect(panel.x, panel.y, panel.w, STATUS_H), self.page_progress.value, self.page);
         let status = rect(panel.x + 24.0, panel.y, panel.w - 48.0, STATUS_H);
         let clock = format!("{:02}:{:02}", now.hour, now.minute);
         ui.wake_in(60.0 - now.second as f64 + 0.05);
@@ -1050,7 +1070,7 @@ impl View {
         }
         if self.notice.is_none() {
             right_w += self.quick.draw(ui, &self.th, status, right_w, self.page == pages::HOME,
-                &mut self.settings, &mut self.cmds, self.shortcut_taken);
+                &mut self.settings, &mut self.cmds, self.shortcut_taken, &mut self.menu);
         }
         // ── the pages: the one in view and, while they slide, its neighbour
         let starting = self.page_progress.value == 0. && self.page_progress.velocity == 0.;
@@ -1073,8 +1093,7 @@ impl View {
             }
             ui.push_alpha(alpha);
             ui.push_disabled(!current);
-            let mut cx = Cx { th: &self.th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current };
-            self.pages[number].draw(ui, &mut cx, r);
+            self.draw_panel(ui, number, r, current);
             ui.pop();
             ui.pop();
         }

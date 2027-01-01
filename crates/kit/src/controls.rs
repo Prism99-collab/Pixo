@@ -87,6 +87,11 @@ pub fn slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, fill: 
             ui.cv.fill_rrect(rect(hx, mid - head_h / 2.0, head_w, head_h), head_w / 2.0, if neon { Paint::Solid(NEON_YELLOW) } else { fill.clone() });
         }
         SliderLook::Pill => {
+            if neon {
+                let tint = if let Paint::Solid(c) = fill { *c } else { th.accent };
+                crate::neon_level(ui, rect(r.x, r.cy() - 2., r.w, 4.), v, 0., tint, grow / 3.);
+                return out;
+            }
             let h = 4.0 + grow * 0.65;
             let t = rect(r.x, r.cy() - h / 2.0, r.w, h);
             let rad = h / 2.0;
@@ -99,12 +104,8 @@ pub fn slider(ui: &mut Ui, th: &Theme, sid: Id, r: Rect, value: &mut f32, fill: 
             if knob > 0.02 {
                 let k = 14.0 * knob;
                 let cx = (r.x + v * r.w).clamp(r.x + 7.0, (r.right() - 7.0).max(r.x + 7.0));
-                if neon {
-                    ui.cv.fill_circle(pt(cx, r.cy()), k * 0.45, NEON_YELLOW);
-                } else {
-                    ui.cv.glow_rrect(rect(cx - k / 2.0, r.cy() - k / 2.0 + 1.0, k, k), k / 2.0, Color::BLACK.a(0.35), 3.0);
-                    ui.cv.fill_circle(pt(cx, r.cy()), k / 2.0, Color::WHITE);
-                }
+                ui.cv.glow_rrect(rect(cx - k / 2.0, r.cy() - k / 2.0 + 1.0, k, k), k / 2.0, Color::BLACK.a(0.35), 3.0);
+                ui.cv.fill_circle(pt(cx, r.cy()), k / 2.0, Color::WHITE);
             }
         }
     }
@@ -173,6 +174,8 @@ pub fn spinner(ui: &mut Ui, th: &Theme, center: Point, radius: f32) {
 /// One line of a menu.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
+    /// A separate pencil hit target. Selecting it never invokes the row.
+    pub edit_pick: Option<usize>,
     pub preview: Option<pixo_ui::Font>,
     pub glyph: String,
     pub text: String,
@@ -275,8 +278,12 @@ impl Menu {
         const ROW: f32 = 28.0;
         let st = th.text(12.0).middle().trim();
         let icons = self.items.iter().any(|i| !i.glyph.is_empty() || i.checked);
-        let text_w = self.items.iter().map(|i| ui.cv.measure(&i.text, &st.font(i.preview.unwrap_or(st.font)), f32::INFINITY).w).fold(0.0, f32::max);
+        let text_w = self.items.iter().map(|i| {
+            let text = ui.cv.measure(&i.text, &st.font(i.preview.unwrap_or(st.font)), f32::INFINITY).w;
+            text + if i.edit_pick.is_some() { ROW } else { 0. }
+        }).fold(0.0, f32::max);
         let preview_margin = if self.items.iter().any(|i| i.preview.is_some()) { 10.0 } else { 0.0 };
+        let editable = self.items.iter().any(|i| i.edit_pick.is_some());
         let w = (text_w + preview_margin + if icons { 46.0 } else { 26.0 }).ceil().clamp(120.0, 260.0);
         let dividers = self.items.iter().filter(|i| i.divider).count() as f32;
         let content = self.items.len() as f32 * ROW + dividers * 7.0;
@@ -286,13 +293,17 @@ impl Menu {
         let y = if below + h <= bounds.bottom() - 4.0 { below } else { (self.anchor.y - h - 4.0).max(bounds.y + 4.0) };
         let r = rect(x.round(), y.round(), w, h);
         let age = (ui.st.time - self.opened_at) as f32;
-        let t = Ease::OutCubic.at((age / 0.14).min(1.0));
+        let t = if ui.st.reduce_motion { 1. } else { Ease::OutCubic.at((age / 0.14).min(1.0)) };
         if t < 1.0 {
             ui.animate();
         }
         let rad = th.radius(12.0).max(10.);
         ui.push_alpha(t);
-        ui.push_zoom(0.96 + 0.04 * t, pt(r.x, if y >= below { r.y } else { r.bottom() }));
+        if editable {
+            ui.push_offset(0., (if y >= below { -5. } else { 5. }) * (1. - t));
+        } else {
+            ui.push_zoom(0.96 + 0.04 * t, pt(r.x, if y >= below { r.y } else { r.bottom() }));
+        }
         ui.cv.glow_rrect(r.offset(0.0, 4.0), rad, Color::BLACK.a(0.5), 9.0);
         ui.cv.fill_rrect(r, rad, th.sheet);
         ui.solid(id("kit.menu"), r);
@@ -317,10 +328,22 @@ impl Menu {
             let row = rect(viewport.x, cy, viewport.w - if overflow { 8.0 } else { 0.0 }, ROW);
             cy += ROW;
             ui.push_disabled(item.disabled);
-            let resp = ui.interact(mix(id("kit.menu.row"), i as u64), row);
+            let mut primary = row;
+            if let Some(choice) = item.edit_pick {
+                primary.w -= ROW;
+                let edit = rect(primary.right(), row.y, ROW, ROW);
+                let pencil = crate::circle_button_in(ui, th, mix(id("kit.menu.pencil"), i as u64), edit,
+                    "\u{E70F}", 12., th.dim.mix(th.ink, 0.42));
+                ui.tip(&pencil, edit, pixo_core::loc::tr("Manage profile"));
+                if pencil.clicked && !item.disabled { pick = Some(choice); }
+                if item.checked {
+                    ui.cv.fill_rrect(primary.inset(1.), 6., th.accent.a(0.11));
+                }
+            }
+            let resp = ui.interact(mix(id("kit.menu.row"), i as u64), primary);
             if resp.hovered && !item.disabled {
                 ui.cursor(Cursor::Hand);
-                crate::faded_surface(ui, row, th.pills.unwrap_or(th.ink), 0.14, false);
+                crate::faded_surface(ui, primary, th.pills.unwrap_or(th.ink), 0.14, false);
             }
             let color = if item.danger { th.c(crate::theme::sys::RED) } else { th.ink }.fade(if item.disabled { 0.4 } else { 1.0 });
             let mut tx = row.x + 9.0;
@@ -331,7 +354,7 @@ impl Menu {
                 }
                 tx = row.x + 29.0;
             }
-            ui.cv.text(&item.text, rect(tx, row.y, row.right() - tx - 6.0, ROW), &st.font(item.preview.unwrap_or(st.font)).color(color));
+            ui.cv.text(&item.text, rect(tx, row.y, primary.right() - tx - 6.0, ROW), &st.font(item.preview.unwrap_or(st.font)).color(color));
             if resp.clicked && !item.disabled {
                 pick = Some(i);
             }

@@ -291,6 +291,7 @@ impl HardwarePage {
         if th.is_neon() {
             fill_shape(ui, th, lit, 8.0, th.surface(0.12));
             ui.cv.fill_rect(rect(lit.x, lit.y + 4.0, 2.0, lit.h - 8.0), NEON_YELLOW);
+            pixo_kit::signal_marks(ui, th, lit, 0.9);
         } else {
             ui.cv.fill_rrect(lit, 4., th.accent.mix(th.ink, 0.22).a(0.23));
             ui.cv.stroke_rrect(lit, 4., th.accent.mix(th.ink, 0.3).a(0.48), 1.);

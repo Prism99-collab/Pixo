@@ -539,10 +539,16 @@ impl Page for SearchPage {
         self.enter(cx);
     }
     fn launch_search(&mut self, cx: &mut Cx) {
+        self.find_file(String::new(), cx);
+    }
+    fn find_file(&mut self, name: String, cx: &mut Cx) {
         self.smile_on_open = true;
         self.begin_overlay();
         self.full_chat = false;
-        self.query.clear();
+        if !name.is_empty() {
+            self.scope = launcher::Scope::Files;
+        }
+        self.query = name;
         self.recall = None;
         self.error = false;
         self.tab = 0;
@@ -1292,6 +1298,12 @@ mod tests {
         page.shown(&mut cx);
         assert_eq!(page.query, "saved query");
         assert_eq!((page.first, page.selected), (4, 7));
+        page.find_file("Brief.pdf".into(), &mut cx);
+        assert_eq!(page.query, "Brief.pdf");
+        assert!(page.scope == launcher::Scope::Files && !page.pending_submit);
+        page.hidden();
+        page.shown(&mut cx);
+        assert_eq!(page.query, "saved query");
         page.tab = 1;
         page.full_chat = true;
         page.enter(&mut cx);

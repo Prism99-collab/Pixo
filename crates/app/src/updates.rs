@@ -372,17 +372,17 @@ mod tests {
     }
 
     #[test]
-    fn both_windows_builds_can_upgrade_from_three_to_four() {
+    fn both_windows_builds_offer_the_current_release_once() {
         let doc = serde_json::json!({
-            "tag_name":"v4.0.0", "draft":false, "prerelease":false,
+            "tag_name":"v4.1.0", "draft":false, "prerelease":false,
             "assets":(["x64","arm64"].map(|arch| serde_json::json!({
-                "name":format!("Pixo-Setup-4.0.0-{arch}.exe"),
+                "name":format!("Pixo-Setup-4.1.0-{arch}.exe"),
                 "state":"uploaded","size":7500000,"digest":format!("sha256:{}", "a".repeat(64))
             })))
         }).to_string();
         for arch in ["x64", "arm64"] {
-            assert_eq!(package(doc.as_bytes(), arch, "3.9.0").unwrap().unwrap().tag, "4.0.0");
-            assert!(package(doc.as_bytes(), arch, "4.0.0").unwrap().is_none());
+            assert_eq!(package(doc.as_bytes(), arch, "4.0.0").unwrap().unwrap().tag, "4.1.0");
+            assert!(package(doc.as_bytes(), arch, "4.1.0").unwrap().is_none());
         }
     }
 

@@ -39,6 +39,7 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         | WM_KEYFIRST..=WM_KEYLAST
         | WM_MOUSEFIRST..=WM_MOUSELAST
         | WM_MOUSELEAVE
+        | WM_CAPTURECHANGED
         | WM_SETFOCUS
         | WM_KILLFOCUS
         | WM_SIZE
@@ -100,6 +101,7 @@ pub struct Window {
     chat: Option<Detached>,
     dirty: bool,
     pub resizing: bool,
+    pub pending_drag: bool,
     size: (u32, u32, f32),
 }
 impl Drop for Window {
@@ -193,10 +195,15 @@ impl Window {
             chat,
             dirty: true,
             resizing: false,
+            pending_drag: false,
             size: (w, y, scale),
         };
         window.show(section);
         Ok(window)
+    }
+    pub fn edit_profile(&mut self, profile: &pixo_core::profiles::Profile) {
+        self.panel.edit_profile(profile);
+        self.refresh();
     }
     pub fn show(&mut self, section: &str) {
         self.panel.select(section);
@@ -244,6 +251,11 @@ impl Window {
         self.state.animating
     }
 
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.dirty |= self.state.reduce_motion != reduced;
+        self.state.reduce_motion = reduced;
+    }
+
     pub fn pump(
         &mut self,
         g: &Gfx,
@@ -275,6 +287,12 @@ impl Window {
                     let _ = KillTimer(Some(hwnd), 1);
                 },
                 WM_SIZE | WM_PAINT => {}
+                WM_CAPTURECHANGED if self.input.down.iter().any(|&down| down) => {
+                    // A stolen drag is not a click on the last hovered control.
+                    self.state.active = 0;
+                    self.input.pressed.fill(false);
+                    win::feed(&mut self.input, hwnd, msg, w, l);
+                }
                 _ => {
                     win::feed(&mut self.input, hwnd, msg, w, l);
                 }
@@ -288,7 +306,9 @@ impl Window {
         let (w, h) = win::client_pixels(self.hwnd);
         if w == 0 || h == 0 || unsafe { IsIconic(self.hwnd).as_bool() } {
             self.state.animating = false;
-            return Ok(Some(false));
+            self.resizing = false;
+            self.input.end_frame();
+            return Ok(Some(std::mem::take(&mut self.pending_drag)));
         }
         let scale = win::dpi_scale(self.hwnd);
         if (w, h, scale) != self.size {
@@ -331,12 +351,13 @@ impl Window {
                 SetTimer(Some(self.hwnd), 1, ms, None);
             }
         }
-        // Only the outline needs updating during a drag. Run the normal settings
-        // pipeline once at release, even if the last mouse position didn't change.
-        let was_resizing = self.resizing;
+        // Preview each drag frame but save and rebind only on release, including
+        // when that last mouse position didn't change the slider value.
         self.resizing = self.input.down[0] && (0..4).any(|i|
             self.state.active == pixo_ui::mix(pixo_ui::id("prefs.shape.handle"), i));
-        Ok(Some(changed || (was_resizing && !self.resizing)))
+        let update = changed || (self.pending_drag && !self.input.down[0]);
+        self.pending_drag = self.input.down[0] && (changed || self.pending_drag);
+        Ok(Some(update))
     }
 }
 

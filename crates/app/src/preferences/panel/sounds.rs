@@ -1,5 +1,5 @@
 use super::*;
-use pixo_ui::{pt, Cursor};
+use pixo_ui::Cursor;
 
 fn volume_step(current: i32, max: i32, steps: i32) -> i32 {
     current.saturating_add(steps).clamp(0, max)
@@ -121,14 +121,7 @@ impl Form<'_, '_, '_> {
             self.ui.animate();
         }
         let y = track.cy();
-        let filled = length * next as f32 / limit as f32;
         let tint = if muted { self.th.dim } else { self.th.accent };
-        self.ui
-            .cv
-            .fill_rrect(rect(start, y - 2., length, 4.), 2., self.th.ink.a(0.16));
-        self.ui
-            .cv
-            .fill_rrect(rect(start, y - 2., filled, 4.), 2., tint);
         if limit == 200 {
             self.ui.cv.fill_rrect(
                 rect(start + length * 0.5 - 1., y - 5., 2., 10.),
@@ -136,15 +129,7 @@ impl Form<'_, '_, '_> {
                 self.th.ink.a(0.60),
             );
         }
-        let hover = self.ui.feedback(mix(k, 111), &res, 0.78);
-        if focus {
-            self.ui
-                .cv
-                .fill_circle(pt(start + filled, y), 10., tint.a(0.24));
-        }
-        self.ui
-            .cv
-            .fill_circle(pt(start + filled, y), 6. + hover, tint);
+        self.slider_rail(&res, focus, rect(start, y - 2., length, 4.), next as f32 / limit as f32, 0., tint);
         self.ui.cv.text(
             &format!("{next}%"),
             rect(b.right() - 68., top, 52., 22.),

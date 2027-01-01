@@ -3,6 +3,28 @@ use super::*;
 use pixo_kit::fill_shape;
 use pixo_ui::{pt, Stroke, TextStyle};
 
+// Keep the input and shortcut stationary as Open chat changes to Send.
+// Distinct hit IDs prevent a held click from sending a newly arrived draft.
+fn overview_action(ui: &mut Ui, th: &pixo_kit::Theme, r: Rect, send: bool) -> bool {
+    use pixo_core::loc::{is_rtl, tr};
+    let key = if send { id("chat.go") } else { id("overview.open") };
+    let (hit, scale) = pixo_kit::draw_capsule(ui, th, key, r, Tone::Accent);
+    let label = tr(if send { "Send" } else { "Open chat" });
+    let style = th.text(12.).semibold().color(th.on_accent).center().middle().trim();
+    let measured = ui.cv.measure(label, &style, f32::INFINITY).w.ceil().max(1.);
+    let width = measured.min(r.w - 32.);
+    let style = style.size((12. * width / measured).max(10.));
+    let dir = if is_rtl() { -1. } else { 1. };
+    let glyph = if send { "\u{E724}" } else if is_rtl() { "\u{E72B}" } else { "\u{E72A}" };
+    let nudge = ui.fade(pixo_ui::mix(key, 5), hit.hovered && !hit.held, 0.12);
+    ui.push_zoom(scale, r.center());
+    ui.cv.text(label, rect(r.cx() - dir * 10. - width * 0.5, r.y, width, r.h), &style);
+    let arrow = r.cx() + dir * (width * 0.5 + 4. + 2. * nudge);
+    ui.cv.text(glyph, rect(arrow - 8., r.y, 16., r.h), &TextStyle::icon(13., th.on_accent));
+    ui.pop();
+    hit.clicked
+}
+
 fn greeting(hour: u32) -> &'static str {
     match hour {
         0..=4 => "Up late?",
@@ -431,16 +453,17 @@ impl ChatPanel {
             }
             return false;
         }
-        let mut go = input(
+        let action = rect(r.right() - 106., r.y, 106., 34.);
+        let tab = rect(action.x - 40., r.y + 5., 34., 24.);
+        let enter = input(
             ui,
             cx,
             "chat.prompt",
-            rect(r.x, r.y, r.w - 84., 34.),
+            rect(r.x, r.y, tab.x - r.x - 6., 34.),
             &mut self.prompt,
             "Ask anything",
         )
         .1;
-        let tab = rect(r.right() - 78., r.y + 5., 38., 24.);
         let promote = row_button(ui, th, id("overview.tab"), tab);
         fill_shape(
             ui,
@@ -451,26 +474,16 @@ impl ChatPanel {
         );
         ui.cv.text("Tab", tab, &th.text(11.).middle().center());
         ui.tip(&promote, tab, &t("Open full chat without sending"));
-        if promote.clicked {
+        let send = !self.prompt.trim().is_empty();
+        let primary = overview_action(ui, th, action, send) || enter;
+        if promote.clicked || (primary && !send) {
             if cx.settings.ai_history {
                 self.resume();
             }
             open = true;
-        }
-        go |= pixo_kit::circle_button(
-            ui,
-            th,
-            id("chat.go"),
-            rect(r.right() - 34., r.y, 34., 34.),
-            "\u{E72A}",
-            15.,
-        )
-        .clicked;
-        if go {
+        } else if primary {
             open = true;
-            if !self.prompt.trim().is_empty() {
-                self.submit_prompt(ui, cx);
-            }
+            self.submit_prompt(ui, cx);
         }
         for (i, label) in ["Recent chats", "Ideas"].iter().enumerate() {
             ui.cv.text(

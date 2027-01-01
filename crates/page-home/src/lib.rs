@@ -312,16 +312,23 @@ impl HomePage {
         let Some(svc) = &self.svc else { return };
         let media = svc.media.snapshot();
         let audio = svc.audio.snapshot();
+        if self.s.media.current != media.current || self.s.media.track_serial != media.track_serial {
+            self.seek = None;
+        }
         // Matching a session scans mixer paths. A changing playhead doesn't
         // invalidate that mapping, but a new player or mixer snapshot does.
         if self.s.media.source_app != media.source_app || self.s.media.current != media.current
             || !Arc::ptr_eq(&self.s.audio, &audio)
         {
-            self.s.app_volume = if media.has_session() {
+            let app_volume = if media.has_session() {
                 svc.audio.find_app(&media.source_app).map(|a| (a.key, a.volume))
             } else {
                 None
             };
+            if self.s.app_volume.as_ref().map(|a| &a.0) != app_volume.as_ref().map(|a| &a.0) {
+                self.app_touch = None;
+            }
+            self.s.app_volume = app_volume;
         }
         self.s.media = media;
         self.s.audio = audio;

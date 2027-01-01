@@ -5,16 +5,9 @@
 //! says something changed, updates a plain [`Snapshot`] behind a mutex, and calls the `wake` it was given. The UI
 //! reads `snapshot()` (cheap) and counts the seconds itself with `position_now()`: nothing here ticks.
 //!
-//! Which player is "the" one in front, in order:
-//! 1. the one you picked, while it's open;
-//! 2. the one in front that you just paused, for 45 s (its play button stays where you left it) unless another
-//!    player starts meanwhile;
-//! 3. the player Windows just moved its own media keys to, if it plays;
-//! 4. the one in front, while it plays;
-//! 5. whatever else plays: Windows' own choice first, then the one that started last;
-//! 6. nothing plays: the one in front stays; else Windows' choice, an app, a tab.
-//!
-//! A player that starts while the one in front is paused takes the front at once (you moved on).
+//! The most recently started playing source leads. A manual choice lasts until
+//! another starts or the chosen player pauses. When several sources are already
+//! playing at startup, Windows breaks the tie. When all pause, keep the last one.
 
 use crate::art::{self, ArtInfo};
 use crate::tidy;
@@ -116,8 +109,7 @@ pub struct Snapshot {
     pub art_info: ArtInfo,
     /// Changes whenever `art` does: decode the picture again only then.
     pub art_serial: u64,
-    /// Goes up by one when a new song starts (not when another player merely comes to the front): the moment to
-    /// announce it.
+    /// Changes when the front player or its track changes, even for identical titles.
     pub track_serial: u64,
 }
 
@@ -230,8 +222,8 @@ impl Media {
 
     fn play_command(&self, requested: Option<bool>, expected: Option<u32>) -> bool {
         let mut f = lock(&self.0.shared.front);
-        let Some(id) = f.snap.current else { return false };
-        if expected.is_some_and(|player| player != id || !f.snap.playing) {
+        let Some(id) = f.snap.target() else { return false };
+        if expected.is_some_and(|player| player != id.player || !f.snap.playing) {
             return false;
         }
         let playing = requested.unwrap_or(!f.snap.playing);
@@ -253,19 +245,19 @@ impl Media {
 
     /// Instant.
     pub fn next(&self) -> bool {
-        self.snapshot().current.is_some_and(|id| self.send(Msg::Skip(id, true)))
+        self.snapshot().target().is_some_and(|id| self.send(Msg::Skip(id, true)))
     }
 
     /// Instant.
     pub fn previous(&self) -> bool {
-        self.snapshot().current.is_some_and(|id| self.send(Msg::Skip(id, false)))
+        self.snapshot().target().is_some_and(|id| self.send(Msg::Skip(id, false)))
     }
 
     /// Moves to a place in the song. Shown at once; many in a row (a slider being dragged) reach the player as the
     /// last one. Instant.
     pub fn seek(&self, to: Duration) -> bool {
         let mut f = lock(&self.0.shared.front);
-        let Some(id) = f.snap.current else { return false };
+        let Some(id) = f.snap.target() else { return false };
         let to = if f.snap.duration.is_zero() { to } else { to.min(f.snap.duration) };
         // Target the player on screen. A source switch can overtake coalesced seeks.
         if !self.send(Msg::Seek(id, to)) {
@@ -280,16 +272,15 @@ impl Media {
 
     /// Shuffle on or off (the app's own; when it offers it). Instant.
     pub fn toggle_shuffle(&self) -> bool {
-        self.snapshot().current.is_some_and(|id| self.send(Msg::Shuffle(id)))
+        self.snapshot().target().is_some_and(|id| self.send(Msg::Shuffle(id)))
     }
 
     /// Repeat: off, then the whole list, then this song, then off again. Instant.
     pub fn cycle_repeat(&self) -> bool {
-        self.snapshot().current.is_some_and(|id| self.send(Msg::Repeat(id)))
+        self.snapshot().target().is_some_and(|id| self.send(Msg::Repeat(id)))
     }
 
-    /// You picked this player ([`Player::id`]): the notch follows it until it closes, or until another one starts
-    /// while it's paused. Instant.
+    /// Show a specific player until it pauses, closes or another source starts.
     pub fn select(&self, player: u32) -> bool {
         self.send(Msg::Select(player))
     }
@@ -307,7 +298,7 @@ impl Media {
     /// its app's window instead). Instant.
     pub fn focus_tab(&self) -> bool {
         let snap = self.snapshot();
-        snap.is_web && snap.current.is_some_and(|id| self.send(Msg::Focus(id)))
+        snap.is_web && snap.target().is_some_and(|id| self.send(Msg::Focus(id)))
     }
 
     /// Whether a song that comes without a cover gets its album's, looked up by name in Apple's public music
@@ -326,6 +317,20 @@ impl Media {
 /// A cover's bytes and what it looks like.
 type Art = (Vec<u8>, ArtInfo);
 
+/// Browsers reuse the same Windows session across tabs. A queued control
+/// belongs to the track the user saw when the command was issued.
+#[derive(Clone, Copy)]
+struct Target {
+    player: u32,
+    track: u64,
+}
+
+impl Snapshot {
+    fn target(&self) -> Option<Target> {
+        Some(Target { player: self.current?, track: self.track_serial })
+    }
+}
+
 enum Msg {
     Sessions,
     Current,
@@ -337,17 +342,16 @@ enum Msg {
     WebArt { id: u32, from: String, art: Option<Art> },
     /// `Err`: no answer (offline): asked again another time.
     Cover { key: String, art: Result<Option<Art>, ()> },
-    Play(u32, bool),
-    Skip(u32, bool),
-    Seek(u32, Duration),
-    Shuffle(u32),
-    Repeat(u32),
+    Play(Target, bool),
+    Skip(Target, bool),
+    Seek(Target, Duration),
+    Shuffle(Target),
+    Repeat(Target),
     Select(u32),
-    Focus(u32),
+    Focus(Target),
     Stop,
 }
 
-const HOLD: Duration = Duration::from_secs(45);
 const SETTLE: Duration = Duration::from_millis(150);
 /// Windows' clock (100 ns since 1601) on 1 January 2000: an older "last updated" means the app gave none.
 const YEAR_2000: i64 = 125_911_584_000_000_000;
@@ -376,6 +380,9 @@ struct P {
     playing: bool,
     /// Goes up each time it starts: among several that play, the latest is the one you moved to.
     seq: u64,
+    /// Browsers reuse a session across tabs. Preserve the event order through
+    /// metadata debounce, without treating an artwork refresh as playback.
+    pending_title: Option<u64>,
     /// Its title or cover changed: read them at `load_at` (apps fire several changes in a row; settle first),
     /// `load_by` at the latest.
     load_at: Option<Instant>,
@@ -431,6 +438,7 @@ impl P {
             album: String::new(),
             playing: false,
             seq: 0,
+            pending_title: None,
             load_at: None,
             load_by: None,
             art_attempt: 0,
@@ -578,6 +586,16 @@ impl P {
         }
     }
 
+    fn changed_title(&mut self, title: &str) -> bool {
+        let Some(order) = self.pending_title.take() else { return false };
+        if self.playing && order > self.seq && !self.title.is_empty()
+            && !title.is_empty() && !self.title.eq_ignore_ascii_case(title) {
+            self.seq = order;
+            return true;
+        }
+        false
+    }
+
     fn available(&self) -> bool {
         !self.inactive && !self.image_only && (!self.title.trim().is_empty() || self.web.is_some()
             || self.timeline && !self.duration.is_zero() && (self.can_seek || self.can_pause || self.can_play))
@@ -630,22 +648,14 @@ fn same_recording(p: &P, title: &str, artist: &str, duration: f64, playing: bool
         && p.playing == playing
 }
 
-/// The player to put in front (the rules at the top of this file). `hold`: the one in front was just paused.
-/// `prefer`: Windows just moved to this one, or it just started. `system`: the one Windows' media keys go to.
-fn choose(all: &[Candidate], chosen: Option<u32>, front: Option<u32>, hold: bool, prefer: Option<u32>, system: Option<u32>) -> Option<u32> {
+/// Windows can report an old key target after the browser has started a
+/// different tab. It is a tiebreaker only when no newer start is known.
+fn choose(all: &[Candidate], chosen: Option<u32>, front: Option<u32>, system: Option<u32>) -> Option<u32> {
     let open = |id: Option<u32>| id.and_then(|id| all.iter().find(|c| c.id == id));
-    if let Some(c) = open(chosen) {
-        return Some(c.id);
-    }
-    let front = open(front);
-    if let Some(c) = front.filter(|_| hold) {
-        return Some(c.id);
-    }
-    if let Some(c) = open(prefer).filter(|c| c.playing).or(front.filter(|c| c.playing)) {
-        return Some(c.id);
-    }
-    let playing = all.iter().filter(|c| c.playing).max_by_key(|c| (Some(c.id) == system, c.seq, !c.web, Reverse(c.id)));
-    playing.or(front).or(open(system)).or_else(|| all.iter().find(|c| !c.web)).or(all.first()).map(|c| c.id)
+    let playing = all.iter().filter(|c| c.playing)
+        .max_by_key(|c| (c.seq, Some(c.id) == system, Some(c.id) == front, !c.web, Reverse(c.id)));
+    open(chosen).or(playing).or(open(front)).or(open(system))
+        .or_else(|| all.iter().find(|c| !c.web)).or(all.first()).map(|c| c.id)
 }
 
 type SharedArt = (Arc<Vec<u8>>, ArtInfo);
@@ -714,21 +724,21 @@ struct Worker {
     mgr_tokens: [Option<i64>; 2],
     retry_at: Option<Instant>,
     players: Vec<P>,
+    /// Start order of tabs currently represented by their Windows session.
+    mirrored: HashMap<String, (u64, bool)>,
     next_id: u32,
     seq: u64,
     art_serial: u64,
     front: Option<u32>,
-    chosen: Option<u32>,
-    hold_until: Option<Instant>,
-    /// Until then a change of title isn't a new song to announce (another player came to the front, the first look).
-    quiet_until: Instant,
-    shown: (String, String),
+    /// Player and sequence at the time of a manual choice.
+    chosen: Option<(u32, u64)>,
+    shown: (Option<u32>, String, String),
     track_serial: u64,
     /// Covers looked up by name this session (a miss too), and the lookups under way.
     covers: CoverCache,
     asking: HashSet<String>,
     /// The latest place asked for, and how many asks it stands for.
-    seek: Option<(u32, Duration)>,
+    seek: Option<(Target, Duration)>,
     seeks: u32,
     /// Publish and wake the UI / publish only (a position set right by a hair isn't worth a frame).
     dirty: bool,
@@ -746,13 +756,12 @@ impl Worker {
             mgr_tokens: [None; 2],
             retry_at: None,
             players: Vec::new(),
+            mirrored: HashMap::new(),
             next_id: 0,
             seq: 0,
             art_serial: 0,
             front: None,
             chosen: None,
-            hold_until: None,
-            quiet_until: Instant::now() + Duration::from_secs(3600),
             shown: Default::default(),
             track_serial: 0,
             covers: CoverCache::default(),
@@ -771,10 +780,8 @@ impl Worker {
         self.connect();
         self.sync_sessions(true);
         self.sync_web();
-        self.pick(None);
+        self.pick();
         self.tick(); // titles and covers before the first look: no blank moment
-        // (what's already playing when the notch starts isn't "a new song": its title arrives within this)
-        self.quiet_until = Instant::now() + Duration::from_millis(1500);
         self.dirty = true;
         'run: loop {
             self.flush();
@@ -810,14 +817,6 @@ impl Worker {
 
     fn front_index(&self) -> Option<usize> {
         self.front.and_then(|id| self.index(id))
-    }
-
-    fn front_playing(&self) -> bool {
-        self.front_index().is_some_and(|i| self.players[i].playing)
-    }
-
-    fn quiet(&mut self) {
-        self.quiet_until = Instant::now() + Duration::from_secs(3);
     }
 
     // ── Windows' sessions ──
@@ -917,58 +916,58 @@ impl Worker {
             self.started(id);
         }
         self.sync_web(); // a tab Windows now shows itself drops out of the extension's list (and back)
-        self.pick(None);
+        self.pick();
     }
 
     /// A player is gone: forgotten, and no longer the pick or the one in front.
     fn close(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         unsubscribe(&self.players.remove(i));
-        if self.chosen == Some(id) {
+        if self.chosen.is_some_and(|(picked, _)| picked == id) {
             self.chosen = None;
         }
         if self.front == Some(id) {
             self.front = None;
-            self.hold_until = None;
-            self.quiet(); // the same songs, another player in front: nothing to announce
         }
         self.dirty = true;
     }
 
-    /// A player started. While the one in front is paused, that's you moving on: it takes the front.
+    /// Assign the order at the playback edge. Reading a late title or timeline
+    /// can expose this player, but must not make it newer than a later start.
     fn started(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
         self.seq += 1;
-        if let Some(i) = self.index(id) {
-            self.players[i].seq = self.seq;
-            if !self.players[i].available() { return; }
-        }
-        if self.front == Some(id) {
-            self.hold_until = None;
-        } else if !self.front_playing() {
-            self.chosen = None;
-            self.hold_until = None;
-            self.pick(Some(id));
-        }
+        self.players[i].seq = self.seq;
     }
 
-    /// A player paused. The one in front stays there for a while (its play button right where you left it) instead
-    /// of jumping to whatever else plays.
     fn paused(&mut self, id: u32) {
-        if self.front == Some(id) && self.hold_until.is_none() {
-            self.hold_until = Some(Instant::now() + HOLD); // counted from the pause, not from the latest update
+        if self.chosen.is_some_and(|(picked, _)| picked == id) {
+            self.chosen = None;
         }
     }
 
-    fn pick(&mut self, prefer: Option<u32>) {
-        let all: Vec<Candidate> = self.players.iter().filter(|p| p.available()).map(|p| Candidate { id: p.id, playing: p.playing, seq: p.seq, web: p.web.is_some() }).collect();
-        let to = choose(&all, self.chosen, self.front, self.hold_until.is_some(), prefer, self.system_current());
-        if to == self.front {
-            return;
+    fn pick(&mut self) {
+        let all: Vec<Candidate> = self.players.iter().filter(|p| p.available())
+            .map(|p| Candidate { id: p.id, playing: p.playing, seq: p.seq, web: p.web.is_some() }).collect();
+        if let Some((id, when)) = self.chosen {
+            if !all.iter().any(|p| p.id == id) || all.iter().any(|p| p.playing && p.id != id && p.seq > when) {
+                self.chosen = None;
+            }
         }
-        self.front = to;
-        self.hold_until = None;
-        self.dirty = true;
-        self.cover_for_front();
+        // Only cross into Windows when it can affect the result. Most events
+        // have exactly one most-recent playing source.
+        let tied = if let Some(newest) = all.iter().filter(|p| p.playing).map(|p| p.seq).max() {
+            all.iter().filter(|p| p.playing && p.seq == newest).nth(1).is_some()
+        } else {
+            all.len() > 1 && self.front.is_none()
+        };
+        let system = if tied && self.chosen.is_none() { self.system_current() } else { None };
+        let to = choose(&all, self.chosen.map(|(id, _)| id), self.front, system);
+        if to != self.front {
+            self.front = to;
+            self.dirty = true;
+            self.cover_for_front();
+        }
     }
 
     fn playback_changed(&mut self, id: u32) {
@@ -977,11 +976,8 @@ impl Worker {
         let available = self.players[i].available();
         let change = read_playback(&mut self.players[i], false, now);
         read_timeline(&mut self.players[i], now);
-        if available != self.players[i].available() {
-            self.dirty = true;
-            self.pick(None);
-        }
-        if change.is_some() || self.front == Some(id) {
+        let availability_changed = available != self.players[i].available();
+        if availability_changed || change.is_some() || self.front == Some(id) {
             self.dirty = true;
         }
         match change {
@@ -992,8 +988,11 @@ impl Worker {
             Some(false) => self.paused(id),
             None => {}
         }
-        if change.is_some() && self.link.is_some() && tidy::is_browser(&self.players[i].app_id) {
-            self.sync_web();
+        if availability_changed || change.is_some() {
+            if self.link.is_some() && tidy::is_browser(&self.players[i].app_id) {
+                self.sync_web();
+            }
+            self.pick();
         }
     }
 
@@ -1006,7 +1005,7 @@ impl Worker {
         read_timeline(p, now);
         if available != p.available() {
             self.dirty = true;
-            self.pick(None);
+            self.pick();
             return;
         }
         if self.front == Some(id) {
@@ -1041,17 +1040,14 @@ impl Worker {
         let album = text(props.AlbumTitle());
         let available = p.available();
         p.image_only = image_only;
+        let switched = p.changed_title(&title);
         let new_track = title != p.title || artist != p.artist || (!album.is_empty() && !p.album.is_empty() && album != p.album);
         let album_changed = album != p.album;
         (p.title, p.artist, p.album) = (title, artist, album);
         let changed = p.update_art(thumb, new_track, &mut self.art_serial) || new_track || album_changed;
-        if available != p.available() {
-            let newly_playing = p.available() && p.playing;
+        if available != p.available() || switched {
             self.dirty = true;
-            if newly_playing && !self.front_playing() {
-                self.started(id);
-            }
-            self.pick(None);
+            self.pick();
         }
         if changed {
             self.dirty = true;
@@ -1098,8 +1094,13 @@ impl Worker {
     /// The tab Windows already shows (its browser's own session) stays Windows': that one has all the buttons.
     fn sync_web(&mut self) {
         let Some(link) = &self.link else { return };
+        self.apply_tabs(link.tabs());
+    }
+
+    fn apply_tabs(&mut self, tabs: Vec<WebTab>) {
         let mut claimed = HashMap::new();
-        let want: Vec<WebTab> = link.tabs().into_iter().filter(|t| {
+        let mut mirrored = HashMap::new();
+        let want: Vec<WebTab> = tabs.into_iter().filter(|t| {
             if t.title.trim().is_empty() && !t.playing && t.dur == 0. { return false; }
             let (title, artist) = tidy::tidy(&t.title, &t.artist, true);
             let (title, artist) = (title.trim().to_lowercase(), artist.trim().to_lowercase());
@@ -1109,13 +1110,20 @@ impl Worker {
                     && same_recording(p, &title, &artist, t.dur, t.playing)
             });
             if let Some(p) = matched {
-                claimed.insert(p.id, t.art.clone());
+                let standalone = self.players.iter().find(|w| w.web.as_ref().is_some_and(|web| web.key == t.key));
+                let order = standalone.map_or(p.seq, |w| w.seq.max(p.seq));
+                mirrored.insert(t.key.clone(), (order, t.playing));
+                claimed.insert(p.id, (t.art.clone(), order));
+                if let (Some(w), Some((id, when))) = (standalone, self.chosen) {
+                    if w.id == id { self.chosen = Some((p.id, when)); }
+                }
             }
             matched.is_none()
         }).collect();
         let mut art_changed = false;
         for p in self.players.iter_mut().filter(|p| p.session.is_some()) {
-            let art = claimed.remove(&p.id).flatten();
+            let (art, order) = claimed.remove(&p.id).unwrap_or((None, p.seq));
+            p.seq = order;
             if p.tab_art != art {
                 p.tab_art = art;
                 art_changed |= Some(p.id) == self.front;
@@ -1142,19 +1150,27 @@ impl Worker {
             };
             let front = self.front == Some(self.players[i].id);
             let p = &mut self.players[i];
+            // Reject pre-command reports and stale snapshots from another tab's update.
+            if p.local_at.is_some_and(|l| t.at < l && now.saturating_duration_since(l) < Duration::from_secs(2))
+                || p.web.as_ref().is_some_and(|old| t.at + Duration::from_millis(20) < old.at) {
+                continue;
+            }
+            let new_title = p.title != title && !p.title.is_empty() && !title.is_empty();
             changed |= p.title != title || p.artist != artist;
             (p.title, p.artist) = (title, artist);
-            // what a button here just asked for (a seek, a pause) is newer than a report from before it
-            let old_news = p.local_at.is_some_and(|l| t.at < l && now.saturating_duration_since(l) < Duration::from_secs(2));
-            if !old_news {
+            {
                 let before = (p.pos_now(now), p.duration);
                 if p.web.is_none() {
                     p.playing = t.playing;
-                    if t.playing {
-                        events.push((p.id, true));
+                    // Chromium changed which tab it exposes to Windows. The
+                    // previous tab becoming visible again isn't a new start.
+                    match self.mirrored.get(&t.key) {
+                        Some(&(seq, was_playing)) if was_playing == t.playing => p.seq = seq,
+                        _ if t.playing => events.push((t.at, p.id, true)),
+                        _ => {}
                     }
-                } else if p.set_playing(t.playing, now) {
-                    events.push((p.id, t.playing));
+                } else if p.set_playing(t.playing, now) || (t.playing && new_title) {
+                    events.push((t.at, p.id, t.playing));
                     changed = true;
                 }
                 (p.pos, p.pos_at, p.duration) = (Duration::from_secs_f64(t.pos), t.at, Duration::from_secs_f64(t.dur));
@@ -1213,7 +1229,10 @@ impl Worker {
             pixo_core::log!("browser tabs: {}", self.players.iter().filter(|p| p.web.is_some()).count());
             self.dirty = true;
         }
-        for (id, started) in events {
+        self.mirrored = mirrored;
+        // Extension tabs arrive in browser order, not playback order.
+        events.sort_by_key(|e| e.0);
+        for (_, id, started) in events {
             if started {
                 self.started(id);
             } else {
@@ -1221,7 +1240,7 @@ impl Worker {
             }
         }
         if changed {
-            self.pick(None);
+            self.pick();
         }
         if art_changed {
             self.cover_for_front();
@@ -1240,6 +1259,7 @@ impl Worker {
         let Some(i) = self.front_index() else { return };
         let now = Instant::now();
         let id = self.players[i].id;
+        let before = (self.players[i].playing, self.players[i].seq, self.chosen);
         if self.players[i].set_playing(target, now) {
             if target {
                 self.started(id);
@@ -1247,6 +1267,7 @@ impl Worker {
                 self.paused(id);
             }
         }
+        self.pick();
         self.dirty = true;
         self.flush(); // shown before the player has answered
         let p = &mut self.players[i];
@@ -1267,13 +1288,18 @@ impl Worker {
             false
         };
         if !done {
-            // it refused: back to what it really does
+            // A refused command or a closed transport must not leave a
+            // speculative pause pointing the next button at another app.
+            self.players[i].set_playing(before.0, Instant::now());
+            self.players[i].seq = before.1;
+            self.chosen = before.2;
             if self.players[i].web.is_some() {
                 self.players[i].local_at = None;
                 self.sync_web();
             } else {
                 self.playback_changed(id);
             }
+            self.pick();
             self.dirty = true;
         }
     }
@@ -1290,11 +1316,21 @@ impl Worker {
         }
     }
 
+    fn still_showing(&self, target: Target) -> bool {
+        // A title change and a command can also arrive in the same batch,
+        // before flush() assigns the next public serial.
+        self.track_serial == target.track && self.front == Some(target.player)
+            && self.shown.0 == self.front && self.front_index().is_some_and(|i| {
+                let p = &self.players[i];
+                self.shown.1 == p.title && self.shown.2 == p.artist
+            })
+    }
+
     fn do_seek(&mut self) {
         let Some((id, to)) = self.seek.take() else { return };
         let asks = std::mem::take(&mut self.seeks);
         self.unpend(asks);
-        if self.front != Some(id) { return; }
+        if !self.still_showing(id) { self.dirty = true; return; }
         let Some(i) = self.front_index() else { return };
         let now = Instant::now();
         let p = &mut self.players[i];
@@ -1354,14 +1390,11 @@ impl Worker {
         if !self.players.iter().any(|p| p.id == id && p.available()) {
             return;
         }
-        self.chosen = Some(id);
+        self.chosen = Some((id, self.seq));
         if let Some(i) = self.index(id) {
             self.players[i].refresh_if_missing(Instant::now());
         }
-        if self.front != Some(id) {
-            self.quiet(); // a switch, not a new song
-        }
-        self.pick(None);
+        self.pick();
     }
 
     // ── the loop's own work ──
@@ -1370,11 +1403,7 @@ impl Worker {
     fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Sessions => self.sync_sessions(false),
-            Msg::Current => {
-                // Windows moved its media keys to another player: if that one plays, the notch follows
-                let prefer = self.system_current();
-                self.pick(prefer);
-            }
+            Msg::Current => self.pick(),
             Msg::Playback(id) => self.playback_changed(id),
             Msg::RefreshArt(id) => {
                 if let Some(i) = self.front_index().filter(|&i| self.players[i].id == id) {
@@ -1384,6 +1413,10 @@ impl Worker {
             Msg::Props(id) => {
                 if let Some(i) = self.index(id) {
                     let (p, now) = (&mut self.players[i], Instant::now());
+                    if p.pending_title.is_none() && p.playing && !p.title.is_empty() && tidy::is_browser(&p.app_id) {
+                        self.seq += 1;
+                        p.pending_title = Some(self.seq);
+                    }
                     let by = *p.load_by.get_or_insert(now + SETTLE * 4);
                     p.load_at = Some((now + SETTLE).min(by));
                 }
@@ -1408,9 +1441,12 @@ impl Worker {
                 }
             }
             // Do not apply pending controls to a different app after a switch.
-            Msg::Play(id, _) if self.front != Some(id) => self.unpend(1),
+            Msg::Play(id, _) | Msg::Seek(id, _) if !self.still_showing(id) => {
+                self.unpend(1);
+                self.dirty = true;
+            }
             Msg::Skip(id, _) | Msg::Shuffle(id) | Msg::Repeat(id) | Msg::Focus(id)
-                if self.front != Some(id) => {}
+                if !self.still_showing(id) => {}
             Msg::Play(_, target) => self.play(target),
             Msg::Skip(_, next) => self.skip(next),
             Msg::Seek(id, to) => {
@@ -1431,7 +1467,7 @@ impl Worker {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.players.iter().filter_map(|p| p.load_at).chain(self.hold_until).chain(self.retry_at).min()
+        self.players.iter().filter_map(|p| p.load_at).chain(self.retry_at).min()
     }
 
     fn tick(&mut self) {
@@ -1441,14 +1477,6 @@ impl Worker {
             if let Some(i) = self.index(id) {
                 (self.players[i].load_at, self.players[i].load_by) = (None, None);
                 self.load(id);
-            }
-        }
-        if self.hold_until.is_some_and(|t| t <= now) {
-            // paused for a while: whatever else has been playing alongside may take the front now
-            self.hold_until = None;
-            if !self.front_playing() && self.chosen.is_none_or(|id| self.index(id).is_none()) {
-                self.quiet(); // the same songs, another player in front: nothing to announce
-                self.pick(None);
             }
         }
         if self.retry_at.is_some_and(|t| t <= now) {
@@ -1479,18 +1507,19 @@ impl Worker {
             (snap.can_shuffle, snap.can_repeat, snap.shuffle, snap.repeat) = (p.can_shuffle, p.can_repeat, p.shuffle, p.repeat);
             (snap.art, snap.art_info, snap.art_serial) = (p.art.clone(), p.art_info, p.art_serial);
         }
-        // a new title in front is a new song to announce, unless the front itself just changed hands
-        let shown = front.map(|p| (p.title.clone(), p.artist.clone())).unwrap_or_default();
-        if shown != self.shown {
-            if !shown.0.is_empty() && Instant::now() >= self.quiet_until {
+        // Identity is independent of cover downloads and position updates.
+        if self.shown.0 != snap.current || self.shown.1 != snap.title || self.shown.2 != snap.artist {
+            if snap.current.is_some() {
                 self.track_serial += 1;
             }
-            self.shown = shown;
+            self.shown.0 = snap.current;
+            self.shown.1.clone_from(&snap.title);
+            self.shown.2.clone_from(&snap.artist);
         }
         snap.track_serial = self.track_serial;
         {
             let mut f = lock(&self.shared.front);
-            if f.pending > 0 && f.snap.current == snap.current {
+            if f.pending > 0 && f.snap.current == snap.current && f.snap.track_serial == snap.track_serial {
                 (snap.playing, snap.position, snap.position_at) = (f.snap.playing, f.snap.position, f.snap.position_at);
             }
             f.snap = Arc::new(snap);
@@ -1545,7 +1574,10 @@ fn read_playback(p: &mut P, first: bool, now: Instant) -> Option<bool> {
         p.inactive = matches!(status, Status::Closed | Status::Stopped);
     }
     // "changing" is the gap between two songs: still playing, not a pause (no flicker of the pill or bars)
-    let playing = status == Some(Status::Playing) || (status == Some(Status::Changing) && p.playing);
+    let playing = match status {
+        None | Some(Status::Changing) => p.playing,
+        Some(status) => status == Status::Playing,
+    };
     if let Some(i) = &info {
         let rate = i.PlaybackRate().and_then(|r| r.Value()).ok().filter(|r| *r > 0.05 && *r < 16.0).unwrap_or(1.0);
         p.set_rate(rate, now);
@@ -1900,68 +1932,189 @@ mod tests {
     }
 
     #[test]
-    fn your_pick_wins_while_it_is_open() {
-        let all = [app(1, false, 0), app(2, true, 5), tab(3, true, 9)];
-        assert_eq!(choose(&all, Some(1), Some(2), false, Some(3), Some(2)), Some(1));
-        assert_eq!(choose(&all, Some(3), Some(2), true, None, Some(2)), Some(3));
-        // closed: forgotten, the rest of the rules decide
-        assert_eq!(choose(&all, Some(7), Some(2), false, None, None), Some(2));
+    fn latest_real_start_beats_the_old_front_and_stale_windows_target() {
+        let all = [app(1, true, 2), tab(2, true, 5), app(3, true, 3)];
+        assert_eq!(choose(&all, None, Some(1), Some(3)), Some(2));
+        assert_eq!(choose(&all, Some(1), Some(2), Some(3)), Some(1));
+        assert_eq!(choose(&all, Some(7), Some(2), None), Some(2));
+        let paused = [app(1, true, 2), tab(2, false, 5), app(3, true, 3)];
+        assert_eq!(choose(&paused, None, Some(2), Some(1)), Some(3));
+    }
+
+    fn test_worker() -> Worker {
+        let (tx, _) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            front: Mutex::new(Front { snap: Arc::default(), pending: 0 }),
+            cover_lookup: AtomicBool::new(false),
+        });
+        Worker::new(shared, Arc::new(|| {}), tx, None)
+    }
+
+    fn web(id: i64, playing: bool, title: &str, at: Instant) -> WebTab {
+        WebTab {
+            key: format!("Brave-{id}"), link: 1, tab_id: id, browser: "Brave".into(),
+            title: title.into(), artist: String::new(), site: "example.com".into(),
+            art: None, icon: None, playing, pos: 0., dur: 60., can_next: false, can_prev: false, at,
+        }
     }
 
     #[test]
-    fn a_paused_player_in_front_stays_while_another_plays() {
-        // you paused Spotify (1); the browser (2) has been playing alongside all the time
-        let all = [app(1, false, 3), app(2, true, 1)];
-        assert_eq!(choose(&all, None, Some(1), true, None, Some(2)), Some(1));
-        // even when Windows moves its media keys to the one that plays
-        assert_eq!(choose(&all, None, Some(1), true, Some(2), Some(2)), Some(1));
-        // 45 s later (no hold any more) the one that plays takes the front
-        assert_eq!(choose(&all, None, Some(1), false, None, Some(2)), Some(2));
-        // and if the paused one closes meanwhile, at once
-        assert_eq!(choose(&all[1..], None, Some(1), true, None, None), Some(2));
+    fn same_browser_switch_drops_the_previous_tracks_pending_controls() {
+        let mut w = test_worker();
+        let now = Instant::now();
+        w.apply_tabs(vec![web(1, true, "Film", now)]);
+        w.flush();
+        let target = lock(&w.shared.front).snap.target().unwrap();
+        assert!(w.still_showing(target));
+        {
+            let mut f = lock(&w.shared.front);
+            f.pending = 2;
+            let snap = Arc::make_mut(&mut f.snap);
+            snap.playing = false;
+            snap.position = secs(55.);
+        }
+        w.handle(Msg::Seek(target, secs(55.)));
+        w.apply_tabs(vec![web(1, true, "Podcast", now)]);
+        assert!(!w.still_showing(target));
+        w.flush();
+        let new = lock(&w.shared.front).snap.clone();
+        assert!(new.playing && new.position < secs(1.));
+        assert_eq!(new.current, Some(target.player));
+        w.do_seek();
+        w.handle(Msg::Play(target, false));
+        assert_eq!(lock(&w.shared.front).pending, 0);
+        w.apply_tabs(vec![web(1, true, "Film", now)]);
+        w.flush();
+        assert!(!w.still_showing(target));
     }
 
     #[test]
-    fn a_player_that_starts_while_the_front_is_paused_takes_it() {
-        // (the caller drops the pick and the hold, and prefers the one that started)
-        let all = [app(1, false, 1), app(2, true, 2), tab(3, true, 4)];
-        assert_eq!(choose(&all, None, Some(1), false, Some(3), Some(2)), Some(3));
-        // while the front plays, a start elsewhere changes nothing…
-        let all = [app(1, true, 1), app(2, true, 2)];
-        assert_eq!(choose(&all, None, Some(1), false, None, Some(1)), Some(1));
-        // …until Windows itself moves to it
-        assert_eq!(choose(&all, None, Some(1), false, Some(2), Some(2)), Some(2));
-        // Windows moving to a paused one doesn't pull the front off what plays
-        let all = [app(1, true, 1), app(2, false, 2)];
-        assert_eq!(choose(&all, None, Some(1), false, Some(2), Some(2)), Some(1));
+    fn browser_pause_resume_and_explicit_choice_follow_playback_edges() {
+        let mut w = test_worker();
+        let now = Instant::now();
+        let mut video = web(1, true, "Video", now);
+        let mut music = web(2, true, "Music", now - Duration::from_secs(4));
+        w.apply_tabs(vec![video.clone(), music.clone()]);
+        assert_eq!(w.front, Some(1));
+        w.flush();
+        let serial = w.track_serial;
+        music.at = now;
+        music.pos = 4.;
+        w.apply_tabs(vec![music.clone(), video.clone()]);
+        w.flush();
+        assert_eq!((w.front, w.track_serial), (Some(1), serial));
+        video.playing = false;
+        w.apply_tabs(vec![music.clone(), video.clone()]);
+        w.flush();
+        assert_eq!((w.front, w.track_serial), (Some(2), serial + 1));
+        w.select(1); // Deliberately inspect a paused source.
+        w.apply_tabs(vec![music.clone(), video.clone()]);
+        assert_eq!(w.front, Some(1));
+        video.playing = true;
+        music.playing = false;
+        w.apply_tabs(vec![music.clone(), video.clone()]);
+        assert_eq!(w.front, Some(1));
+        music.playing = true;
+        w.apply_tabs(vec![music.clone(), video.clone()]);
+        assert_eq!(w.front, Some(2));
+        music.title = "Another song".into();
+        w.apply_tabs(vec![video.clone(), music.clone()]);
+        video.playing = false;
+        w.apply_tabs(vec![video.clone(), music.clone()]);
+        video.playing = true;
+        w.apply_tabs(vec![video.clone(), music.clone()]);
+        assert_eq!(w.front, Some(1));
+        w.apply_tabs(vec![music]);
+        assert_eq!(w.front, Some(2));
+    }
+
+    #[test]
+    fn late_metadata_does_not_steal_playback_or_duplicate_track_events() {
+        let mut w = test_worker();
+        for (id, app) in [(1, "Brave"), (2, "Chrome")] {
+            let mut p = P::new(id, app.into());
+            p.playing = true;
+            w.players.push(p);
+            w.started(id);
+        }
+        w.players[1].title = "Same".into();
+        w.pick();
+        w.flush();
+        let serial = w.track_serial;
+        w.players[0].title = "Same".into();
+        w.pick();
+        w.flush();
+        assert_eq!((w.front, w.track_serial), (Some(2), serial));
+        w.handle(Msg::Props(1));
+        assert!(!w.players[0].changed_title("Same"));
+        w.handle(Msg::Props(1));
+        assert!(w.players[0].changed_title("Another tab"));
+        w.pick();
+        w.flush();
+        assert_eq!((w.front, w.track_serial), (Some(1), serial + 1));
+        w.handle(Msg::Props(1));
+        w.started(2);
+        assert!(w.players[0].changed_title("Late"));
+        w.pick();
+        assert_eq!(w.front, Some(2));
+    }
+
+    #[test]
+    fn rejected_pause_restores_the_correct_source_and_button_state() {
+        let mut w = test_worker();
+        for id in [1, 2] {
+            let mut p = P::new(id, "Mock".into());
+            p.title = format!("track {id}");
+            p.playing = true;
+            w.players.push(p);
+            w.started(id);
+        }
+        w.select(1);
+        w.play(false); // No transport, so the request is rejected.
+        w.flush();
+        let published = lock(&w.shared.front);
+        assert_eq!(published.snap.current, Some(1));
+        assert!(published.snap.playing);
+        assert_eq!(w.players[0].seq, 1);
+    }
+
+    #[test]
+    fn previously_mirrored_tab_reappearing_does_not_announce_a_restart() {
+        let mut w = test_worker();
+        let now = Instant::now();
+        w.mirrored.insert("Brave-1".into(), (1, true));
+        w.seq = 2;
+        w.apply_tabs(vec![web(2, true, "Recent", now), web(1, true, "Older", now)]);
+        assert_eq!(w.front, Some(1));
+        assert_eq!(w.players[1].seq, 1);
     }
 
     #[test]
     fn several_browsers_and_players_at_once() {
         // nothing in front yet (start-up): Windows' own choice among those that play
         let all = [app(1, true, 0), app(2, true, 0), tab(3, true, 0)];
-        assert_eq!(choose(&all, None, None, false, None, Some(2)), Some(2));
+        assert_eq!(choose(&all, None, None, Some(2)), Some(2));
         // Windows points at a paused one: of those that play, the one that started last
         let all = [app(1, false, 0), app(2, true, 3), app(3, true, 7), tab(4, true, 5)];
-        assert_eq!(choose(&all, None, None, false, None, Some(1)), Some(3));
+        assert_eq!(choose(&all, None, None, Some(1)), Some(3));
         // nothing Windows knows plays, but a tab does
         let all = [app(1, false, 0), tab(2, false, 0), tab(3, true, 1)];
-        assert_eq!(choose(&all, None, None, false, None, Some(1)), Some(3));
+        assert_eq!(choose(&all, None, None, Some(1)), Some(3));
         // a tie: apps before tabs, the older first
         let all = [tab(1, true, 0), app(2, true, 0), app(3, true, 0)];
-        assert_eq!(choose(&all, None, None, false, None, None), Some(2));
+        assert_eq!(choose(&all, None, None, None), Some(2));
     }
 
     #[test]
     fn when_nothing_plays_the_front_does_not_move() {
         let all = [app(1, false, 0), app(2, false, 9), tab(3, false, 0)];
-        assert_eq!(choose(&all, None, Some(3), false, None, Some(1)), Some(3));
-        assert_eq!(choose(&all, None, Some(2), false, Some(1), Some(1)), Some(2));
+        assert_eq!(choose(&all, None, Some(3), Some(1)), Some(3));
+        assert_eq!(choose(&all, None, Some(2), Some(1)), Some(2));
         // no front (it closed): Windows' choice, else an app, else a tab
-        assert_eq!(choose(&all, None, None, false, None, Some(2)), Some(2));
-        assert_eq!(choose(&all, None, Some(8), false, None, None), Some(1));
-        assert_eq!(choose(&all[2..], None, None, false, None, None), Some(3));
-        assert_eq!(choose(&[], Some(1), Some(1), true, Some(1), Some(1)), None);
+        assert_eq!(choose(&all, None, None, Some(2)), Some(2));
+        assert_eq!(choose(&all, None, Some(8), None), Some(1));
+        assert_eq!(choose(&all[2..], None, None, None), Some(3));
+        assert_eq!(choose(&[], Some(1), Some(1), Some(1)), None);
     }
 
     #[test]

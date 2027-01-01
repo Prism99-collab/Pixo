@@ -151,10 +151,8 @@ pub(super) fn row(
         .find(|s| !s.is_empty())
         .unwrap_or("");
     let preview = if draft.is_none() && pixo_notify::discord::is_row(&e.id) {
-        if line.starts_with("Last seen unread") {
-            pixo_core::loc::tr("Last seen unread in Discord")
-        } else if line.starts_with("Unread direct message") {
-            pixo_core::loc::tr("Unread · Tap to load preview")
+        if line.is_empty() || line.starts_with("Last seen unread") || line.starts_with("Unread direct message") {
+            pixo_core::loc::tr(if unread { "Unread" } else { "No preview" })
         } else {
             line
         }
