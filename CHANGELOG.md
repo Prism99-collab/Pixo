@@ -1,5 +1,34 @@
 # Changelog
 
+## [4.1.0] — 2027-01-01
+
+### One setup for work, another for after hours
+
+Try a quiet setup for work and a more colorful one for music or games. Open **Preferences → Profiles**, choose **Save as new**, and give it a name. You can switch from the top of the notch without reopening Preferences.
+
+- Your current setup becomes **Default** on your first update to 4.1. Save up to 16 profiles with their own colors, layout, shortcuts, animation timing and sounds.
+- Swipe left on a card or click its pencil to rename it, duplicate it or replace its saved settings. The pencil in the quick switcher opens that profile for editing without switching to it.
+- Your accounts, keys and privacy choices stay separate from profiles.
+
+### A closer look at your PC
+
+Wondering when the network slowed down or how high the CPU spiked? Move the pointer across a **Hardware** chart to see the reading and how long ago it was recorded. You can still click through to the detailed view.
+
+### Smaller changes you’ll notice
+
+- **Music and Home** follow the most recently started media session. When you pause it, Pixo looks for another session that’s still playing. Click the shorter Music visualizer to try Helix, Comet or Halo.
+- **Flow** puts notifications and alerts in one place. Open a recent file, jump to its folder or follow an alert to its source when available.
+- **Ask AI** now has an **Open chat** button. You can also press **Tab** to open the full conversation without sending a message.
+- **Neon** gets subtler page details and clearer sliders that reach the end of the track at 100%.
+
+### How to update
+
+Open **Preferences → Updates** and choose **Install and restart**. You can keep your existing installation and settings.
+
+For a first install, choose **x64** for Intel or AMD, or **ARM64** for Windows on Arm. The installers are unsigned. **SHA256SUMS.txt** lists the checksum for each download.
+
+[Setup and help](https://github.com/Prism99-collab/Pixo/blob/v4.1.0/docs/GUIDE.md) · [Full changes](https://github.com/Prism99-collab/Pixo/compare/v4.0.0...v4.1.0)
+
 ## [4.0.0] — 2026-12-31
 
 ### A quieter way to check Caps Lock

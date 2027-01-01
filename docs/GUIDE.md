@@ -20,6 +20,12 @@ Choose **… → Reorder** to move pages. Drag a page into place or select it an
 
 The gear beside Search opens Preferences. Under **Appearance → Idle**, choose what you want to see when Pixo folds away. Drag a reading to move it, or drag the preview edges to resize the notch. **Adjust** fits the selected readings. For a quieter background, turn off **Show particles** under **Appearance → Themes**.
 
+### Switch between saved setups
+
+In **Preferences → Profiles**, choose **Save as new** to capture your current layout, colors, timing, shortcuts and sounds. The first profile keeps the setup you had before the update. You can rename it, but you can’t delete it.
+
+Select the profile icon at the top of the notch to switch. Click the pencil beside a name to edit it without switching. In Preferences you can also swipe left on a profile card. **Duplicate** copies that saved setup. **Replace with current settings** overwrites it after confirmation.
+
 ## Common questions
 
 **Can I turn off the Caps Lock indicator?**
