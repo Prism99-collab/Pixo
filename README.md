@@ -7,7 +7,7 @@
 **A little notch for the things you reach for all day.**<br>
 Built in Rust by Prism.
 
-[**Download for Intel or AMD**](https://github.com/Prism99-collab/Pixo/releases/download/v4.1.0/Pixo-Setup-4.1.0-x64.exe)　·　[**Download for ARM64**](https://github.com/Prism99-collab/Pixo/releases/download/v4.1.0/Pixo-Setup-4.1.0-arm64.exe)
+[**Download for Intel or AMD**](https://github.com/Prism99-collab/Pixo/releases/download/v4.2.0/Pixo-Setup-4.2.0-x64.exe)　·　[**Download for ARM64**](https://github.com/Prism99-collab/Pixo/releases/download/v4.2.0/Pixo-Setup-4.2.0-arm64.exe)
 
 </div>
 

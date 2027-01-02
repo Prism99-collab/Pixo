@@ -1,5 +1,24 @@
 # Changelog
 
+## [4.2.0] — 2027-01-02
+
+### Faster searches and smoother page changes
+
+Start typing an app name, change your mind halfway through, then switch pages. Pixo now stops work on the old search sooner. It also picks up changes to your apps and files even when the total number of results stays the same.
+
+- **Search** checks open windows in the background so you can keep typing.
+- **Downloads** loads previews around the rows you can see. Removing a download while it’s stopping no longer lets another job take its slot too early.
+- **Music** prepares cover art and the blurred background off the main thread. If you skip a few tracks, an older cover can’t replace the current one.
+- **Navigation** keeps keystrokes and scrolling on the page you’re using while the previous page slides away.
+
+### How to update
+
+Open **Preferences → Updates** and choose **Install and restart**. Your profiles and settings stay in place.
+
+For a first install, choose **x64** for Intel or AMD, or **ARM64** for Windows on Arm. Both installers are unsigned. You can check your download against **SHA256SUMS.txt** below.
+
+[Setup and help](https://github.com/Prism99-collab/Pixo/blob/v4.2.0/docs/GUIDE.md) · [Full changes](https://github.com/Prism99-collab/Pixo/compare/v4.1.0...v4.2.0)
+
 ## [4.1.0] — 2027-01-01
 
 ### One setup for work, another for after hours
