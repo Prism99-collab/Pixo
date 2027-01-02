@@ -412,7 +412,7 @@ impl SearchPage {
             } else {
                 format
             },
-            self.wake.as_ref(),
+            if self.paused { None } else { self.wake.as_ref() },
         );
         if self.launcher {
             let key = id("launcher.preview.in");

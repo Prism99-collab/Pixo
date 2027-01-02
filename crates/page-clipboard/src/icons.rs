@@ -131,6 +131,22 @@ impl Cache {
         true
     }
 
+    /// Keep just the icons in the last painted frame for the outgoing slide.
+    /// Drop queued weak keys so the worker skips stale shell lookups.
+    pub fn pause(&mut self) {
+        self.worker = None;
+        self.images.retain(|_, slot| Some(slot.used) == self.frame
+            && matches!(slot.state, State::Ready(Some(_))));
+    }
+
+    pub fn draw_cached(&self, ui: &mut Ui, path: &str, r: Rect, rad: f32) -> bool {
+        if let Some(Slot { state: State::Ready(Some(img)), .. }) = self.images.get(path) {
+            ui.cv.image(img, r, rad, 1., Fit::Cover);
+            return true;
+        }
+        false
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, wake: &Wake, path: &str, r: Rect, rad: f32) -> bool {
         if path.starts_with("\\\\") {
             return false;

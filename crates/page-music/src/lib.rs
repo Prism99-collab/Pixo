@@ -14,6 +14,7 @@
 //!
 //! Lyrics come from `pixo_media::lyrics` (LRCLIB, kept on this PC once found), asked on a thread of their own.
 
+mod artwork;
 mod disc;
 mod finder;
 pub mod logic;
@@ -145,7 +146,7 @@ pub struct MusicPage {
     source_ids: Vec<u32>,
     // the cover
     pub(crate) art: Option<Image>,
-    art_px: Option<(usize, usize, Vec<u8>)>,
+    decoding: Option<artwork::Pending>,
     art_serial: Option<u64>,
     palette: Option<[Color;2]>,
     frame_position: Duration,
@@ -234,7 +235,7 @@ impl MusicPage {
             finder: None,
             demo: None,
             art: None,
-            art_px: None,
+            decoding: None,
             art_serial: None,
             palette:None,
             frame_position:Duration::ZERO,
@@ -451,48 +452,6 @@ impl MusicPage {
     }
 
     // ───────────────────────────── the cover ─────────────────────────────
-
-    fn sync_art(&mut self, ui: &mut Ui, snap: &Snapshot, settings: &Settings) {
-        let serial = if snap.has_session() { snap.art_serial } else { 0 };
-        if self.art_serial != Some(serial) {
-            self.art_serial = Some(serial);
-            self.art = None;
-            self.art_px = None;
-            if let Some(bytes) = snap.art.as_ref().filter(|_| snap.has_session()) {
-                self.art = ui.cv.g.image_from_bytes(bytes, 512);
-            } else if let Some(px) = self.demo.as_ref().and_then(|d| d.cover.as_ref()) {
-                self.art = ui.cv.g.image_from_bgra(240, 240, px);
-            }
-            // Keep the previous key until the comparison below so losing
-            // a cover also clears its old backdrop.
-            if self.art.is_some() {
-                ui.tween_restart(id("music.cover.in"), 0.2);
-            }
-        }
-        // Decode the blur source only if the user wants a backdrop. Disabling
-        // it must drop both the bitmap and its CPU copy, even mid-track.
-        let want = (settings.music_cover_bg && self.art.is_some()).then_some((serial, settings.music_bg_blur));
-        if want.is_none() {
-            self.art_px = None;
-        } else if self.art_px.is_none() && self.soft_key != want {
-            self.art_px = if let Some(bytes) = snap.art.as_ref().filter(|_| snap.has_session()) {
-                ui.cv.g.pixels_from_bytes(bytes, 192).map(|p| (p.width as usize, p.height as usize, p.bgra))
-            } else {
-                self.demo.as_ref().and_then(|d| d.cover.as_ref()).map(|px| (240, 240, px.clone()))
-            };
-        }
-        if want != self.soft_key {
-            let fresh = self.soft_key.map(|k| k.0) != want.map(|k| k.0);
-            self.soft_key = want;
-            self.soft = match (&self.art_px, want) {
-                (Some((w, h, px)), Some((_, blur))) => logic::soft_art(px, *w, *h, snap.art_info.crop, blur).and_then(|(w, h, px)| ui.cv.g.image_from_bgra(w, h, &px)),
-                _ => None,
-            };
-            if fresh && self.soft.is_some() {
-                ui.tween_restart(id("music.bg.in"), 0.0);
-            }
-        }
-    }
 
     /// The cover as the page's background: the art a few pixels wide, stretched soft, darkened, fading at the
     /// top (under the status line) and the bottom.
@@ -1563,7 +1522,8 @@ impl Page for MusicPage {
     fn release_graphics(&mut self) {
         self.art_serial = None;
         self.art = None;
-        self.art_px = None;
+        // Drop any buffered CPU pixels as well as Direct2D resources.
+        self.decoding = None;
         self.soft = None;
         self.soft_key = None;
         self.icons.clear();
@@ -1575,7 +1535,7 @@ impl Page for MusicPage {
         let snap = self.snapshot();
         self.sync_target(&snap);
         self.sync_song(&snap, cx.settings);
-        self.sync_art(ui, &snap, cx.settings);
+        if cx.current { self.sync_art(ui, &snap, cx.settings); }
         let view = logic::view_of(&cx.settings.music_view, cx.settings.lyrics_online);
         let pos = snap.position_now();
         self.frame_position=pos;

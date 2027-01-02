@@ -99,6 +99,7 @@ struct Inner {
     desktop_apps: Mutex<Arc<Vec<Entry>>>,
     /// When the list was last built (`tick_ms`).
     built_at: AtomicU64,
+    revision: AtomicU64,
     building: AtomicBool,
     /// Keys in lower case: capitals in a path don't make it another thing.
     usage: Arc<Mutex<HashMap<String, Seen>>>,
@@ -126,7 +127,22 @@ pub struct LauncherIndex {
     inner: Arc<Inner>,
 }
 
+impl Inner {
+    fn publish(&self, entries: Vec<Entry>) {
+        // Releasing the old list can free thousands of strings. Never make
+        // an input frame wait on that work while cloning the shared pointer.
+        let previous = std::mem::replace(&mut *lock(&self.entries), Arc::new(entries));
+        self.revision.fetch_add(1, Ordering::Release);
+        drop(previous);
+    }
+}
+
 impl LauncherIndex {
+    /// A refresh may replace a shortcut without changing the list length.
+    pub fn revision(&self) -> u64 {
+        self.inner.revision.load(Ordering::Acquire)
+    }
+
     /// Reads what was learned before (two small files: a millisecond or two). `wake` is called, from the index's
     /// own thread, each time a new list is ready.
     pub fn new(wake: Wake) -> LauncherIndex {
@@ -157,6 +173,7 @@ impl LauncherIndex {
                 entries: Mutex::default(),
                 desktop_apps: Mutex::default(),
                 built_at: AtomicU64::new(0),
+                revision: AtomicU64::new(0),
                 building: AtomicBool::new(false),
                 usage: Arc::new(Mutex::new(usage)),
                 picks: Arc::new(Mutex::new(picks)),
@@ -196,25 +213,34 @@ impl LauncherIndex {
     /// work (about a second) is on a thread of its own, at the lowest priority, that ends when it's done.
     pub fn refresh(&self, force: bool) {
         let inner = &self.inner;
-        let fresh = !lock(&inner.entries).is_empty() && pixo_core::time::tick_ms().saturating_sub(inner.built_at.load(Ordering::Relaxed)) < 5 * 60_000;
+        let built = inner.built_at.load(Ordering::Relaxed);
+        let fresh = built != 0 && pixo_core::time::tick_ms().saturating_sub(built) < 5 * 60_000;
         if !force && fresh || inner.building.swap(true, Ordering::AcqRel) {
             return;
         }
         let inner = inner.clone();
         let started = std::thread::Builder::new().name("Launcher index".into()).spawn(move || {
             shell::thread_priority(-2);
-            let list = build(|registered| {
-                // Publish launch targets before walking Documents and Downloads.
-                // Keep the previous complete snapshot during later refreshes.
-                let shortcuts = desktop_shortcuts();
-                *lock(&inner.desktop_apps) = Arc::new(shortcuts);
-                if !registered.is_empty() && lock(&inner.entries).is_empty() {
-                    *lock(&inner.entries) = Arc::new(registered.to_vec());
-                    (inner.wake)();
-                }
-            });
-            *lock(&inner.entries) = Arc::new(list);
-            inner.built_at.store(pixo_core::time::tick_ms(), Ordering::Relaxed);
+            // A shell extension failure must not leave the launcher in
+            // "loading" forever or discard the last good catalogue.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let list = build(|registered| {
+                    // Publish launch targets before walking Documents and Downloads.
+                    // Keep the previous complete snapshot during later refreshes.
+                    let shortcuts = desktop_shortcuts();
+                    *lock(&inner.desktop_apps) = Arc::new(shortcuts);
+                    if !registered.is_empty() && lock(&inner.entries).is_empty() {
+                        inner.publish(registered.to_vec());
+                        (inner.wake)();
+                    }
+                });
+                inner.publish(list);
+                inner.built_at.store(pixo_core::time::tick_ms(), Ordering::Relaxed);
+            }));
+            if result.is_err() {
+                inner.built_at.store(0, Ordering::Relaxed);
+                log_err!("launcher index: scan interrupted");
+            }
             inner.building.store(false, Ordering::Release);
             (inner.wake)();
         });
@@ -478,7 +504,9 @@ fn walk(dir: &Path, label: &str, depth: u32, into: &mut Vec<Entry>) {
         let path = e.path();
         if meta.is_dir() {
             into.push(Entry::new(name.as_str(), path.to_string_lossy(), Kind::Folder, Some(label)));
-            if depth < 1 {
+            // Show the link itself. Following junctions can block a local
+            // refresh on an unavailable network drive or hydrate cloud data.
+            if depth < 1 && meta.file_attributes() & (0x400 | 0x1000) == 0 {
                 walk(&path, &format!("{label} › {name}"), depth + 1, into);
             }
         } else if !is_junk(&name, false) {
@@ -522,7 +550,11 @@ pub fn ranked(e: &Entry, terms: &str, score: f64, bonus: f64) -> f64 {
     if score <= 0.0 {
         return 0.0;
     }
-    if e.key == fold(terms.trim()) {
+    rank_folded(e, &fold(terms.trim()), score, bonus)
+}
+
+pub(crate) fn rank_folded(e: &Entry, terms: &str, score: f64, bonus: f64) -> f64 {
+    if e.key == terms {
         return 2000.0 + score;
     }
     score + bonus.min(450.0)
@@ -545,7 +577,7 @@ pub(crate) fn quick_rank(e: &Entry, q: &str, score: f64, bonus: f64) -> f64 {
             .iter().any(|verb| key.starts_with(verb) && !q.starts_with(verb.trim())) => 0.,
         Kind::App if prefix => 5000.,
         Kind::App if direct => 4500.,
-        Kind::App if q.len() >= 2 && (e.initials.starts_with(q) || key_initials(key).starts_with(q)
+        Kind::App if q.len() >= 2 && (e.initials.starts_with(q) || initials_start_with(key, q)
             || q.contains(' ') && all_words(key, &e.initials, q) >= 520.) => 4000.,
         Kind::Setting if exact => 3500.,
         Kind::Folder if exact => 3200.,
@@ -562,8 +594,11 @@ pub(crate) fn quick_rank(e: &Entry, q: &str, score: f64, bonus: f64) -> f64 {
 /// Visual Studio Code), then inside a word, then the letters in order. 0 means no match. Instant (well under a
 /// microsecond for most names; nothing is allocated unless the query has capitals or accents).
 pub fn score(query: &str, e: &Entry) -> f64 {
-    let q = fold(query.trim()); // accents don't matter: "resume" finds "Résumé"
-    let (q, k) = (q.as_ref(), e.key.as_str());
+    score_folded(&fold(query.trim()), e)
+}
+
+pub(crate) fn score_folded(q: &str, e: &Entry) -> f64 {
+    let k = e.key.as_str();
     if q.is_empty() {
         return 0.0;
     }
@@ -575,7 +610,7 @@ pub fn score(query: &str, e: &Entry) -> f64 {
         800.0 - (len(k) - q_len as f64).min(100.0)
     } else if word_start(k, q) {
         650.0 - len(k).min(100.0)
-    } else if q_len >= 2 && (e.initials.starts_with(q) || key_initials(k).starts_with(q)) {
+    } else if q_len >= 2 && (e.initials.starts_with(q) || initials_start_with(k, q)) {
         600.0 // "vsc", "ic" (InvoiceCalc)
     } else if let Some(at) = k.find(q) {
         450.0 - len(&k[..at])
@@ -631,36 +666,69 @@ fn word_start(k: &str, q: &str) -> bool {
     false
 }
 
-fn key_initials(k: &str) -> String {
-    let mut out = String::new();
-    let mut prev = ' ';
-    for c in k.chars() {
-        if c.is_alphanumeric() && !prev.is_alphanumeric() {
-            out.push(c);
-        }
-        prev = c;
-    }
-    out
+// Compare in place. Most names miss on the first character.
+fn initials_start_with(key: &str, prefix: &str) -> bool {
+    let mut initials = key.split(|c: char| !c.is_alphanumeric())
+        .filter_map(|word| word.chars().next());
+    prefix.chars().all(|c| initials.next() == Some(c))
 }
 
 /// A word in the name that's one slip away from what was typed (two for long words).
 fn near(k: &str, q: &str) -> bool {
-    let (k, q): (Vec<char>, Vec<char>) = (k.chars().collect(), q.chars().collect());
-    let max = if q.len() >= 8 { 2 } else { 1 };
-    let mut table = Vec::new();
-    for i in 0..k.len() {
-        if i > 0 && k[i - 1].is_alphanumeric() {
-            continue;
-        }
-        for len in q.len() - max..=q.len() + max {
-            if len > 0 && i + len <= k.len() && distance(&k[i..i + len], &q, &mut table) <= max {
-                return true;
+    // At most 64 query characters. Evaluate every allowed prefix length
+    // in one pass per word, keeping only the two previous rows for swaps.
+    let mut query = ['\0'; 64];
+    let n = q.chars().count();
+    if !(4..=64).contains(&n) || k.len() + 2 < n { return false; }
+    for (slot, ch) in query.iter_mut().zip(q.chars()) { *slot = ch; }
+    let max = if n >= 8 { 2 } else { 1 };
+    let mut start = true;
+    for (offset, ch) in k.char_indices() {
+        let candidate = start;
+        start = !ch.is_alphanumeric();
+        if !candidate { continue; }
+        if k.len() - offset < n - max { break; }
+        let mut rows = [[0u8; 65]; 3];
+        for j in 0..=n { rows[0][j] = j as u8; }
+        let mut last = None;
+        for (at, c) in k[offset..].chars().take(n + max).enumerate() {
+            let i = at + 1;
+            let (cur, prev, older) = (i % 3, at % 3, (i + 1) % 3);
+            rows[cur][0] = i as u8;
+            let mut best = i as u8;
+            for j in 1..=n {
+                let mut cost = (rows[prev][j] + 1).min(rows[cur][j - 1] + 1)
+                    .min(rows[prev][j - 1] + u8::from(c != query[j - 1]));
+                if j > 1 && c == query[j - 2] && last == Some(query[j - 1]) {
+                    cost = cost.min(rows[older][j - 2] + 1);
+                }
+                rows[cur][j] = cost;
+                best = best.min(cost);
             }
+            if rows[cur][n] <= max as u8 { return true; }
+            if best > max as u8 { break; }
+            last = Some(c);
         }
     }
     false
 }
 
+#[test]
+fn bounded_typo_search_matches_full_distance() {
+    for key in ["spotify", "visual studio code", "notes • été", "code🦀rust", "字幕ツール", "ab cde", "ab", &"a".repeat(66)] {
+        let k: Vec<_> = key.chars().collect();
+        for term in ["spot", "spoitfy", "stiduo", "tsudio", "code", "cdoe", "rußt", "字幕ーツル", "abcdefgh", "visaul studoi", "☀☀☀☀", &"a".repeat(64)] {
+            let q: Vec<_> = term.chars().collect();
+            let max = if q.len() >= 8 { 2 } else { 1 };
+            let expected = (0..k.len()).any(|i| (i == 0 || !k[i-1].is_alphanumeric())
+                && (q.len()-max..=q.len()+max).any(|len|
+                    i + len <= k.len() && distance(&k[i..i+len], &q, &mut Vec::new()) <= max));
+            assert_eq!(near(key, term), expected, "{key} / {term}");
+        }
+    }
+}
+
+#[cfg(test)]
 /// Edits between two short strings, a swap of neighbours counting as one.
 fn distance(a: &[char], b: &[char], d: &mut Vec<usize>) -> usize {
     let (n, m) = (a.len(), b.len());
@@ -706,6 +774,26 @@ mod tests {
 
     fn file(name: &str) -> Entry {
         Entry::new(name, format!("C:\\x\\{name}"), Kind::File, Some("Documents"))
+    }
+
+    #[test]
+    fn refresh_replaces_same_length_catalog_and_preserves_an_open_snapshot() {
+        let apps = LauncherIndex::for_test(vec![app("First")]);
+        let old = apps.entries();
+        let revision = apps.revision();
+        apps.inner.publish(vec![app("Other")]);
+        assert_ne!(revision, apps.revision());
+        assert_eq!(old[0].name, "First");
+        assert_eq!(apps.entries()[0].name, "Other");
+    }
+
+    #[test]
+    fn initials_match_word_boundaries_without_building_another_string() {
+        assert!(initials_start_with("...visual––studio code", "vsc"));
+        assert!(initials_start_with("7-zip file manager", "7zf"));
+        assert!(initials_start_with("图 片", "图片"));
+        assert!(!initials_start_with("visual studio", "vsc"));
+        assert!(!initials_start_with("vscode", "vs"));
     }
 
     #[test]

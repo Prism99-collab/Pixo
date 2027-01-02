@@ -72,13 +72,32 @@ pub(super) struct Previews {
     cancel: Option<Cancel>,
     cache: HashMap<String, (Option<Image>, f64)>,
     order: VecDeque<String>,
+    discard_decode: bool,
+    paused: Option<std::time::Instant>,
 }
 
 impl Previews {
+    pub fn pause(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.paused = Some(std::time::Instant::now());
+        // Preserve a viewport for the slide and a quick reversal. Forget
+        // failures so reopening can retry files that were still being written.
+        self.order.retain(|key| matches!(self.cache.get(key), Some((Some(_), _))));
+        self.order.drain(..self.order.len().saturating_sub(6));
+        self.cache.retain(|key, _| self.order.contains(key));
+    }
+    pub fn resume(&mut self) {
+        if self.paused.take().is_some_and(|at| at.elapsed() > Duration::from_secs(5)) {
+            self.clear();
+        }
+    }
     pub fn clear(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.discard_decode = self.decoder.result.is_some();
         self.cache.clear();
         self.order.clear();
         // Do not drop the receivers. The slots remain occupied until their
@@ -86,7 +105,12 @@ impl Previews {
     }
     pub fn poll(&mut self, ui: &mut Ui) {
         self.probe.take();
-        if let Some((path, pixels)) = self.decoder.take() {
+        let decoded = self.decoder.take();
+        if self.discard_decode {
+            self.discard_decode = self.decoder.result.is_some();
+            return;
+        }
+        if let Some((path, pixels)) = decoded {
             let image = pixels.and_then(|p| ui.cv.g.image_from_bgra(p.width, p.height, &p.bgra));
             if self.cache.len() >= 48 {
                 if let Some(old) = self.order.pop_front() {
@@ -110,14 +134,22 @@ impl Previews {
                 grab.backfill(id, &cancel)
             })
     }
-    pub fn get(&mut self, path: &str, wake: &Wake) -> Option<(&Image, f64)> {
+    pub fn get(&mut self, path: &str, wake: &Wake, visible: bool) -> Option<(&Image, f64)> {
         if path.is_empty() {
             return None;
         }
         if let Some((image, at)) = self.cache.get(path) {
+            if visible && self.order.len() > 6 {
+                if let Some(index) = self.order.iter().position(|key| key == path) {
+                    if index < self.order.len() - 6 {
+                        let key = self.order.remove(index)?;
+                        self.order.push_back(key);
+                    }
+                }
+            }
             return Some((image.as_ref()?, *at));
         }
-        if self.decoder.result.is_none() {
+        if visible && self.decoder.result.is_none() {
             self.decoder.start(path.to_owned(), wake, |path| {
                 let pixels = Pixels::from_file(Path::new(&path), 96);
                 (path, pixels)
@@ -130,6 +162,15 @@ impl Drop for Previews {
     fn drop(&mut self) {
         self.clear();
     }
+}
+
+#[test]
+fn sliding_away_does_not_start_a_decoder() {
+    let mut p = Previews::default();
+    let wake: Wake = std::sync::Arc::new(|| {});
+    p.pause();
+    assert!(p.get("preview.jpg", &wake, false).is_none());
+    assert!(p.decoder.result.is_none());
 }
 
 #[test]

@@ -55,6 +55,8 @@ pub struct SearchPlan {
     pub ms: f64,
     /// App matches are ready while the worker is still searching disk.
     pub pending_files: bool,
+    /// The worker failed before it could produce a trustworthy result.
+    pub failed: bool,
 }
 
 /// A file's date (unix seconds; 0: it isn't there) and size (-1: a folder, or not there).
@@ -69,6 +71,12 @@ enum SearchMode {
     Regular,
     Literal,
     Launcher(Option<Kind>),
+}
+
+impl SearchPlan {
+    fn failure(gen: u64, query: String) -> Self {
+        Self { gen, query, failed: true, ..Default::default() }
+    }
 }
 
 #[derive(Default)]
@@ -130,6 +138,13 @@ impl SearchEngine {
         if !job.worker {
             let inner = self.inner.clone();
             job.worker = std::thread::Builder::new().name("Search".into()).spawn(move || work(&inner)).is_ok();
+            if !job.worker {
+                job.wanted = None;
+                job.plan = Some(Arc::new(SearchPlan::failure(gen, text.to_owned())));
+                drop(job);
+                (self.inner.wake)();
+                return gen;
+            }
         }
         drop(job);
         self.inner.wake_worker.notify_one();
@@ -157,6 +172,11 @@ impl SearchEngine {
 
     /// The search was closed: the dates and sizes kept for it are let go. Instant.
     pub fn end_session(&self) {
+        {
+            let mut job = lock(&self.inner.job);
+            job.asked += 1;
+            job.wanted = None;
+        }
         self.inner.files.release_matches();
         if let Ok(mut facts) = self.inner.facts.try_lock() {
             *facts = HashMap::new();
@@ -183,16 +203,16 @@ fn work(inner: &Inner) {
         }
         let Some((gen, query, mode)) = job.wanted.take() else { continue };
         drop(job);
-        let plan = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.compute(&query, gen, mode))) {
+        let plan = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.compute_plan(&query, gen, mode, true))) {
             Ok(plan) => plan,
             Err(_) => {
                 log_err!("search: a question could not be worked out");
-                continue;
+                SearchPlan::failure(gen, query)
             }
         };
         let mut job = lock(&inner.job);
-        if job.wanted.is_some() {
-            continue; // already out of date: work out the newest instead
+        if job.stop || job.asked != gen {
+            continue; // already out of date or the user has closed Search
         }
         job.plan = Some(Arc::new(plan));
         drop(job);
@@ -306,6 +326,16 @@ impl Inner {
     }
 
     fn compute(&self, q: &str, gen: u64, mode: SearchMode) -> SearchPlan {
+        self.compute_plan(q, gen, mode, false)
+    }
+
+    fn compute_plan(&self, q: &str, gen: u64, mode: SearchMode, queued: bool) -> SearchPlan {
+        // Synchronous callers (including AI) have their own generation space.
+        // Only a queued type-ahead search can be superseded by the next key.
+        let stale = || queued && {
+            let job = lock(&self.job);
+            job.stop || job.asked != gen
+        };
         let kind = match mode { SearchMode::Launcher(k) => k, _ => None };
         let literal = kind.is_some() || matches!(mode, SearchMode::Literal);
         let launcher = matches!(mode, SearchMode::Launcher(_));
@@ -315,7 +345,7 @@ impl Inner {
         let trimmed = q.trim();
         let mut plan = SearchPlan { gen, query: q.to_string(), terms: q.to_string(), ..Default::default() };
         let desktop_only = trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("desktop:"));
-        if trimmed.is_empty() || !literal && (desktop_only || command_scope::is_message(trimmed) || command_scope::is_retry(trimmed)) {
+        if stale() || trimmed.is_empty() || !literal && (desktop_only || command_scope::is_message(trimmed) || command_scope::is_retry(trimmed)) {
             return plan;
         }
         let opts = lock(&self.options).clone();
@@ -351,7 +381,7 @@ impl Inner {
             if quick {
                 launcher::quick_rank(e, &folded, score, bonus(e))
             } else {
-                launcher::ranked(e, &terms, score, bonus(e))
+                launcher::rank_folded(e, &folded, score, bonus(e))
             }
         };
 
@@ -360,7 +390,8 @@ impl Inner {
         let links = (launcher && matches!(kind, None | Some(Kind::App)) && !folded.ends_with(".lnk"))
             .then(|| self.index.desktop_apps());
         let mut entries: Vec<(&Entry, f64)> = Vec::new();
-        for e in known.iter().chain(links.iter().flat_map(|list| list.iter())) {
+        for (i, e) in known.iter().chain(links.iter().flat_map(|list| list.iter())).enumerate() {
+            if i % 64 == 0 && stale() { return plan; }
             if kind.is_some_and(|k| k != e.kind) {
                 continue;
             }
@@ -376,18 +407,18 @@ impl Inner {
                     if !on_disk(e) {
                         continue;
                     }
+                    // Reject by name before touching a possibly sleeping disk.
+                    let score = if terms.is_empty() { 300. } else { launcher::score_folded(&folded, e) };
+                    if score <= 0. { continue; }
                     let folder = e.kind == Kind::Folder;
+                    if stale() { return plan; }
                     let facts = self.file_facts(&e.target, folder);
                     if facts.modified == 0 || !filter.allows(&e.name, folder, facts.modified) || filter.min_size > 0 && facts.size < filter.min_size as i64 {
                         continue;
                     }
-                    if terms.is_empty() {
-                        300.0
-                    } else {
-                        launcher::score(&terms, e)
-                    }
+                    score
                 }
-                None => launcher::score(&terms, e),
+                None => launcher::score_folded(&folded, e),
             };
             if s > 0.0 {
                 entries.push((e, rank(e, s)));
@@ -413,7 +444,7 @@ impl Inner {
         entries.truncate(48);
         // Don't make a confident application hit wait behind metadata
         // lookups or a drive scan. The complete list uses the same generation.
-        if quick && kind.is_none() && opts.whole_pc && self.files.ready() && folded.chars().nth(1).is_some()
+        if queued && quick && kind.is_none() && opts.whole_pc && self.files.ready() && folded.chars().nth(1).is_some()
             && entries.first().is_some_and(|(e, _)| e.kind == Kind::App && e.key.starts_with(folded.as_ref()))
             && !folded.contains('.') {
             let mut first = plan.clone();
@@ -427,13 +458,14 @@ impl Inner {
             drop(job);
             (self.wake)();
         }
-        if launcher && lock(&self.job).wanted.is_some() {
+        if stale() {
             return plan;
         }
         // Alt+Space has a separate details worker for its four visible rows.
         // Don't block typing to prefetch dozens of unseen paths.
         if !launcher {
             for (e, _) in entries.iter().filter(|(e, _)| on_disk(e)) {
+                if stale() { return plan; }
                 self.file_facts(&e.target, e.kind == Kind::Folder);
             }
         }
@@ -441,21 +473,24 @@ impl Inner {
 
         // files on every drive (a few milliseconds: the list narrows as you type)
         let no_words = terms.trim().is_empty();
+        if stale() { return plan; }
         if !understood && matches!(kind, None | Some(Kind::File | Kind::Folder)) && opts.whole_pc && self.files.ready() && (terms.trim().chars().count() >= 2 || filter.is_some()) {
-            for (i, f) in self.files.find_scoped(&terms, filter.as_ref(), 40, kind.map(|k| k == Kind::Folder)).into_iter().enumerate() {
+            for (i, f) in self.files.find_scoped(&terms, filter.as_ref(), 40, kind.map(|k| k == Kind::Folder), stale).into_iter().enumerate() {
+                if stale() { return plan; }
                 if is_shortcut(&f.path) && !on_desktop(&f.path) {
                     continue; // shortcuts are the apps' own lines
                 }
                 let e = Entry::new(f.name.as_str(), f.path.as_str(), if f.folder { Kind::Folder } else { Kind::File }, Some(parent_name(&f.path)));
                 if duplicate_link(&e) { continue; }
-                let mut s = if no_words { 300.0 + (40.0 - i as f64) } else { launcher::score(&terms, &e) };
+                let mut s = if no_words { 300.0 + (40.0 - i as f64) } else { launcher::score_folded(&folded, &e) };
                 if s <= 0.0 {
                     s = 160.0; // found by the list's own rules (a word's initials, a word inside)
                 }
                 if !f.folder && now_unix - f.modified < 14 * 86400 {
                     s += 30.0;
                 }
-                let size = if launcher { f.size } else if f.folder { 0 } else { self.file_facts(&f.path, false).size.max(0) as u64 };
+                // The index just validated this exact path and read its current length.
+                let size = f.size;
                 let score = rank(&e, s);
                 plan.files.push((e, score, Item { path: f.path, name: f.name, folder: f.folder, modified: f.modified, size, by_content: false }));
             }
@@ -528,6 +563,15 @@ mod tests {
     }
 
     #[test]
+    fn filtered_search_skips_metadata_for_unrelated_names() {
+        let e = engine(pixo_core::no_wake());
+        let plan = e.compute("zzqqxx pdf", 1, false);
+        assert!(plan.filter.is_some());
+        assert_eq!(plan.terms, "zzqqxx");
+        assert!(lock(&e.inner.facts).is_empty());
+    }
+
+    #[test]
     fn small_things() {
         let open = |text: &str| vec![Intent { kind: Do::Open, op: "open", text: Some(text.into()), ..Default::default() }];
         assert_eq!(find_for("open spotify", &open("spotify")), ("spotify", false));
@@ -590,6 +634,21 @@ mod tests {
             assert_eq!(names(&plan)[0], expected);
             assert!(plan.entries.iter().all(|(e, _)| kind.is_none_or(|k| k == e.kind)));
         }
+    }
+
+    #[test]
+    fn leaving_search_stops_old_queries_without_cancelling_independent_work() {
+        let e = engine(Arc::new(|| {}));
+        {
+            let mut job = lock(&e.inner.job);
+            job.asked = 3;
+            job.wanted = Some((3, "spot".into(), SearchMode::Regular));
+        }
+        e.end_session();
+        assert!(lock(&e.inner.job).wanted.is_none());
+        let old = e.inner.compute_plan("spot", 3, SearchMode::Regular, true);
+        assert!(old.entries.is_empty() && lock(&e.inner.facts).is_empty());
+        assert_eq!(names(&e.compute("spot", 3, false)), ["Spotify", "spotify notes.txt"]);
     }
 
     #[test]

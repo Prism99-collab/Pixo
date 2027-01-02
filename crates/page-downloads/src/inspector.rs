@@ -92,11 +92,7 @@ impl DownloadsPage {
 
     pub(super) fn inspector(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect, j: &Job) {
         let th = cx.th;
-        self.thumbs.poll(ui);
-        self.check_results(r.y, r.h, r.y, ui.st.time);
-        if self.visible && j.status == Status::Done {
-            ui.wake_in(4.);
-        }
+        if self.visible { self.thumbs.poll(ui); }
         let gone = j.status == Status::Done && self.missing.contains(&j.id);
         let issue = gone || matches!(j.status, Status::Failed | Status::Stopped);
         if !issue && self.repair.is_some() {

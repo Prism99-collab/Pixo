@@ -2210,6 +2210,9 @@ struct Queue {
     save_worker: bool,
     clear_before_load: bool,
     jobs: Vec<Entry>,
+    // Dismiss hides the row immediately, but the worker may still be closing
+    // its connection or helper. Keep its slot until that worker returns.
+    retiring: Vec<u64>,
     next_id: u64,
     at_once: usize,
     loaded: bool,
@@ -2217,6 +2220,45 @@ struct Queue {
 }
 
 impl Queue {
+    fn dismiss(&mut self, id: u64) {
+        if let Some(index) = self.jobs.iter().position(|e| e.job.id == id) {
+            let entry = self.jobs.remove(index);
+            if let Some(cancel) = entry.cancel {
+                cancel.store(true, Ordering::Relaxed);
+                self.retiring.push(id);
+            }
+        }
+        self.finished.retain(|job| job.id != id);
+    }
+
+    fn reserve(&mut self) -> Option<(u64, String, Options, Cancel)> {
+        let running = self.jobs.iter().filter(|e| e.job.status == Status::Running).count();
+        if running + self.retiring.len() >= self.at_once { return None; }
+        let e = self.jobs.iter_mut().rev().find(|e| e.job.status == Status::Waiting)?;
+        let cancel = new_cancel();
+        e.job.status = Status::Running;
+        e.job.error.clear();
+        e.job.state = State { title: e.job.title.clone(), ..Default::default() };
+        e.cancel = Some(cancel.clone());
+        Some((e.job.id, e.job.url.clone(), e.options.clone(), cancel))
+    }
+
+    fn worker_failed(&mut self, id: u64, cancel: &Cancel) -> bool {
+        self.retiring.retain(|&retired| retired != id);
+        let Some(e) = self.jobs.iter_mut().find(|e| e.job.id == id
+            && e.cancel.as_ref().is_some_and(|active| Arc::ptr_eq(active, cancel))) else { return false };
+        e.cancel = None;
+        if is_cancelled(cancel) {
+            e.job.status = Status::Stopped;
+        } else {
+            cancel.store(true, Ordering::Relaxed);
+            e.job.status = Status::Failed;
+            e.job.error = pixo_core::loc::t("The download didn't finish");
+            self.finished.push(e.job.clone());
+        }
+        true
+    }
+
     fn finish_load(&mut self, old: Vec<Job>) -> bool {
         if !self.clear_before_load {
             self.jobs.reserve(old.len());
@@ -2395,11 +2437,7 @@ impl Grab {
     /// An entry leaves the list (stopped first if it runs; a saved file stays). Instant.
     pub fn dismiss(&self, id: u64) {
         let mut q = lock(&self.0.queue);
-        if let Some(c) = q.jobs.iter().find(|e| e.job.id == id).and_then(|e| e.cancel.as_ref()) {
-            c.store(true, Ordering::Relaxed);
-        }
-        q.jobs.retain(|e| e.job.id != id);
-        q.finished.retain(|job| job.id != id);
+        q.dismiss(id);
         drop(q);
         save_soon(&self.0);
         (self.0.wake)();
@@ -2524,29 +2562,35 @@ fn save_soon(inner: &Arc<Inner>) {
     }
 }
 
-/// The waiting ones that may start now, oldest first.
-fn next_to_start(jobs: &[(u64, Status)], at_once: usize) -> Vec<u64> {
-    let running = jobs.iter().filter(|j| j.1 == Status::Running).count();
-    jobs.iter().rev().filter(|j| j.1 == Status::Waiting).take(at_once.saturating_sub(running)).map(|j| j.0).collect()
+/// Reserve one slot under the mutex, then start the thread outside it so the
+/// UI never queues behind OS thread creation. Drain waiting rows oldest first.
+fn pump(inner: &Arc<Inner>) {
+    loop {
+        let slot = lock(&inner.queue).reserve();
+        let Some((id, url, options, cancel)) = slot else { break };
+        let worker = inner.clone();
+        let stop = cancel.clone();
+        let started = std::thread::Builder::new().name("pixo-grab".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_job(&worker, id, &url, &options, &stop)
+            }));
+            if result.is_err() {
+                failed_worker(&worker, id, &stop);
+                pump(&worker);
+            }
+        });
+        if started.is_err() {
+            failed_worker(inner, id, &cancel);
+        }
+    }
 }
 
-/// Starts the next ones waiting, as many as may run at once: a thread each, gone when its download ends.
-fn pump(inner: &Arc<Inner>) {
-    let mut q = lock(&inner.queue);
-    let list: Vec<(u64, Status)> = q.jobs.iter().map(|e| (e.job.id, e.job.status)).collect();
-    for id in next_to_start(&list, q.at_once) {
-        let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) else { continue };
-        let cancel = new_cancel();
-        e.job.status = Status::Running;
-        e.job.error.clear();
-        e.job.state = State { title: e.job.title.clone(), ..Default::default() };
-        e.cancel = Some(cancel.clone());
-        let (url, options, worker) = (e.job.url.clone(), e.options.clone(), inner.clone());
-        if std::thread::Builder::new().name("pixo-grab".into()).spawn(move || run_job(&worker, id, &url, &options, &cancel)).is_err() {
-            e.job.status = Status::Failed;
-            e.job.error = pixo_core::loc::t("The download didn't finish");
-            e.cancel = None;
-        }
+fn failed_worker(inner: &Arc<Inner>, id: u64, cancel: &Cancel) {
+    log_err!("downloads: worker unavailable");
+    let changed = lock(&inner.queue).worker_failed(id, cancel);
+    if changed {
+        save_soon(inner);
+        (inner.wake)();
     }
 }
 
@@ -2632,8 +2676,9 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
         (kind, count, size, duration, height)
     });
 
-    let cancelled = is_cancelled(cancel);
     let mut q = lock(&inner.queue);
+    q.retiring.retain(|&retired| retired != id);
+    let cancelled = is_cancelled(cancel);
     let mut then_open = None;
     let in_list = if let Some(e) = q.jobs.iter_mut().find(|e| e.job.id == id) {
         let job = &mut e.job;
@@ -2676,10 +2721,10 @@ fn run_job(inner: &Arc<Inner>, id: u64, url: &str, options: &Options, cancel: &C
         false
     };
     drop(q);
-    if in_list {
-        save_now(inner);
-    }
     pump(inner);
+    if in_list {
+        save_soon(inner);
+    }
     (inner.wake)();
     // your choice in Settings → Downloads: it opens, or its folder with it selected
     if let Some((path, select)) = then_open.filter(|_| in_list) {
@@ -3241,11 +3286,37 @@ mod tests {
     #[test]
     fn the_line_starts_the_oldest_waiting_first() {
         use Status::*;
-        let jobs = [(5, Waiting), (4, Running), (3, Waiting), (2, Done), (1, Waiting)];
-        assert_eq!(next_to_start(&jobs, 1), Vec::<u64>::new());
-        assert_eq!(next_to_start(&jobs, 2), [1]);
-        assert_eq!(next_to_start(&jobs, 4), [1, 3, 5]);
-        assert_eq!(next_to_start(&[(1, Failed), (2, Stopped)], 4), Vec::<u64>::new());
+        let mut q = Queue { next_id: 1, at_once: 1, ..Default::default() };
+        q.finish_load([Waiting, Running, Waiting, Done, Waiting].into_iter()
+            .map(|status| Job { status, ..Default::default() }).collect());
+        assert!(q.reserve().is_none());
+        q.at_once = 2;
+        assert_eq!(q.reserve().unwrap().0, 5);
+        assert!(q.reserve().is_none());
+        q.at_once = 4;
+        assert_eq!(q.reserve().unwrap().0, 3);
+        assert_eq!(q.reserve().unwrap().0, 1);
+        assert!(q.reserve().is_none());
+    }
+
+    #[test]
+    fn removed_workers_still_occupy_slots_and_failures_release_them() {
+        let mut q = Queue { next_id: 1, at_once: 1, ..Default::default() };
+        q.finish_load(vec![Job { status: Status::Waiting, ..Default::default() }; 3]);
+        let (id, _, _, cancel) = q.reserve().unwrap();
+        q.dismiss(id);
+        q.dismiss(id);
+        assert!(is_cancelled(&cancel));
+        assert!(q.reserve().is_none());
+        assert!(!q.worker_failed(id, &cancel));
+        assert!(q.finished.is_empty());
+        let (id, _, _, cancel) = q.reserve().unwrap();
+        assert!(!q.worker_failed(id, &new_cancel()));
+        assert!(q.reserve().is_none());
+        assert!(q.worker_failed(id, &cancel));
+        assert_eq!(q.finished.len(), 1);
+        assert_eq!(q.finished[0].status, Status::Failed);
+        assert!(q.reserve().is_some());
     }
 
     #[test]

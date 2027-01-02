@@ -27,7 +27,7 @@ use std::hash::Hasher;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos};
@@ -787,6 +787,7 @@ struct Inner {
     rescan_wanted: AtomicBool,
     started: AtomicBool,
     count: AtomicUsize,
+    revision: AtomicU32,
     watcher: Mutex<Option<Watcher>>,
     save_gate: Mutex<()>,
     file: PathBuf,
@@ -803,7 +804,10 @@ impl Inner {
         next.version = s.version.wrapping_add(1);
         next.generation = s.generation.wrapping_add(1);
         self.count.store(next.count(), Ordering::Relaxed);
-        *s = next;
+        let old = std::mem::replace(&mut *s, next);
+        self.revision.store(s.version, Ordering::Release);
+        drop(s);
+        drop(old);
     }
 
     fn watch(self: &Arc<Self>, roots: &[RootSpec]) {
@@ -871,6 +875,7 @@ impl Inner {
             s.add_dir(path);
         }
         s.version = s.version.wrapping_add(1);
+        self.revision.store(s.version, Ordering::Release);
         drop(s);
         self.dirty.store(true, Ordering::Relaxed);
     }
@@ -885,6 +890,7 @@ impl Inner {
         let Some(at) = s.entry_in(di, name).filter(|at| !s.removed(*at)) else { return };
         s.set_removed(at, true);
         s.version = s.version.wrapping_add(1); // (answers kept from before may hold it)
+        self.revision.store(s.version, Ordering::Release);
         s.dead += 1;
         // many gone: the list is mostly holes, and the next round builds it again
         if s.dead > (s.count() / 5).max(1000) {
@@ -1058,6 +1064,7 @@ impl FileIndex {
                 rescan_wanted: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 count: AtomicUsize::new(0),
+                revision: AtomicU32::new(0),
                 watcher: Mutex::new(None),
                 save_gate: Mutex::new(()),
                 file,
@@ -1074,6 +1081,7 @@ impl FileIndex {
         }
         let weak = Arc::downgrade(&self.inner);
         if std::thread::Builder::new().name("File index".into()).spawn(move || run(weak, may_work)).is_err() {
+            self.inner.started.store(false, Ordering::Release);
             log_err!("file index: no thread");
         }
     }
@@ -1087,6 +1095,11 @@ impl FileIndex {
     /// Is there a list to ask (read from disk or built)? Instant.
     pub fn ready(&self) -> bool {
         self.inner.ready.load(Ordering::Acquire)
+    }
+
+    /// Also changes for deletions and replacements that reuse an index slot.
+    pub fn revision(&self) -> u32 {
+        self.inner.revision.load(Ordering::Acquire)
     }
 
     /// How many names are listed. Instant.
@@ -1115,10 +1128,11 @@ impl FileIndex {
     /// milliseconds: the scan, then a look at the disk for each of the few results shown (deleted things stop
     /// showing at once; sizes are only read for the few that count).
     pub fn find(&self, terms: &str, filter: Option<&FileFilter>, max: usize) -> Vec<Hit> {
-        self.find_scoped(terms, filter, max, None)
+        self.find_scoped(terms, filter, max, None, || false)
     }
 
-    pub(crate) fn find_scoped(&self, terms: &str, filter: Option<&FileFilter>, max: usize, folder_scope: Option<bool>) -> Vec<Hit> {
+    pub(crate) fn find_scoped(&self, terms: &str, filter: Option<&FileFilter>, max: usize, folder_scope: Option<bool>, stale: impl Fn() -> bool) -> Vec<Hit> {
+        if max == 0 || stale() { return Vec::new(); }
         let folded = fold(terms.trim());
         let mut typed: Vec<&str> = Vec::new();
         for w in folded.split(' ').filter(|w| !w.is_empty()) {
@@ -1143,8 +1157,10 @@ impl FileIndex {
         let min_size = filter.map_or(0, |f| f.min_size);
         let picked: Vec<Hit> = {
             let mut s = lock(&self.inner.state);
+            if stale() { return Vec::new(); }
             let kept = s.matches(&folded, &by_length, &key, rt.as_ref());
-            let want = if min_size > 0 { 300 } else { max * 2 };
+            if stale() { return Vec::new(); }
+            let want = (if min_size > 0 { 300 } else { max.saturating_mul(2) }).min(kept.matches.len());
             s.rank(&kept.matches, &folded, &typed, want)
                 .into_iter()
                 .map(|i| {
@@ -1158,6 +1174,7 @@ impl FileIndex {
         // still there, and big enough?
         let mut hits = Vec::with_capacity(max.min(picked.len()));
         for mut p in picked {
+            if stale() { return Vec::new(); }
             if hits.len() >= max {
                 break;
             }
@@ -1248,9 +1265,16 @@ mod tests {
         assert_eq!(all.len(), 5, "{all:?}");
         assert!(["Invoice March.pdf", "InvoiceCalc.xlsx", "Invoices", "invoice tool.exe", "invoice at the top.txt"].iter().all(|n| all.iter().any(|a| a == n)), "{all:?}");
         // Same text, different scopes. A cached list must never leak across tabs.
-        let folders = index.find_scoped("invoice", None, 1, Some(true));
+        let folders = index.find_scoped("invoice", None, 1, Some(true), || false);
         assert_eq!(folders[0].name, "Invoices");
-        let files = index.find_scoped("invoice", None, 40, Some(false));
+        let files = index.find_scoped("invoice", None, 40, Some(false), || false);
+        let checks = std::cell::Cell::new(0);
+        let superseded = index.find_scoped("invoice", None, 40, Some(false), || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 5
+        });
+        assert!(superseded.is_empty());
+        assert_eq!(checks.get(), 5);
         assert!(files.len() == 4 && files.iter().all(|f| !f.folder));
         assert_eq!(names(&index, "invoice", None), all);
         // the whole name (or its stem) first
@@ -1334,10 +1358,12 @@ mod tests {
         inner.added(&format!("{root}\\Photos\\thumbs.db"));
         inner.added(&format!("{root}\\Photos\\.cache\\x.txt"));
         assert_eq!(index.count(), 16);
+        let before = index.revision();
         inner.removed(&format!("{root}\\Photos\\plan été.TXT"));
         inner.removed(&format!("{root}\\Photos\\never there.txt"));
         assert!(names(&index, "plan", None).is_empty() && inner.dirty.load(Ordering::Relaxed));
         inner.added(&format!("{root}\\Photos\\Plan Été.txt")); // back again: the same entry
+        assert_ne!(index.revision(), before);
         assert_eq!((names(&index, "plan", None), index.count()), (vec!["Plan Été.txt".to_string()], 16));
         inner.removed(&format!("{root}\\Work\\Invoices\\main notes.txt"));
 

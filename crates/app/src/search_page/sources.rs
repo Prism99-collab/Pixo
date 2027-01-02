@@ -14,6 +14,8 @@ pub(super) struct Sources {
     history: Option<Arc<ClipboardHistory>>,
     shelf: Option<Arc<Shelf>>,
     windows: Vec<Win>,
+    scan: Option<std::sync::mpsc::Receiver<Vec<Win>>>,
+    refresh: Option<Wake>,
     documents: Option<WindowsSearch>,
     asked: Option<(String, bool, bool)>,
     cache: Option<(String, Arc<ClipSnapshot>, Vec<Row>)>,
@@ -44,18 +46,43 @@ impl Sources {
             return;
         }
         if s.search_whole_pc {
-            self.documents = Some(WindowsSearch::new(wake));
+            self.documents = Some(WindowsSearch::new(wake.clone()));
         }
         if s.search_windows {
-            self.windows = visible_windows()
-                .into_iter()
-                .filter(|w| {
-                    !w.title.trim().is_empty() && w.title != "Program Manager" && w.area > 0
-                })
-                .collect();
+            self.refresh = Some(wake);
+            self.poll_windows();
         }
     }
+
+    // Enumerating windows opens a process handle per app. Never make the
+    // first frame of a swipe wait for that, or queue a scan per reversal.
+    pub(super) fn poll_windows(&mut self) {
+        if let Some(scan) = &self.scan {
+            match scan.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Ok(list) if self.refresh.is_none() => self.windows = list,
+                _ => {} // A new visit needs a new snapshot.
+            }
+            self.scan = None;
+        }
+        let Some(wake) = self.refresh.take() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("Search windows".into()).spawn(move || {
+            let list = visible_windows().into_iter()
+                .filter(|w| !w.title.trim().is_empty() && w.title != "Program Manager" && w.area > 0)
+                .collect();
+            if tx.send(list).is_ok() { wake(); }
+        }).is_ok() {
+            self.scan = Some(rx);
+        }
+    }
+
+    pub(super) fn scanning_windows(&self) -> bool {
+        self.scan.is_some() || self.refresh.is_some()
+    }
+
     pub(super) fn leave(&mut self) {
+        self.refresh = None;
         self.documents = None;
         self.windows.clear();
         self.asked = None;
@@ -206,6 +233,20 @@ pub(super) fn activate(handle: isize, expected: u32) -> bool {
         }
         SetForegroundWindow(hwnd).as_bool()
     }
+}
+
+#[test]
+fn window_scan_does_not_block_search_or_replace_a_live_snapshot_early() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sources = Sources { scan: Some(rx), ..Default::default() };
+    sources.poll_windows();
+    assert!(sources.scan.is_some() && sources.windows.is_empty());
+    tx.send(vec![Win { title: "Editor".into(), ..Default::default() }]).unwrap();
+    sources.poll_windows();
+    assert!(sources.scan.is_none());
+    assert_eq!(sources.windows[0].title, "Editor");
+    sources.leave();
+    assert!(sources.windows.is_empty());
 }
 
 #[test]

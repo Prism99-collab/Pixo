@@ -148,6 +148,24 @@ impl Gfx {
 impl Pixels {
     /// Decode a bounded preview on a worker. No graphics device crosses threads.
     pub fn from_file(path: &Path, max_px: u32) -> Option<Self> {
+        Self::on_worker(max_px, |wic| unsafe {
+            let wide: Vec<_> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+            wic.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()
+        })
+    }
+
+    /// As with from_file, all WIC objects are released before leaving the
+    /// worker's apartment. The source bytes stay borrowed through CopyPixels.
+    pub fn from_bytes(bytes: &[u8], max_px: u32) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > u32::MAX as usize { return None; }
+        Self::on_worker(max_px, |wic| unsafe {
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()
+        })
+    }
+
+    fn on_worker(max_px: u32, decode: impl FnOnce(&IWICImagingFactory) -> Option<IWICBitmapDecoder>) -> Option<Self> {
         use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
         if max_px == 0 { return None; }
         struct Apartment;
@@ -158,8 +176,7 @@ impl Pixels {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
             let _apartment = Apartment;
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-            let wide: Vec<_> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
-            let decoder = wic.CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+            let decoder = decode(&wic)?;
             let frame = decoder.GetFrame(0).ok()?.cast().ok()?;
             // Keep COM releases ahead of CoUninitialize, including on Rust
             // 2021 where a tail-expression temporary can outlive locals.

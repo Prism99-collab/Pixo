@@ -7,19 +7,19 @@ use pixo_ui::{id, rect, rgb, Rect, TextStyle, Ui};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HIGHLIGHTS: [(&str, &str, &str); 3] = [
     (
-        "\u{E77B}",
-        "Profiles",
-        "Save a setup in Preferences and switch from the notch.",
+        "\u{E721}",
+        "Search",
+        "Results keep up as you type and switch apps.",
     ),
     (
-        "\u{E9D9}",
-        "Hardware",
-        "Hover over a graph to check a past reading.",
+        "\u{E896}",
+        "Downloads",
+        "Long lists load previews as you scroll.",
     ),
     (
         "\u{E8D6}",
         "Music",
-        "Pixo follows the last track or video you started.",
+        "Cover art loads in the background as tracks change.",
     ),
 ];
 
@@ -217,7 +217,7 @@ impl Sheet {
 #[test]
 fn welcome_notes_match_the_release() {
     assert_eq!(
-        VERSION, "4.1.0",
+        VERSION, "4.2.0",
         "Refresh the three welcome highlights before shipping"
     );
 }

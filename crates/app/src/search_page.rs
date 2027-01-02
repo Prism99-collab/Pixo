@@ -21,9 +21,10 @@ struct Index {
     files: FileIndex,
     engine: Arc<SearchEngine>,
     gen: u64,
-    count: usize,
+    sources: (u64, u32, bool),
+    refresh_after: u64,
     desktop_hidden: bool,
-    starter_source: Option<Arc<Vec<Entry>>>,
+    starter_source: Option<u64>,
     starters: Vec<Entry>,
 }
 impl Index {
@@ -40,6 +41,8 @@ impl Index {
     }
 
     fn request(&mut self, text: &str, shortcut: bool, scope: launcher::Scope) {
+        self.sources = (self.apps.revision(), self.files.revision(), self.files.ready());
+        self.refresh_after = pixo_core::time::tick_ms() + 1000;
         self.gen = if shortcut {
             self.engine.query_kind(text, scope.kind())
         } else {
@@ -102,6 +105,7 @@ pub struct SearchPage {
     full_chat: bool,
     focus_next: bool,
     icons: pixo_page_clipboard::icons::Cache,
+    paused: bool,
     pending_submit: bool,
     armed_reminder: Option<(reminders::Op, f64)>,
     recall: Option<usize>,
@@ -246,11 +250,12 @@ impl SearchPage {
     fn draw_icon(&mut self, ui: &mut Ui, th: &pixo_kit::Theme, action: &Action, b: Rect) {
         let glyph = match action {
             Action::Open(entry) => {
-                if let Some(wake) = &self.wake {
-                    if self.icons.draw(ui, wake, &entry.target, b, 0.) {
-                        return;
-                    }
-                }
+                let painted = if self.paused {
+                    self.icons.draw_cached(ui, &entry.target, b, 0.)
+                } else {
+                    self.wake.as_ref().is_some_and(|wake| self.icons.draw(ui, wake, &entry.target, b, 0.))
+                };
+                if painted { return; }
                 match entry.kind {
                     pixo_search::launcher::Kind::Setting => "\u{E713}",
                     pixo_search::launcher::Kind::Folder => "\u{E8B7}",
@@ -294,6 +299,7 @@ impl SearchPage {
     }
 
     fn enter(&mut self, cx: &mut Cx) {
+        self.paused = false;
         if !self.launcher
             && (cx.settings.search_page_notes != (self.tab == 2)
                 || cx.settings.search_page_ai != (self.tab == 1))
@@ -319,7 +325,8 @@ impl SearchPage {
                     files,
                     engine: Arc::new(engine),
                     gen: 0,
-                    count: 0,
+                    sources: (0, 0, false),
+                    refresh_after: 0,
                     desktop_hidden: false,
                     starter_source: None,
                     starters: Vec::new(),
@@ -354,7 +361,7 @@ impl SearchPage {
             self.notes.enter(wake);
         }
     }
-    fn rows(&mut self, cx: &Cx, changed: bool) -> Vec<(String, String, Action)> {
+    fn rows(&mut self, ui: &mut Ui, cx: &Cx, changed: bool) -> Vec<(String, String, Action)> {
         let q = &self.query;
         let mut rows = Vec::new();
         let scoped = self.launcher && self.scope != launcher::Scope::All;
@@ -385,18 +392,31 @@ impl SearchPage {
                 Action::QuickNote(text.to_owned()),
             )];
         }
-        let count = idx.apps.entries().len() + idx.files.count();
-        if !q.is_empty() && (changed || idx.count != count) {
-            idx.request(q, self.launcher, self.scope);
-        }
-        idx.count = count;
-        if q.is_empty() {
-            let source = idx.apps.entries();
-            if idx
-                .starter_source
-                .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(old, &source))
+        if cx.current && !self.paused && !q.is_empty() {
+            let (apps, files, ready) = idx.sources;
+            if changed || apps != idx.apps.revision() || ready != idx.files.ready() {
+                idx.request(q, self.launcher, self.scope);
+            } else if cx.settings.search_whole_pc && files != idx.files.revision()
+                && !matches!(self.scope, launcher::Scope::Apps)
             {
+                // A bulk copy can generate thousands of events. Coalesce those
+                // without delaying typing or abandoning an in-flight answer.
+                let delay = idx.refresh_after.saturating_sub(pixo_core::time::tick_ms());
+                if delay > 0 {
+                    ui.wake_in(delay as f64 / 1000.);
+                } else if idx.engine.plan().is_some_and(|p| p.gen == idx.gen && !p.pending_files) {
+                    idx.request(q, self.launcher, self.scope);
+                }
+            }
+        } else if cx.current && !self.paused && changed && idx.gen != 0 {
+            idx.engine.end_session();
+            idx.gen = 0;
+        }
+        if q.is_empty() {
+            // Retain the handful of tiles, not the full old catalogue.
+            let revision = idx.apps.revision();
+            if idx.starter_source != Some(revision) {
+                let source = idx.apps.entries();
                 let hidden = &cx.settings.search_hidden_apps;
                 let mut tiles = if scoped {
                     self.scope.starters(&source, hidden, cx.settings.search_recent)
@@ -418,7 +438,7 @@ impl SearchPage {
                     }
                 }
                 idx.starters = tiles;
-                idx.starter_source = Some(source);
+                idx.starter_source = Some(revision);
             }
             for e in &idx.starters {
                 rows.push((e.name.clone(), t(e.kind.name()), Action::Open(e.clone())));
@@ -428,7 +448,7 @@ impl SearchPage {
                     rows.push((query, t("Recent search"), Action::Recent));
                 }
             }
-        } else if self.launcher && idx.apps.loading_apps() {
+        } else if idx.apps.loading_apps() {
             // A fast Enter on a cold start must not send an app name to the web.
             return rows;
         } else if let Some(plan) = idx
@@ -436,6 +456,7 @@ impl SearchPage {
             .plan()
             .filter(|p| p.gen == idx.gen && p.query == *q)
         {
+            if plan.failed { return rows; }
             if scoped {
                 launcher::matches(&plan, self.scope, &mut rows);
                 if self.scope != launcher::Scope::Apps {
@@ -497,6 +518,13 @@ impl SearchPage {
                 .take(3)
                 .map(|hit| (hit.title.clone(), t("Note"), Action::Note(hit.id.clone())));
             rows.splice(position..position, hits);
+            // A delayed local window match must not turn an early Enter
+            // into a web search for the user's window title.
+            if rows.is_empty() && cx.settings.search_windows && self.sources.scanning_windows()
+                && plan.filter.is_none() && plan.intents.is_empty() && plan.fact.is_none()
+            {
+                return rows;
+            }
             rows.push((
                 q.clone(),
                 t("Web"),
@@ -590,6 +618,7 @@ impl Page for SearchPage {
         (self.selected, self.first) = position;
     }
     fn hidden(&mut self) {
+        self.paused = true;
         self.sources.leave();
         self.armed_reminder = None;
         self.chat.borrow_mut().unpin();
@@ -600,12 +629,15 @@ impl Page for SearchPage {
         }
         self.pending_submit = false;
         self.focus_next = false;
-        self.icons = Default::default();
+        self.icons.pause();
         if let Some(i) = &self.index {
             i.engine.end_session();
         }
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
+        if !self.paused && cx.current && self.tab == 0 && cx.settings.search_windows {
+            self.sources.poll_windows();
+        }
         let filtering = self.launcher && cx.menu.is_open_for(id("launcher.scope"));
         if filtering {
             // A click outside the menu should only dismiss it.
@@ -930,6 +962,13 @@ impl SearchPage {
         } else {
             self.search_bar(ui, cx, rect(x, y + 33., 396., 36.))
         };
+        if submit && !changed && !self.query.is_empty() {
+            if let Some(idx) = &mut self.index {
+                if idx.engine.plan().is_some_and(|p| p.failed && p.gen == idx.gen && p.query == self.query) {
+                    idx.request(&self.query, self.launcher, self.scope);
+                }
+            }
+        }
         if changed {
             self.wide_preview = false;
             ui.tween_restart(id(if self.launcher { "launcher.selection" } else { "search.selection" }), 0.);
@@ -966,12 +1005,20 @@ impl SearchPage {
             shared = self.desktop.rows.clone();
             shared.as_slice()
         } else {
-            results = self.rows(cx, changed);
+            results = self.rows(ui, cx, changed);
             results.as_slice()
         };
-        let waiting = self.launcher && !self.query.is_empty() && rows.is_empty()
-            && self.index.as_ref().is_some_and(|idx| idx.apps.loading_apps() || idx.engine.plan().is_none_or(|p| p.gen != idx.gen || p.query != self.query));
-        if self.launcher && rows.is_empty() && !waiting {
+        let (waiting, failed) = self.index.as_ref()
+            .filter(|_| !self.query.is_empty() && rows.is_empty())
+            .map(|idx| {
+                let plan = idx.engine.plan().filter(|p| p.gen == idx.gen && p.query == self.query);
+                let failed = plan.as_ref().is_some_and(|p| p.failed);
+                let scanning = self.scope == launcher::Scope::All && cx.settings.search_windows
+                    && self.sources.scanning_windows();
+                (!failed && (idx.apps.loading_apps() || plan.is_none() || scanning), failed)
+            })
+            .unwrap_or_default();
+        if rows.is_empty() && !waiting {
             self.pending_submit = false;
         } else if rows.is_empty() && submit && !self.query.trim().is_empty() {
             self.pending_submit = true;
@@ -979,7 +1026,9 @@ impl SearchPage {
         if grid || rows.is_empty() || self.error { self.wide_preview = false; }
         if rows.is_empty() || self.error {
             ui.cv.text(
-                &t(if self.error {
+                &t(if failed {
+                    "Search failed. Try again."
+                } else if self.error {
                     "Could not open"
                 } else if desktop {
                     self.desktop.empty()
@@ -995,7 +1044,8 @@ impl SearchPage {
             );
             return;
         }
-        let submit = std::mem::take(&mut self.pending_submit) || submit;
+        let submit = (std::mem::take(&mut self.pending_submit) || submit)
+            && cx.current && !self.paused && !cx.menu.is_open();
         let max = rows.len() - 1;
         let step = if !grid { 1 } else if self.launcher { 4 } else { shelf::COLUMNS };
         self.selected = self.selected.min(max);
@@ -1077,7 +1127,7 @@ impl SearchPage {
         }
         let mut pick = submit.then_some(self.selected);
         let mut options = (more && !changed).then_some(self.selected);
-        if !grid {
+        if !grid && cx.current && !self.paused {
             if let Some(idx) = &self.index {
                 self.facts.update(
                     rows.iter()

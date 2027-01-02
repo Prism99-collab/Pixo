@@ -278,8 +278,10 @@ pub fn soft_art(px: &[u8], w: usize, h: usize, crop: [f32; 4], blur_percent: i32
     let y0 = ((crop[1].clamp(0.0, 1.0) * h as f32) as usize).min(h - 4);
     let cw = ((crop[2].clamp(0.0, 1.0) * w as f32) as usize).clamp(4, w - x0);
     let ch = ((crop[3].clamp(0.0, 1.0) * h as f32) as usize).clamp(4, h - y0);
-    let f = (cw / 96).max(1);
-    let (ow, oh) = (cw / f, (ch / f).min(384));
+    // Bound tall artwork too. Cropping the bottom off a portrait cover
+    // changes the colours of the backdrop.
+    let f = (cw / 96).max(ch.div_ceil(384)).max(1);
+    let (ow, oh) = (cw / f, ch / f);
     if ow < 2 || oh < 2 {
         return None;
     }
@@ -591,6 +593,16 @@ mod tests {
         // black bars cut away: only the middle half is used
         let (ow, oh, _) = soft_art(&px, w, h, [0.0, 0.25, 1.0, 0.5], 0).expect("a picture");
         assert_eq!((ow, oh), (96, 48));
+    }
+
+    #[test]
+    fn backdrop_samples_both_ends_of_a_tall_cover() {
+        let mut px = vec![0u8; 72 * 512 * 4];
+        px[72 * 400 * 4..].fill(255);
+        let (w, h, out) = soft_art(&px, 72, 512, [0., 0., 1., 1.], 0).unwrap();
+        assert_eq!((w, h), (36, 256));
+        assert_eq!(out[0], 0);
+        assert_eq!(out[out.len() - 4], 255);
     }
 
     #[test]

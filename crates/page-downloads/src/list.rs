@@ -2,6 +2,24 @@ use super::*;
 use pixo_kit::{circle_button_in, fill_shape, Theme};
 use pixo_ui::{pt, rgb, stop, Color, Fit, Paint, Stroke, TextStyle};
 
+// Drawing and file checks must agree on partly visible rows, including
+// when the clipboard suggestion shifts the start of the history.
+fn visible_rows(top: f32, height: f32, y: f32, len: usize) -> std::ops::Range<usize> {
+    let first = (((top - y + 4.) / 56.).floor() as usize).min(len);
+    let end = (((top + height - y) / 56.).ceil() as usize).min(len);
+    first..end.max(first)
+}
+
+#[test]
+fn viewport_skips_history_and_excludes_the_gap() {
+    assert_eq!(visible_rows(0., 112., 0., 12), 0..2);
+    assert_eq!(visible_rows(52., 4., 0., 12), 1..1);
+    assert_eq!(visible_rows(51.5, 5., 0., 12), 0..2);
+    assert_eq!(visible_rows(0., 34., 34., 12), 0..0);
+    assert_eq!(visible_rows(56034., 90., 34., 2500), 1000..1002);
+    assert_eq!(visible_rows(56034., 90., 34., 1), 1..1);
+}
+
 pub(super) fn style(kind: Kind, th: &Theme) -> (&'static str, Color) {
     let (glyph, hue) = match kind {
         Kind::Video => ("\u{E714}", 0xFF7A6B),
@@ -227,7 +245,8 @@ fn actions(status: Status) -> &'static [Action] {
 }
 impl DownloadsPage {
     /// Check only visible results. A sleeping drive must not block the notch.
-    pub(super) fn check_results(&mut self, top: f32, height: f32, y: f32, now: f64) {
+    pub(super) fn check_results(&mut self, ui: &mut Ui, rows: std::ops::Range<usize>) {
+        let now = ui.st.time;
         if !self.visible || self.grab.is_none() {
             return;
         }
@@ -247,30 +266,26 @@ impl DownloadsPage {
             }
             self.checking = None;
         }
+        let candidates = self.snap.jobs[rows].iter()
+            .filter(|j| j.status == Status::Done && !j.file.is_empty());
+        // Let scrolling settle before probing a new set of files. Never
+        // wait four seconds for the first result after a load or scroll.
+        if !candidates.clone().map(|j| j.id).eq(self.check_ids.iter().copied()) {
+            self.check_ids.clear();
+            self.check_ids.extend(candidates.clone().map(|j| j.id));
+            self.missing.retain(|id| self.check_ids.contains(id));
+            self.next_check = now + 0.10;
+        }
+        if self.check_ids.is_empty() {
+            return;
+        }
         if now < self.next_check {
+            ui.wake_in(self.next_check - now);
             return;
         }
         self.next_check = now + 4.;
-        self.missing
-            .retain(|id| self.snap.jobs.iter().any(|j| &j.id == id));
-        let files: Vec<_> = self
-            .snap
-            .jobs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, j)| {
-                let row = y + i as f32 * 56.;
-                (self
-                    .inspect
-                    .map_or(row + 52. > top && row < top + height, |job| j.id == job)
-                    && j.status == Status::Done
-                    && !j.file.is_empty())
-                .then(|| (j.id, j.file.clone()))
-            })
-            .collect();
-        if files.is_empty() {
-            return;
-        }
+        ui.wake_in(4.);
+        let files: Vec<_> = candidates.map(|j| (j.id, j.file.clone())).collect();
         let (tx, rx) = mpsc::channel();
         let wake = self.wake.clone();
         if std::thread::Builder::new()
@@ -291,9 +306,9 @@ impl DownloadsPage {
     }
     pub(super) fn list(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
         let th = cx.th;
-        self.thumbs.poll(ui);
+        if self.visible { self.thumbs.poll(ui); }
         let now = ui.st.time;
-        if self.grab.is_some() && self.snap.running > 0 && now - self.last_sample >= 0.5 {
+        if self.visible && self.grab.is_some() && self.snap.running > 0 && now - self.last_sample >= 0.5 {
             self.last_sample = now;
             for j in self
                 .snap
@@ -362,18 +377,13 @@ impl DownloadsPage {
                 }
             }
         }
-        self.check_results(top, r.h, y, now);
-        for i in 0..self.snap.jobs.len() {
-            if y >= top + r.h {
-                y += (self.snap.jobs.len() - i) as f32 * 56.;
-                break;
-            }
-            if y + 52. > top && y < top + r.h {
-                let j = self.snap.jobs[i].clone();
-                self.row(ui, cx, rect(r.x, y, r.w - 6., 52.), &j);
-            }
-            y += 56.;
+        let visible = visible_rows(top, r.h, y, self.snap.jobs.len());
+        self.check_results(ui, visible.clone());
+        for i in visible {
+            let j = self.snap.jobs[i].clone();
+            self.row(ui, cx, rect(r.x, y + i as f32 * 56., r.w - 6., 52.), &j);
         }
+        y += self.snap.jobs.len() as f32 * 56.;
         let content = (y - r.y - 4.).max(0.);
         ui.scroll_end(sid, r, content, &Paint::from(th.dim.a(0.45)));
     }
@@ -390,7 +400,9 @@ impl DownloadsPage {
         let path = inspector::picture(j, gone);
         // Give the native decoder first chance at pictures. Only ask for a
         // separate preview if the user's codec can't display that format.
-        let need_thumb = j.thumb.is_empty() && (path.is_empty() || self.thumbs.decode_failed(path));
+        let need_thumb = j.thumb.is_empty()
+            && matches!(j.kind, Kind::Video | Kind::Audio | Kind::Images)
+            && (path.is_empty() || self.thumbs.decode_failed(path));
         let need_media = j.count == 0
             && matches!(j.kind, Kind::Video | Kind::Audio)
             && (j.duration <= 0. || (j.kind == Kind::Video && j.height <= 0));
@@ -406,7 +418,7 @@ impl DownloadsPage {
         {
             self.asked.insert(j.id);
         }
-        let image = self.thumbs.get(path, &self.wake);
+        let image = self.thumbs.get(path, &self.wake, self.visible);
         let alpha = image.map_or(0., |(_, at)| {
             if ui.st.reduce_motion {
                 1.

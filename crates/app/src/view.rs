@@ -965,11 +965,22 @@ impl View {
     }
 
     fn draw_panel(&mut self, ui: &mut Ui, page: usize, r: Rect, current: bool) {
+        // push_disabled only guards widget hit testing. Pages also read raw keys,
+        // text and gestures. Only the foreground page may consume those events.
+        let interactive = current && self.mode == Mode::Expanded
+            && !self.menu.is_open_for(id("header.profiles"));
+        let suspended = (!interactive).then(|| {
+            (std::mem::take(ui.input), std::mem::take(&mut ui.st.focus))
+        });
         let ink = crate::ambient::page_ink(&self.th, page);
         self.th.with_circuit(ink, |th| {
             let mut cx = Cx { th, settings: &mut self.settings, cmds: &mut self.cmds, menu: &mut self.menu, current };
             self.pages[page].draw(ui, &mut cx, r);
         });
+        if let Some((input, focus)) = suspended {
+            *ui.input = input;
+            ui.st.focus = focus;
+        }
     }
 
     fn draw_open(&mut self, ui: &mut Ui, panel: Rect, now: &LocalTime) {
@@ -2102,6 +2113,38 @@ mod tests {
         v.settings.animated_visualizer = true;
         v.shown = false;
         assert!(!v.meter_active(false));
+    }
+
+    #[test]
+    fn outgoing_page_cannot_steal_input_or_reset_the_new_pages_focus() {
+        struct Probe;
+        impl Page for Probe {
+            fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, _: Rect) {
+                assert_eq!(ui.take_key(13, false, false), cx.current);
+                assert_eq!(ui.input.text, if cx.current { "abc" } else { "" });
+                assert_eq!(ui.input.wheel, if cx.current { 1. } else { 0. });
+                ui.input.text.clear();
+                ui.set_focus(if cx.current { 22 } else { 11 });
+            }
+        }
+        pixo_ui::win::init_com();
+        let gfx = pixo_ui::Gfx::new(true).unwrap();
+        let surface = gfx.offscreen(440, 280, 1.).unwrap();
+        let mut v = View::new(Settings::default());
+        v.set_page(pages::MUSIC, Box::new(Probe));
+        v.set_mode(Mode::Expanded);
+        let mut input = pixo_ui::Input::default();
+        input.keys.push(pixo_ui::KeyPress { vk: 13, ctrl: false, shift: false, alt: false, repeat: false });
+        input.text.push_str("abc");
+        input.wheel = 1.;
+        let mut state = pixo_ui::UiState::default();
+        let mut ui = Ui::begin(surface.begin(&gfx), &mut input, &mut state, 1.);
+        ui.set_focus(33);
+        for (current, focus) in [(false, 33), (true, 22), (false, 22)] {
+            v.draw_panel(&mut ui, pages::MUSIC, rect(0., 0., PAGE_W, PAGE_H), current);
+            assert_eq!(ui.st.focus, focus);
+        }
+        surface.end(&gfx, ui.end()).unwrap();
     }
 
     #[test]

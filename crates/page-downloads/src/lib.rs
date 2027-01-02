@@ -96,6 +96,7 @@ pub struct DownloadsPage {
     missing: HashSet<u64>,
     checking: Option<Receiver<Vec<(u64, bool)>>>,
     next_check: f64,
+    check_ids: Vec<u64>,
     parallel: i32,
 }
 impl DownloadsPage {
@@ -132,6 +133,7 @@ impl DownloadsPage {
             missing: HashSet::new(),
             checking: None,
             next_check: 0.,
+            check_ids: Vec::new(),
             parallel: 0,
         }
     }
@@ -624,6 +626,7 @@ impl Page for DownloadsPage {
 
     fn shown(&mut self, _: &mut Cx) {
         self.visible = true;
+        self.thumbs.resume();
         self.next_check = 0.;
         self.clipboard = None;
         if let Some(g) = &self.grab {
@@ -633,10 +636,11 @@ impl Page for DownloadsPage {
     fn hidden(&mut self) {
         self.sources = None;
         self.visible = false;
+        self.typing = false;
         self.focus_reset = true;
         self.drag = None;
         self.offer = None;
-        self.thumbs.clear();
+        self.thumbs.pause();
         self.samples.clear();
         self.asked.clear();
     }
@@ -666,8 +670,11 @@ impl Page for DownloadsPage {
         }
     }
     fn draw(&mut self, ui: &mut Ui, cx: &mut Cx, r: Rect) {
-        if std::mem::take(&mut self.focus_reset) {
+        if self.visible && cx.current && std::mem::take(&mut self.focus_reset) {
             self.keyboard(ui, cx, false);
+            if ui.st.focus == id("dl.url") || ui.st.focus == id("dl.repair") {
+                ui.set_focus(0);
+            }
         }
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
@@ -688,7 +695,9 @@ impl Page for DownloadsPage {
             return;
         }
         if let Some(job) = self.inspect {
-            if let Some(j) = self.snap.jobs.iter().find(|j| j.id == job).cloned() {
+            if let Some(index) = self.snap.jobs.iter().position(|j| j.id == job) {
+                self.check_results(ui, index..index + 1);
+                let j = self.snap.jobs[index].clone();
                 self.inspector(ui, cx, body, &j);
                 return;
             }
@@ -698,7 +707,7 @@ impl Page for DownloadsPage {
             self.settings(ui, cx, body);
             return;
         }
-        if self.grab.is_some() && cx.current && self.snap.loaded {
+        if self.visible && self.grab.is_some() && cx.current && self.snap.loaded {
             let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
             self.refresh_offer(seq, pixo_tools::clipboard::copied_link_text);
             ui.wake_in(0.8);

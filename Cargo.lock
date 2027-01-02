@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "pixo"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-ai",
  "pixo-audio",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-ai"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-audio"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-core"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-docs"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "miniz_oxide",
  "pixo-core",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-hw"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-kit"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-ui",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-media"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-notify"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-osd"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-audio",
  "pixo-core",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-calls"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-audio",
  "pixo-core",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-clipboard"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-converter"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-desks"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-downloads"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-flow"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-gaming"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-audio",
  "pixo-core",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-hardware"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-hw",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-home"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-audio",
  "pixo-core",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-music"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-audio",
  "pixo-core",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-settings"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-terminal"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-toolbox"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-docs",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-usage"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-ai",
  "pixo-core",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-page-weather"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "pixo-kit",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-power"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-search"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "miniz_oxide",
  "pixo-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-sound"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "pixo-core",
  "serde",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-tools"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "miniz_oxide",
  "pixo-core",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "pixo-ui"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "windows",
  "windows-core",
